@@ -1,0 +1,61 @@
+name: Relato de Bug
+description: Reporte um bug, crash, regressão visual ou falha de build no Umbra25D
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado por reportar um problema no **Umbra25D**. Preencha os campos abaixo para facilitar a reprodução rápida.
+
+  - type: dropdown
+    id: subsystem
+    attributes:
+      label: Subsistema
+      description: Qual área do motor está envolvida?
+      options:
+        - Core/ECS
+        - Física SoTN/Áudio
+        - Combate/IA
+        - glTF/Baker 3D
+        - Vulkan 1.3/Shaders
+        - Editor 2.5D
+        - Build/CI
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Descrição do Bug
+      description: Explique claramente o comportamento observado versus o comportamento esperado.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Passos para Reproduzir
+      description: Comandos exatos (preset CMake, executável, flags ou arquivo `.glb`/`.uscene`).
+      placeholder: |
+        1. cmake --preset debug-asan && cmake --build --preset debug-asan
+        2. ./build/debug-asan/umbra_sandbox --backend=vulkan
+        3. Observar erro...
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Ambiente (SO, Compilador, Driver Vulkan)
+      placeholder: "Ubuntu 24.04, GCC 13.3 / Clang 18, Mesa Lavapipe ou GPU XYZ"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Stack Trace (ASan/UBSan/SPIR-V)
+      render: shell
+    validations:
+      required: false

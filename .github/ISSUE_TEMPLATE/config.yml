@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Reportar Vulnerabilidade de Segurança
+    url: https://github.com/Blvckbirdie/umbra25d/security/advisories/new
+    about: Relate vulnerabilidades de forma privada (parsers .glb/.gltf/.uscene, memória ou SPIR-V).
+  - name: Guia de Contribuição
+    url: https://github.com/Blvckbirdie/umbra25d/blob/main/CONTRIBUTING.md
+    about: Consulte os presets CMake, padrões C++23 e orçamento de performance antes de abrir um PR.

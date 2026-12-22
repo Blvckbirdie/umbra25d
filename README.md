@@ -1,5 +1,10 @@
 # Umbra25D Engine (C++23 + Vulkan 1.3)
 
+[![Umbra25D CI](https://github.com/Blvckbirdie/umbra25d/actions/workflows/ci.yml/badge.svg)](https://github.com/Blvckbirdie/umbra25d/actions/workflows/ci.yml)
+[![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus&logoColor=white)](https://en.cppreference.com/w/cpp/23)
+[![Vulkan 1.3](https://img.shields.io/badge/Vulkan-1.3%20SPIR--V-AC162C?logo=vulkan&logoColor=white)](https://www.vulkan.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
 **Umbra25D** é um motor de jogos **2D/2.5D de alta performance em C++23**, projetado para ação *dark fantasy* com estética inspirada em *Shadow Hunter: Lost World* (silhuetas metálicas com *Fresnel Rim Light*, iluminação dinâmica, cortes luminosos HDR com *Bloom* e *ACES Tonemapping*) e física/gravidade 2D calibradas no estilo **Castlevania: Symphony of the Night (SoTN)**.
 
 ![Render Vulkan 1.3 — Showcase Híbrido 3D glTF ao Vivo vs Sprite 2.5D Baked](docs/images/vulkan_hybrid_3d.png)

@@ -1,0 +1,44 @@
+name: Sugestão de Funcionalidade
+description: Proponha uma melhoria arquitetural, novo recurso de gameplay/render ou otimização
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: subsystem
+    attributes:
+      label: Subsistema
+      description: Qual área do motor será beneficiada?
+      options:
+        - Core/ECS
+        - Física SoTN/Áudio
+        - Combate/IA
+        - glTF/Baker 3D
+        - Vulkan 1.3/Shaders
+        - Editor 2.5D
+        - Build/CI
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema ou Motivação
+      description: Qual limitação atual ou caso de uso esta proposta resolve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposta Técnica
+      description: Descreva a API, arquitetura ou fluxo desejado (lembrando das diretrizes zero-deps e zero-alloc no hot path).
+    validations:
+      required: true
+
+  - type: textarea
+    id: performance
+    attributes:
+      label: Impacto em Performance / Portabilidade
+      description: Há impacto no frame time P99, consumo de memória, compilação SPIR-V ou isolamento do editor (`UMBRA_WITH_EDITOR=OFF`)?
+    validations:
+      required: false

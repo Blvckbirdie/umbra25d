@@ -5,38 +5,185 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
+    name: Build, Test & Benchmarks (${{ matrix.compiler }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: gcc
+            cc: gcc
+            cxx: g++
+          - compiler: clang
+            cc: clang
+            cxx: clang++
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install C++23, CMake, Ninja, Vulkan 1.3 & glslang toolchain
+      - name: Install C++23, CMake, Ninja, ccache & Vulkan 1.3 toolchain
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            g++ cmake ninja-build libvulkan-dev glslang-tools spirv-tools mesa-vulkan-drivers
+            g++ libstdc++-14-dev clang lld cmake ninja-build ccache \
+            libvulkan-dev glslang-tools spirv-tools mesa-vulkan-drivers
 
-      - name: Configure & Build (Release + SPIR-V)
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ${{ runner.os }}-ccache-${{ matrix.compiler }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', 'CMakePresets.json') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-${{ matrix.compiler }}-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', 'CMakePresets.json') }}-
+            ${{ runner.os }}-ccache-${{ matrix.compiler }}-
+
+      - name: Configure & Build (Release + 19 SPIR-V Shaders)
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
         run: |
+          ccache --zero-stats
           cmake --preset release
           cmake --build --preset release
+          ccache --show-stats
 
       - name: Run CTest Suite (Release + Vulkan 1.3 Lavapipe)
         run: ctest --preset release --output-on-failure
 
-      - name: Run Performance Benchmarks
-        run: ./build/release/umbra_bench
+      - name: Run Performance Benchmarks & Publish Summary
+        run: |
+          ./build/release/umbra_bench | tee build/bench_output.txt
+          {
+            echo "## Umbra25D Benchmarks (${{ matrix.compiler }} — Release)"
+            echo '```text'
+            cat build/bench_output.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Verify CLI Tools (Baker, Sandbox, Editor CLI)
+      - name: Verify CLI Tools (Baker, Sandbox, Editor CLI on Vulkan 1.3)
         run: |
           ./build/release/umbra_baker --generate-sample --backend=vulkan --showcase-out=build/ci_hybrid.ppm
           ./build/release/umbra_sandbox --backend=vulkan --out=build/ci_combat.ppm
           ./build/release/umbra_editor_cli --scene=assets/scenes/gothic_cathedral.uscene --validate --backend=vulkan --render-preview=build/ci_editor.ppm
 
-      - name: Configure & Test (Debug + ASan/UBSan)
+      - name: Convert Vulkan Showcase PPMs to PNG & Stage Artifacts
+        if: matrix.compiler == 'gcc'
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import shutil
+          import struct
+          import zlib
+
+          def read_ppm(path: pathlib.Path):
+              data = path.read_bytes()
+              idx = 0
+              n = len(data)
+              tokens = []
+              while len(tokens) < 4:
+                  while idx < n and data[idx] in b" \t\r\n":
+                      idx += 1
+                  if idx < n and data[idx:idx + 1] == b"#":
+                      while idx < n and data[idx:idx + 1] != b"\n":
+                          idx += 1
+                      continue
+                  start = idx
+                  while idx < n and data[idx] not in b" \t\r\n#":
+                      idx += 1
+                  tokens.append(data[start:idx].decode("ascii"))
+              magic, w, h, maxval = tokens[0], int(tokens[1]), int(tokens[2]), int(tokens[3])
+              if magic == "P6":
+                  idx += 1  # single whitespace separator
+                  rgb = data[idx:idx + w * h * 3]
+              elif magic == "P3":
+                  vals = [int(x) for x in data[idx:].split()]
+                  rgb = bytes(vals[:w * h * 3])
+              else:
+                  raise ValueError(f"Unsupported PPM format: {magic}")
+              if maxval != 255:
+                  rgb = bytes(min(255, (b * 255) // maxval) for b in rgb)
+              return w, h, rgb
+
+          def write_png(path: pathlib.Path, w: int, h: int, rgb: bytes):
+              def chunk(tag: bytes, payload: bytes) -> bytes:
+                  crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+                  return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+              stride = w * 3
+              raw = bytearray()
+              for y in range(h):
+                  raw.append(0)
+                  raw.extend(rgb[y * stride:(y + 1) * stride])
+              ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+              png = (
+                  b"\x89PNG\r\n\x1a\n"
+                  + chunk(b"IHDR", ihdr)
+                  + chunk(b"IDAT", zlib.compress(bytes(raw), level=6))
+                  + chunk(b"IEND", b"")
+              )
+              path.write_bytes(png)
+
+          out_dir = pathlib.Path("build/artifacts")
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          conversions = [
+              ("build/ci_hybrid.ppm", "vulkan_hybrid_3d.png"),
+              ("build/ci_combat.ppm", "vulkan_combat_frame.png"),
+              ("build/ci_editor.ppm", "editor_vulkan_preview.png"),
+          ]
+          for src_name, dst_name in conversions:
+              src = pathlib.Path(src_name)
+              if src.exists():
+                  w, h, rgb = read_ppm(src)
+                  write_png(out_dir / dst_name, w, h, rgb)
+                  print(f"Converted {src} -> {out_dir / dst_name} ({w}x{h})")
+
+          for extra in ("build/shadow_hunter.glb", "umbra_trace.json"):
+              p = pathlib.Path(extra)
+              if p.exists():
+                  shutil.copy2(p, out_dir / p.name)
+                  print(f"Staged {p} -> {out_dir / p.name}")
+          PY
+
+      - name: Upload Vulkan Showcase PNGs, GLB & Chrome Trace
+        if: matrix.compiler == 'gcc'
+        uses: actions/upload-artifact@v4
+        with:
+          name: umbra25d-vulkan-showcase-artifacts
+          path: build/artifacts/
+          retention-days: 14
+
+  sanitizers-and-isolation:
+    name: ASan/UBSan & Runtime Isolation (UMBRA_WITH_EDITOR=OFF)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain & Vulkan 1.3 runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            g++ cmake ninja-build ccache \
+            libvulkan-dev glslang-tools spirv-tools mesa-vulkan-drivers
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ${{ runner.os }}-ccache-asan-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', 'CMakePresets.json') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-asan-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake', 'CMakePresets.json') }}-
+            ${{ runner.os }}-ccache-asan-
+
+      - name: Configure, Build & Test (Debug + ASan/UBSan)
         run: |
           cmake --preset debug-asan
           cmake --build --preset debug-asan
@@ -47,3 +194,40 @@ jobs:
           cmake -S . -B build/no-editor -G Ninja -DCMAKE_BUILD_TYPE=Release -DUMBRA_WITH_EDITOR=OFF
           cmake --build build/no-editor --target umbra_engine umbra_tests
           ctest --test-dir build/no-editor --output-on-failure
+
+  static-analysis:
+    name: Static Analysis (cppcheck)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install cppcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends cppcheck
+
+      - name: Run cppcheck (C++23)
+        run: |
+          cppcheck \
+            --enable=warning,performance,portability \
+            --std=c++23 \
+            --inline-suppr \
+            --suppress=missingIncludeSystem \
+            --suppress=unusedFunction \
+            --error-exitcode=0 \
+            -I include \
+            src apps tests benchmarks 2> cppcheck_report.txt
+
+          FINDINGS=$(wc -l < cppcheck_report.txt)
+          {
+            echo "## Static Analysis Report (cppcheck C++23)"
+            echo "- Findings logged: **${FINDINGS}**"
+            if [ "${FINDINGS}" -gt 0 ]; then
+              echo '```text'
+              head -n 80 cppcheck_report.txt
+              echo '```'
+            else
+              echo "Zero issues reported."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
