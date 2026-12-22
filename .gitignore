@@ -1,0 +1,31 @@
+# Build directories & CMake generated outputs
+build/
+out/
+CMakeUserPresets.json
+compile_commands.json
+
+# Compiled binaries, objects & shaders
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.spv
+
+# Runtime / profiler / render outputs
+*.ppm
+*.tga
+*.glb
+umbra_trace.json
+trace.json
+
+# Editors & OS files
+.vscode/
+.idea/
+.cache/
+.DS_Store
+Thumbs.db
+*.swp
+*~

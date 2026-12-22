@@ -1,0 +1,121 @@
+#pragma once
+
+#include "umbra/art/Art25D.hpp"
+#include "umbra/assets/GltfModel.hpp"
+#include "umbra/math/Math.hpp"
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace umbra::rhi {
+
+enum class BackendKind : uint8_t {
+    Auto = 0,
+    Vulkan = 1,
+    SdlGpu = 2,
+    Headless = 3
+};
+
+struct PointLight25D {
+    umbra::math::Vec3 pos{0.0f, 0.0f, 1.5f};
+    umbra::math::Vec3 color{1.0f, 0.85f, 0.65f};
+    float intensity = 2.0f;
+    float radius = 5.0f;
+};
+
+struct DirectionalLight25D {
+    umbra::math::Vec3 dir{-0.42f, -0.74f, -0.52f};
+    umbra::math::Vec3 color{0.62f, 0.76f, 1.0f};
+    float intensity = 1.15f;
+};
+
+struct SpriteDrawCmd {
+    const umbra::art::MultiLayerSprite25D* sprite = nullptr;
+    umbra::art::Material25D material{};
+    umbra::math::Vec2 world_pos{0.0f, 0.0f};
+    umbra::math::Vec2 world_size{1.0f, 1.5f};
+    float z_layer = 0.0f;
+    bool flip_x = false;
+    float alpha = 1.0f;
+    bool is_ghost = false;
+    umbra::math::Vec3 ghost_tint{0.25f, 0.45f, 1.0f};
+};
+
+struct PlatformDrawCmd {
+    umbra::math::Aabb2D bounds{};
+    bool one_way = false;
+};
+
+struct SparkDrawCmd {
+    umbra::math::Vec2 world_pos{};
+    umbra::math::Vec2 prev_world_pos{};
+    umbra::math::Vec3 hdr_color{2.5f, 1.4f, 0.5f};
+    float radius = 0.045f;
+    float alpha = 1.0f;
+};
+
+struct SkinnedMeshDrawCmd {
+    const assets::GltfModel* model = nullptr;
+    std::span<const math::Mat4> bone_palette{};
+    art::Material25D material = art::Material25D::shadow_hunter_default();
+    math::Vec2 world_pos{}; // posição do pivô no chão (pés do personagem)
+    float world_scale = 1.0f;
+    float yaw_degrees = 20.0f;
+    float pitch_degrees = -6.0f;
+    float z_layer = 0.0f;
+    bool flip_x = false;
+};
+
+struct RenderScene25D {
+    umbra::math::Vec2 camera_pos{0.0f, 0.0f};
+    float viewport_world_height = 10.0f;
+    float time_sec = 0.0f;
+    DirectionalLight25D sun{};
+    std::vector<PointLight25D> lights{};
+    std::vector<PlatformDrawCmd> platforms{};
+    std::vector<SpriteDrawCmd> sprites{};
+    std::vector<umbra::art::SlashRibbonPoint> slash_points{};
+    std::vector<SparkDrawCmd> sparks{};
+    std::vector<SkinnedMeshDrawCmd> skinned_meshes{};
+};
+
+struct RenderStats {
+    uint32_t draw_calls = 0;
+    uint32_t sprites_drawn = 0;
+    uint32_t lights_evaluated = 0;
+    double render_ms = 0.0;
+};
+
+class IRenderBackend {
+public:
+    virtual ~IRenderBackend() = default;
+
+    [[nodiscard]] virtual std::string_view backend_name() const noexcept = 0;
+    virtual void render_frame(const RenderScene25D& scene) = 0;
+    [[nodiscard]] virtual bool save_ppm(const std::string& path) const = 0;
+    [[nodiscard]] virtual uint32_t width() const noexcept = 0;
+    [[nodiscard]] virtual uint32_t height() const noexcept = 0;
+    [[nodiscard]] virtual RenderStats stats() const noexcept = 0;
+
+    [[nodiscard]] virtual std::span<const uint8_t> framebuffer_rgb8() const noexcept {
+        return {};
+    }
+};
+
+[[nodiscard]] bool is_vulkan_backend_available() noexcept;
+[[nodiscard]] bool is_sdl_gpu_backend_available() noexcept;
+
+[[nodiscard]] std::unique_ptr<IRenderBackend> create_software_ref_backend(uint32_t width, uint32_t height);
+[[nodiscard]] std::unique_ptr<IRenderBackend> create_vulkan_backend(uint32_t width, uint32_t height);
+[[nodiscard]] std::unique_ptr<IRenderBackend> create_sdl_gpu_backend(uint32_t width, uint32_t height);
+
+[[nodiscard]] std::unique_ptr<IRenderBackend> create_backend(
+    BackendKind kind,
+    uint32_t width,
+    uint32_t height);
+
+} // namespace umbra::rhi

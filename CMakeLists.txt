@@ -1,0 +1,137 @@
+cmake_minimum_required(VERSION 3.28)
+
+project(Umbra25D
+  VERSION 0.1.0
+  DESCRIPTION "High-performance 2.5D Game Engine in C++23"
+  LANGUAGES CXX
+)
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
+option(UMBRA_ENABLE_PROFILING "Enable built-in CPU/frame profiler" ON)
+option(UMBRA_AUDIT_ALLOCS "Enable frame allocation auditing" OFF)
+option(UMBRA_BUILD_TESTS "Build Umbra25D test suite" ON)
+option(UMBRA_BUILD_BENCHMARKS "Build Umbra25D benchmarks" ON)
+option(UMBRA_BUILD_SANDBOX "Build Umbra25D sandbox application" ON)
+option(UMBRA_BUILD_BAKER "Build Umbra25D 3D-to-2.5D baker CLI" ON)
+option(UMBRA_WITH_EDITOR "Build isolated umbra_editor library and CLI" ON)
+
+include(CompilerOptions)
+include(Sanitizers)
+include(Backends)
+include(Shaders)
+
+find_package(Threads REQUIRED)
+
+# Core static library
+add_library(umbra_engine STATIC
+  src/jobs/JobSystem.cpp
+  src/profiler/Profiler.cpp
+  src/physics/Physics2D.cpp
+  src/audio/Audio2D.cpp
+  src/art/Art25D.cpp
+  src/art/SkinnedAnimator.cpp
+  src/art/Baker3Dto25D.cpp
+  src/assets/GltfLoader.cpp
+  src/scene/SceneSerializer.cpp
+  src/combat/Combat2D.cpp
+  src/gameplay/EnemyAI.cpp
+  src/gameplay/Camera25D.cpp
+  src/gameplay/SparkParticles.cpp
+  src/rhi/SoftwareRefBackend.cpp
+  src/rhi/VulkanBackend.cpp
+  src/rhi/SdlGpuBackend.cpp
+)
+add_library(umbra::engine ALIAS umbra_engine)
+
+target_include_directories(umbra_engine
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+
+target_compile_definitions(umbra_engine
+  PUBLIC
+    UMBRA_ENABLE_PROFILING=$<BOOL:${UMBRA_ENABLE_PROFILING}>
+    UMBRA_AUDIT_ALLOCS=$<BOOL:${UMBRA_AUDIT_ALLOCS}>
+    UMBRA_SHADER_SPV_DIR="${UMBRA_SHADER_SPV_DIR}"
+    UMBRA_HAS_SHADER_COMPILER=${UMBRA_HAS_SHADER_COMPILER}
+)
+
+if(TARGET umbra_shaders)
+  add_dependencies(umbra_engine umbra_shaders)
+endif()
+
+target_link_libraries(umbra_engine
+  PUBLIC
+    umbra_compiler_options
+    umbra_sanitizers
+    umbra_backends
+    Threads::Threads
+)
+
+# Isolated Editor library & CLI (excluded from final runtime when UMBRA_WITH_EDITOR=OFF)
+if(UMBRA_WITH_EDITOR)
+  add_library(umbra_editor STATIC
+    src/editor/EditorDocument.cpp
+  )
+  add_library(umbra::editor ALIAS umbra_editor)
+
+  target_link_libraries(umbra_editor
+    PUBLIC
+      umbra::engine
+    PRIVATE
+      umbra_compiler_options
+      umbra_sanitizers
+  )
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/editor/main.cpp")
+    add_executable(umbra_editor_cli apps/editor/main.cpp)
+    target_link_libraries(umbra_editor_cli PRIVATE umbra::editor)
+  endif()
+endif()
+
+# Testing
+enable_testing()
+
+if(UMBRA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_main.cpp")
+  add_executable(umbra_tests tests/test_main.cpp)
+  target_link_libraries(umbra_tests PRIVATE umbra::engine)
+  if(TARGET umbra_editor)
+    target_link_libraries(umbra_tests PRIVATE umbra::editor)
+    target_compile_definitions(umbra_tests PRIVATE UMBRA_HAS_EDITOR=1)
+  else()
+    target_compile_definitions(umbra_tests PRIVATE UMBRA_HAS_EDITOR=0)
+  endif()
+  add_test(NAME umbra_tests COMMAND umbra_tests)
+endif()
+
+if(UMBRA_BUILD_BENCHMARKS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/bench_main.cpp")
+  add_executable(umbra_bench benchmarks/bench_main.cpp)
+  target_link_libraries(umbra_bench PRIVATE umbra::engine)
+endif()
+
+if(UMBRA_BUILD_SANDBOX AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/sandbox/main.cpp")
+  add_executable(umbra_sandbox apps/sandbox/main.cpp)
+  target_link_libraries(umbra_sandbox PRIVATE umbra::engine)
+endif()
+
+if(UMBRA_BUILD_BAKER AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/baker/main.cpp")
+  add_executable(umbra_baker apps/baker/main.cpp)
+  target_link_libraries(umbra_baker PRIVATE umbra::engine)
+endif()
+
+# Configuration summary
+message(STATUS "========================================")
+message(STATUS "Umbra25D ${PROJECT_VERSION} Configuration")
+message(STATUS "  Compiler      : ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+message(STATUS "  Build Type    : ${CMAKE_BUILD_TYPE}")
+message(STATUS "  Sanitizer     : ${UMBRA_SANITIZER}")
+message(STATUS "  Warnings=Err  : ${UMBRA_WARNINGS_AS_ERRORS}")
+message(STATUS "  Profiling     : ${UMBRA_ENABLE_PROFILING}")
+message(STATUS "  Audit Allocs  : ${UMBRA_AUDIT_ALLOCS}")
+message(STATUS "  RHI Headless  : ON (Reference CPU)")
+message(STATUS "  RHI Vulkan    : ${UMBRA_HAS_VULKAN} (opt=${UMBRA_ENABLE_VULKAN})")
+message(STATUS "  RHI SDL_GPU   : ${UMBRA_HAS_SDL_GPU} (opt=${UMBRA_ENABLE_SDL_GPU})")
+message(STATUS "  Shaders SPIRV : ${UMBRA_SHADER_COMPILER_DESC} (count=${UMBRA_SHADER_COUNT}, spirv-val=${UMBRA_SPIRV_VAL_STATUS})")
+message(STATUS "  Editor Tools  : ${UMBRA_WITH_EDITOR}")
+message(STATUS "========================================")

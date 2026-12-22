@@ -1,0 +1,82 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 28,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "debug",
+      "displayName": "Debug (Ninja + Strict Warnings + Profiling)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "UMBRA_ENABLE_VULKAN": "AUTO",
+        "UMBRA_ENABLE_SDL_GPU": "AUTO",
+        "UMBRA_ENABLE_PROFILING": "ON",
+        "UMBRA_AUDIT_ALLOCS": "ON",
+        "UMBRA_SANITIZER": "NONE"
+      }
+    },
+    {
+      "name": "debug-asan",
+      "displayName": "Debug + ASan/UBSan",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build/debug-asan",
+      "cacheVariables": {
+        "UMBRA_SANITIZER": "ASAN_UBSAN"
+      }
+    },
+    {
+      "name": "profile",
+      "displayName": "Profile (RelWithDebInfo + Tracing)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/profile",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "UMBRA_ENABLE_VULKAN": "AUTO",
+        "UMBRA_ENABLE_SDL_GPU": "AUTO",
+        "UMBRA_ENABLE_PROFILING": "ON",
+        "UMBRA_AUDIT_ALLOCS": "ON"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release (O3 + LTO + Native)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "UMBRA_ENABLE_VULKAN": "AUTO",
+        "UMBRA_ENABLE_SDL_GPU": "AUTO",
+        "UMBRA_ENABLE_PROFILING": "OFF",
+        "UMBRA_AUDIT_ALLOCS": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "debug-asan", "configurePreset": "debug-asan" },
+    { "name": "profile", "configurePreset": "profile" },
+    { "name": "release", "configurePreset": "release" }
+  ],
+  "testPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "debug-asan",
+      "configurePreset": "debug-asan",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}
