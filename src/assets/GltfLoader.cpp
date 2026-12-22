@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <expected>
 #include <filesystem>
@@ -388,8 +390,23 @@ private:
         double val = 0.0;
         const char* const begin = src_.data() + start;
         const char* const end = src_.data() + pos_;
+        bool ok = false;
+#if defined(_LIBCPP_VERSION) && _LIBCPP_VERSION < 200000
+        const std::size_t len = static_cast<std::size_t>(end - begin);
+        if (len > 0 && len < 128) {
+            char buf[128]{};
+            std::memcpy(buf, begin, len);
+            buf[len] = '\0';
+            errno = 0;
+            char* end_ptr = nullptr;
+            val = std::strtod(buf, &end_ptr);
+            ok = (errno == 0 && end_ptr == buf + len);
+        }
+#else
         const auto [ptr, ec] = std::from_chars(begin, end, val);
-        if (ec != std::errc{} || ptr != end || !std::isfinite(val)) {
+        ok = (ec == std::errc{} && ptr == end);
+#endif
+        if (!ok || !std::isfinite(val)) {
             return std::unexpected(make_error("number out of range or non-finite"));
         }
         return JsonValue{val};

@@ -1,11 +1,14 @@
 #include "umbra/scene/SceneSerializer.hpp"
 
 #include <array>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -235,8 +238,34 @@ template <typename T>
         Decayed parsed_val{};
         const char* const begin = sv.data();
         const char* const end = sv.data() + sv.size();
+        bool ok = false;
+#if defined(_LIBCPP_VERSION) && _LIBCPP_VERSION < 200000
+        if constexpr (std::is_floating_point_v<Decayed>) {
+            const bool rejected_prefix =
+                sv.front() == '+' || is_ascii_space(sv.front()) ||
+                (sv.size() >= 2 && sv[0] == '0' && (sv[1] == 'x' || sv[1] == 'X')) ||
+                (sv.size() >= 3 && sv[0] == '-' && sv[1] == '0' && (sv[2] == 'x' || sv[2] == 'X'));
+            if (!rejected_prefix && sv.size() < 128) {
+                char buf[128]{};
+                std::memcpy(buf, begin, sv.size());
+                buf[sv.size()] = '\0';
+                errno = 0;
+                char* end_ptr = nullptr;
+                const double tmp = std::strtod(buf, &end_ptr);
+                if (errno == 0 && end_ptr == buf + sv.size()) {
+                    parsed_val = static_cast<Decayed>(tmp);
+                    ok = true;
+                }
+            }
+        } else {
+            const auto [ptr, ec] = std::from_chars(begin, end, parsed_val);
+            ok = (ec == std::errc{} && ptr == end);
+        }
+#else
         const auto [ptr, ec] = std::from_chars(begin, end, parsed_val);
-        if (ec != std::errc{} || ptr != end) {
+        ok = (ec == std::errc{} && ptr == end);
+#endif
+        if (!ok) {
             std::string msg{"invalid numeric value for '"};
             msg.append(key);
             msg.append("': '");

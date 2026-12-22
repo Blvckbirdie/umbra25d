@@ -22,9 +22,11 @@ jobs:
           - compiler: gcc
             cc: gcc
             cxx: g++
+            extra_cmake_args: ""
           - compiler: clang
             cc: clang
             cxx: clang++
+            extra_cmake_args: "-DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++\\ -fuse-ld=lld"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -33,7 +35,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            g++ libstdc++-14-dev clang lld cmake ninja-build ccache \
+            g++ clang lld libc++-dev libc++abi-dev cmake ninja-build ccache \
             libvulkan-dev glslang-tools spirv-tools mesa-vulkan-drivers
 
       - name: Cache ccache
@@ -51,7 +53,11 @@ jobs:
           CXX: ${{ matrix.cxx }}
         run: |
           ccache --zero-stats
-          cmake --preset release
+          if [ "${{ matrix.compiler }}" = "clang" ]; then
+            cmake --preset release -DCMAKE_CXX_FLAGS="-stdlib=libc++" -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -fuse-ld=lld"
+          else
+            cmake --preset release
+          fi
           cmake --build --preset release
           ccache --show-stats
 
