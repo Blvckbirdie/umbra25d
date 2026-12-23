@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.28)
 
 project(Umbra25D
-  VERSION 0.1.0
+  VERSION 1.0.0
   DESCRIPTION "High-performance 2.5D Game Engine in C++23"
   LANGUAGES CXX
 )
@@ -42,9 +42,12 @@ add_library(umbra_engine STATIC
   src/gameplay/EnemyAI.cpp
   src/gameplay/Camera25D.cpp
   src/gameplay/SparkParticles.cpp
+  src/game/GameSystems.cpp
+  src/scripting/ScriptHost.cpp
   src/rhi/SoftwareRefBackend.cpp
   src/rhi/VulkanBackend.cpp
   src/rhi/VulkanSwapchain.cpp
+  src/rhi/HudRenderer.cpp
   src/rhi/SdlGpuBackend.cpp
 )
 add_library(umbra::engine ALIAS umbra_engine)
@@ -72,12 +75,30 @@ target_link_libraries(umbra_engine
     umbra_sanitizers
     umbra_backends
     Threads::Threads
+  PRIVATE
+    ${CMAKE_DL_LIBS}
 )
+
+# Sample hot-reloadable native gameplay module (.so/.dll/.dylib)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/modules/sample_game_module/SampleModule.cpp")
+  add_library(umbra_sample_module SHARED
+    modules/sample_game_module/SampleModule.cpp
+  )
+  target_include_directories(umbra_sample_module
+    PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/include
+  )
+  target_link_libraries(umbra_sample_module
+    PRIVATE
+      umbra_compiler_options
+  )
+endif()
 
 # Isolated Editor library & CLI (excluded from final runtime when UMBRA_WITH_EDITOR=OFF)
 if(UMBRA_WITH_EDITOR)
   add_library(umbra_editor STATIC
     src/editor/EditorDocument.cpp
+    src/editor/EditorOverlay.cpp
   )
   add_library(umbra::editor ALIAS umbra_editor)
 
@@ -107,6 +128,10 @@ if(UMBRA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_main.cpp
   else()
     target_compile_definitions(umbra_tests PRIVATE UMBRA_HAS_EDITOR=0)
   endif()
+  if(TARGET umbra_sample_module)
+    add_dependencies(umbra_tests umbra_sample_module)
+    target_compile_definitions(umbra_tests PRIVATE UMBRA_SAMPLE_MODULE_PATH="$<TARGET_FILE:umbra_sample_module>")
+  endif()
   add_test(NAME umbra_tests COMMAND umbra_tests)
 endif()
 
@@ -128,6 +153,10 @@ endif()
 if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/game/main.cpp")
   add_executable(umbra_game apps/game/main.cpp)
   target_link_libraries(umbra_game PRIVATE umbra::engine)
+  if(TARGET umbra_sample_module)
+    add_dependencies(umbra_game umbra_sample_module)
+    target_compile_definitions(umbra_game PRIVATE UMBRA_SAMPLE_MODULE_PATH="$<TARGET_FILE:umbra_sample_module>")
+  endif()
 endif()
 
 # Configuration summary

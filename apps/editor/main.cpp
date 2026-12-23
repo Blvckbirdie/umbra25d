@@ -2,6 +2,7 @@
 #include "umbra/art/SkinnedAnimator.hpp"
 #include "umbra/assets/GltfLoader.hpp"
 #include "umbra/editor/EditorDocument.hpp"
+#include "umbra/editor/EditorOverlay.hpp"
 #include "umbra/rhi/Rhi.hpp"
 #include "umbra/scene/SceneSerializer.hpp"
 
@@ -10,8 +11,10 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -36,11 +39,30 @@ umbra::rhi::BackendKind parse_backend(std::string_view sv) {
     return umbra::rhi::BackendKind::Auto;
 }
 
+bool write_ppm_rgb8(
+    const std::string& path,
+    std::span<const uint8_t> rgb8,
+    uint32_t width,
+    uint32_t height) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+        return false;
+    }
+    const std::string header =
+        "P6\n" + std::to_string(width) + " " + std::to_string(height) + "\n255\n";
+    out.write(header.data(), static_cast<std::streamsize>(header.size()));
+    out.write(
+        reinterpret_cast<const char*>(rgb8.data()),
+        static_cast<std::streamsize>(rgb8.size()));
+    return out.good();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     bool new_sample = false;
     bool run_validate = false;
+    bool enable_overlay = false;
     std::string scene_in;
     std::string save_path;
     std::string export_json_path;
@@ -53,6 +75,8 @@ int main(int argc, char** argv) {
             new_sample = true;
         } else if (arg == "--validate") {
             run_validate = true;
+        } else if (arg == "--overlay") {
+            enable_overlay = true;
         } else if (arg.starts_with("--scene=")) {
             scene_in = std::string(arg.substr(8));
         } else if (arg.starts_with("--save=")) {
@@ -70,6 +94,7 @@ int main(int argc, char** argv) {
                 << "                        [--validate]\n"
                 << "                        [--export-json=path.json]\n"
                 << "                        [--render-preview=path.ppm]\n"
+                << "                        [--overlay]\n"
                 << "                        [--backend=auto|vulkan|headless]\n";
             return 0;
         }
@@ -197,7 +222,28 @@ int main(int argc, char** argv) {
         }
         backend_desc = std::string(backend->backend_name());
         backend->render_frame(preview_scene);
-        if (!backend->save_ppm(render_preview_path)) {
+        if (enable_overlay) {
+            const std::span<const uint8_t> fb = backend->framebuffer_rgb8();
+            if (!fb.empty()) {
+                std::vector<uint8_t> composited(fb.begin(), fb.end());
+                umbra::editor::EditorOverlayConfig overlay_cfg{};
+                overlay_cfg.viewport_world_height = preview_scene.viewport_world_height;
+                umbra::editor::EditorOverlay::composite_rgb8(
+                    composited,
+                    backend->width(),
+                    backend->height(),
+                    doc,
+                    preview_scene.camera_pos,
+                    overlay_cfg);
+                if (!write_ppm_rgb8(render_preview_path, composited, backend->width(), backend->height())) {
+                    std::cerr << "[ERROR] Failed to write overlaid preview PPM: " << render_preview_path << '\n';
+                    return 1;
+                }
+            } else if (!backend->save_ppm(render_preview_path)) {
+                std::cerr << "[ERROR] Failed to write preview PPM: " << render_preview_path << '\n';
+                return 1;
+            }
+        } else if (!backend->save_ppm(render_preview_path)) {
             std::cerr << "[ERROR] Failed to write preview PPM: " << render_preview_path << '\n';
             return 1;
         }
@@ -228,7 +274,8 @@ int main(int argc, char** argv) {
         std::cout << "  JSON Export    : " << export_json_path << " (" << json_bytes << " bytes)\n";
     }
     if (!render_preview_path.empty()) {
-        std::cout << "  Preview Backend: " << backend_desc << '\n';
+        std::cout << "  Preview Backend: " << backend_desc
+                  << (enable_overlay ? " + EditorOverlay" : "") << '\n';
         std::cout << "  Preview PPM    : " << render_preview_path << " (960x540)\n";
         std::cout << "  Render Stats   : draw_calls=" << rstats.draw_calls
                   << ", sprites=" << rstats.sprites_drawn

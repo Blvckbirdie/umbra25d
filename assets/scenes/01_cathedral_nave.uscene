@@ -1,0 +1,128 @@
+# Umbra25D Scene v1
+# Campaign Room 01: Cathedral Nave (Entry -> Checkpoint Altar -> East Gate to 02_bell_tower)
+[scene]
+name = 01_Cathedral_Nave
+player_spawn = -6.5, -1.7
+
+[tuning]
+gravity_up = -36
+apex_vel_threshold = 1.2
+apex_gravity_mult = 0.75
+gravity_down = -52
+terminal_vel = -18
+jump_impulse = 13.7
+jump_cut_mult = 0.45
+max_run_speed = 5.5
+ground_accel = 65
+ground_decel = 90
+air_accel = 42
+air_decel = 28
+coyote_ticks = 10
+jump_buffer_ticks = 12
+backdash_speed = 11.5
+backdash_ticks = 24
+backdash_iframes = 12
+backdash_cooldown = 18
+drop_through_ticks = 14
+hitstop_ticks = 5
+skin_width = 0.005
+backdash_decay_ticks = 6
+attack_ticks = 18
+slope_snap_distance = 0.35
+step_up_height = 0.25
+max_slope_degrees = 50
+
+# Main flagstone floor
+[platform]
+min_x = -9.5
+min_y = -3.7
+max_x = 9.5
+max_y = -2.45
+one_way = false
+
+# West entrance retaining wall
+[platform]
+min_x = -9.5
+min_y = -2.45
+max_x = -8.5
+max_y = 4.5
+one_way = false
+
+# Checkpoint Altar plinth (solid low step)
+[platform]
+min_x = -5.4
+min_y = -2.45
+max_x = -3.4
+max_y = -2.1
+one_way = false
+
+# West gallery one-way balcony
+[platform]
+min_x = -7.5
+min_y = -0.7
+max_x = -4.5
+max_y = -0.4
+one_way = true
+
+# Central choir one-way bridge
+[platform]
+min_x = -1.6
+min_y = 0.55
+max_x = 2.8
+max_y = 0.85
+one_way = true
+
+# East gate one-way ledge (transition to 02_bell_tower)
+[platform]
+min_x = 4.8
+min_y = -0.8
+max_x = 8.4
+max_y = -0.5
+one_way = true
+
+# Gothic stone ramp ascending toward the central nave (~26.6 deg)
+[slope]
+a = -3.4, -2.1
+b = -0.8, -0.8
+
+[pillar]
+x = -6.6
+z_layer = -0.35
+
+[pillar]
+x = -2.2
+z_layer = -0.38
+
+[pillar]
+x = 2.4
+z_layer = -0.38
+
+[pillar]
+x = 6.6
+z_layer = -0.35
+
+# Checkpoint Altar warm golden-amber sanctuary flame
+[light]
+pos = -4.4, -0.6, 1.5
+color = 1, 0.72, 0.28
+intensity = 3.8
+radius = 8.2
+
+# Central nave crimson chandelier glow
+[light]
+pos = 0.6, 2.2, 1.65
+color = 1, 0.24, 0.3
+intensity = 3.2
+radius = 7.6
+
+# East passage arcane cyan beacon leading to Bell Tower
+[light]
+pos = 6.8, 1.1, 1.55
+color = 0.28, 0.78, 1
+intensity = 3.6
+radius = 8
+
+[enemy]
+archetype = shadow_stalker
+pos = 3.2, -1.67
+patrol_radius = 2.6

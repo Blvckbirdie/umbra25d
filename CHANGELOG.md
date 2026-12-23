@@ -6,6 +6,15 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-23
+
+### Adicionado
+- **Scripting C++ Hot-Reload (`umbra::scripting`, Issue `#4`):** API C-ABI estável (`UmbraGameModuleAPI`), `HotReloadModule` via `dlopen` com *shadow-copy* e preservação de arena de estado alinhada a 64B, `RoomScriptEngine` zero-alloc e biblioteca dinâmica real `libumbra_sample_module.so`.
+- **Editor Overlay Nativo (`umbra::editor`, Issue `#3`):** `EditorOverlay` isolado em `umbra_editor` (grade, gizmos de plataformas/rampas/luzes/patrulha, painel Inspector, atalhos e gancho condicional Dear ImGui) + flag `--overlay` no `umbra_editor_cli`.
+- **Campanha 3-Salas & Sistemas de Jogo (`umbra::game`):** `WorldMap` (`01_cathedral_nave.uscene` → `02_bell_tower.uscene` → `03_throne_of_ash.uscene`), portais com destravamento, *checkpoints*, **Save/Load `.usave` com integridade CRC32 IEEE 802.3**, `GameFlowState` e chefe de 2 fases ***Ashen Sovereign***.
+- **HUD & Minimapa Estilo *Castlevania: SoTN* (`umbra::rhi::HudRenderer`):** fonte bitmap 5×7 zero-deps, barra de HP gótica, badges `COMBO`/`DODGE`, barra de chefe multi-fase, banner de eventos e minimapa das 3 salas.
+- **Integração Completa no `umbra_game` & QA:** `7.582` checks CTest validados em **GCC 13**, **Clang 18/`libc++`**, **ASan/UBSan** e build isolado **`-DUMBRA_WITH_EDITOR=OFF`**.
+
 ## [0.2.0] - 2026-12-23
 
 ### Adicionado

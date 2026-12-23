@@ -55,7 +55,10 @@ jobs:
         run: |
           ccache --zero-stats
           if [ "${{ matrix.compiler }}" = "clang" ]; then
-            cmake --preset release -DCMAKE_CXX_FLAGS="-stdlib=libc++" -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -fuse-ld=lld"
+            cmake --preset release \
+              -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
+              -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -fuse-ld=lld" \
+              -DCMAKE_SHARED_LINKER_FLAGS="-stdlib=libc++ -fuse-ld=lld"
           else
             cmake --preset release
           fi
@@ -80,6 +83,7 @@ jobs:
           ./build/release/umbra_baker --generate-sample --backend=vulkan --showcase-out=build/ci_hybrid.ppm
           ./build/release/umbra_sandbox --backend=vulkan --out=build/ci_combat.ppm
           ./build/release/umbra_editor_cli --scene=assets/scenes/gothic_cathedral.uscene --validate --backend=vulkan --render-preview=build/ci_editor.ppm
+          ./build/release/umbra_editor_cli --scene=assets/scenes/gothic_cathedral.uscene --validate --backend=vulkan --render-preview=build/ci_editor_overlay.ppm --overlay
           if [ -x ./build/release/umbra_game ]; then
             ./build/release/umbra_game --headless --frames=60 --out-frame=build/ci_game.ppm --out-wav=build/ci_game.wav
           fi
@@ -147,6 +151,7 @@ jobs:
               ("build/ci_hybrid.ppm", "vulkan_hybrid_3d.png"),
               ("build/ci_combat.ppm", "vulkan_combat_frame.png"),
               ("build/ci_editor.ppm", "editor_vulkan_preview.png"),
+              ("build/ci_editor_overlay.ppm", "editor_vulkan_overlay.png"),
               ("build/ci_game.ppm", "vulkan_game_frame.png"),
           ]
           for src_name, dst_name in conversions:
@@ -224,6 +229,10 @@ jobs:
 
       - name: Run cppcheck (C++23)
         run: |
+          CPPCHECK_DIRS="src apps tests benchmarks"
+          if [ -d modules ]; then
+            CPPCHECK_DIRS="${CPPCHECK_DIRS} modules"
+          fi
           cppcheck \
             --enable=warning,performance,portability \
             --std=c++23 \
@@ -232,7 +241,7 @@ jobs:
             --suppress=unusedFunction \
             --error-exitcode=0 \
             -I include \
-            src apps tests benchmarks 2> cppcheck_report.txt
+            ${CPPCHECK_DIRS} 2> cppcheck_report.txt
 
           FINDINGS=$(wc -l < cppcheck_report.txt)
           {

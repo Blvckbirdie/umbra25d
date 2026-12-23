@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g., v0.1.0)'
+        description: 'Release tag (e.g., v1.0.0)'
         required: true
-        default: 'v0.1.0'
+        default: 'v1.0.0'
         type: string
 
 permissions:
@@ -61,8 +61,11 @@ jobs:
           if [ -f build/release/umbra_game ]; then
             cp build/release/umbra_game "${STAGE_DIR}/"
           fi
+          if [ -f build/release/libumbra_sample_module.so ]; then
+            cp build/release/libumbra_sample_module.so "${STAGE_DIR}/"
+          fi
           cp build/release/shaders/*.spv "${STAGE_DIR}/shaders/"
-          cp assets/scenes/gothic_cathedral.uscene "${STAGE_DIR}/assets/scenes/"
+          cp assets/scenes/*.uscene "${STAGE_DIR}/assets/scenes/"
           cp README.md LICENSE "${STAGE_DIR}/"
 
           tar -C dist -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"

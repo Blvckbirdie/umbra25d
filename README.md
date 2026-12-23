@@ -36,11 +36,15 @@
 
 ---
 
-## Galeria (Renders Reais do Motor)
+## Galeria (Renders Reais do Motor em Vulkan 1.3)
 
-| Vertical Slice de Combate (Vulkan 1.3) | Editor CLI — `gothic_cathedral.uscene` (Vulkan 1.3) |
+| Chefe *Ashen Sovereign* + HUD SoTN + Minimapa (`umbra_game`) | Editor Overlay Nativo sobre Vulkan 1.3 (`umbra_editor_cli`) |
 | :---: | :---: |
-| ![Combate 2.5D em Vulkan 1.3](docs/images/vulkan_combat_frame.png) | ![Preview do Editor em Vulkan 1.3](docs/images/editor_vulkan_preview.png) |
+| ![Boss Fight + HUD SoTN em Vulkan 1.3](docs/images/v100_boss_hud_vulkan.png) | ![EditorOverlay nativo em Vulkan 1.3](docs/images/v100_editor_overlay_vulkan.png) |
+
+| Vertical Slice de Combate (Vulkan 1.3) | Showcase 3D glTF vs Sprite 2.5D *Baked* (Vulkan 1.3) |
+| :---: | :---: |
+| ![Combate 2.5D em Vulkan 1.3](docs/images/vulkan_combat_frame.png) | ![Preview 3D vs 2.5D em Vulkan 1.3](docs/images/vulkan_hybrid_3d.png) |
 
 **Atlas Multi-Camada 6-Frame (`HeavySlash`) gerado pelo `umbra_baker` (Albedo / Normal 3D / DRMO / Emissive):**
 
@@ -48,14 +52,14 @@
 
 ---
 
-## Benchmarks Medidos (Release `-O3 + LTO`, GCC 13.3)
+## Benchmarks & QA Medidos (Release `-O3 + LTO`, GCC 13.3 & Clang 18/`libc++`)
 
 | Workload | P50 (ms) | P95 (ms) | P99 (ms) |
 | :--- | ---: | ---: | ---: |
 | **Core (100.000 ECS + 10.000 SpatialHash + 10.000 FrameArena)** | **2,033** | **2,330** | **2,774** |
 | **Combate & Gameplay (1.000 Inimigos AI/Combat + 512 Sparks)** | **0,043** | **0,079** | **0,159** |
 | **Animação 3D + LBS Skinning (20 personagens / 48.400 verts)** | **0,943** | **1,060** | **1,268** |
-| **Suíte de Testes (`ctest` — Release & ASan/UBSan)** | **7.429 checks** | **0 falhas** | **0 warnings** |
+| **Suíte de Testes (`ctest` — GCC 13, Clang 18/`libc++` & ASan/UBSan)** | **7.582 checks** | **0 falhas** | **0 warnings** |
 
 ---
 
