@@ -6,11 +6,14 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-23
+
 ### Adicionado
-- Governança completa do repositório GitHub (`CODEOWNERS`, `dependabot.yml`, `PULL_REQUEST_TEMPLATE.md`, formulários de Issue YAML).
-- Configuração de qualidade de código (`.clang-format`, `.clang-tidy`, `.editorconfig`), `CONTRIBUTING.md` e `SECURITY.md`.
-- Workflow de CI expandido com matriz GCC/Clang, cache `ccache`, resumo automático de benchmarks (`$GITHUB_STEP_SUMMARY`), upload de artefatos Vulkan PNG/GLB/Trace, job dedicado de ASan/UBSan + isolamento `UMBRA_WITH_EDITOR=OFF` e análise estática via `cppcheck`.
-- Workflow de release automatizado (`.github/workflows/release.yml`) para tags `v*` com empacotamento `linux-x86_64.tar.gz` e `SHA256SUMS.txt`.
+- **Janela Desktop & Input Real-Time (`umbra::platform`):** `Window.hpp/.cpp` com `GlfwWindow` (teclado + gamepad com detecção de borda e resize) e fallback determinístico `HeadlessWindow` para CI.
+- **Vulkan 1.3 Interactive Swapchain (`umbra::rhi`):** `VulkanWindowRenderer` apresentando diretamente os 4 passes SPIR-V Dynamic Rendering na imagem da Swapchain com recriação automática em resize e helpers puros testáveis.
+- **Áudio Real-Time & `.wav` PCM zero-deps (`umbra::audio`):** `WavLoader` (16/24-bit PCM, 32-bit float, downmix mono, reamostragem e gravação `.wav`), `ProceduralSfxFactory` (5 SFX dark-fantasy) e `AudioDevice` lock-free com backend ALSA + fallback `NullCapture`.
+- **Executável Jogável Desktop (`umbra_game`):** loop 120 Hz unindo `.uscene`, Shadow Hunter 3D glTF, física SoTN, combate/IA, Swapchain Vulkan 1.3 e áudio real-time (com modo `--headless` exportando PPM + WAV 48 kHz).
+- **CI/CD & Governança:** matriz GCC 13 + Clang 18/`libc++` com `ccache`, `libglfw3-dev`/`libasound2-dev`, resumo de benchmarks, `cppcheck`, `release.yml`, `dependabot.yml`, `CODEOWNERS`, templates YAML e `7.503` checks CTest.
 
 ## [0.1.0] - 2026-12-22
 

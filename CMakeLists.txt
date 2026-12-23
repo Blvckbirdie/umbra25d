@@ -14,6 +14,7 @@ option(UMBRA_BUILD_TESTS "Build Umbra25D test suite" ON)
 option(UMBRA_BUILD_BENCHMARKS "Build Umbra25D benchmarks" ON)
 option(UMBRA_BUILD_SANDBOX "Build Umbra25D sandbox application" ON)
 option(UMBRA_BUILD_BAKER "Build Umbra25D 3D-to-2.5D baker CLI" ON)
+option(UMBRA_BUILD_GAME "Build Umbra25D playable game executable" ON)
 option(UMBRA_WITH_EDITOR "Build isolated umbra_editor library and CLI" ON)
 
 include(CompilerOptions)
@@ -29,6 +30,9 @@ add_library(umbra_engine STATIC
   src/profiler/Profiler.cpp
   src/physics/Physics2D.cpp
   src/audio/Audio2D.cpp
+  src/audio/WavLoader.cpp
+  src/audio/AudioDevice.cpp
+  src/platform/Window.cpp
   src/art/Art25D.cpp
   src/art/SkinnedAnimator.cpp
   src/art/Baker3Dto25D.cpp
@@ -40,6 +44,7 @@ add_library(umbra_engine STATIC
   src/gameplay/SparkParticles.cpp
   src/rhi/SoftwareRefBackend.cpp
   src/rhi/VulkanBackend.cpp
+  src/rhi/VulkanSwapchain.cpp
   src/rhi/SdlGpuBackend.cpp
 )
 add_library(umbra::engine ALIAS umbra_engine)
@@ -120,6 +125,11 @@ if(UMBRA_BUILD_BAKER AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/baker/main.cpp
   target_link_libraries(umbra_baker PRIVATE umbra::engine)
 endif()
 
+if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/game/main.cpp")
+  add_executable(umbra_game apps/game/main.cpp)
+  target_link_libraries(umbra_game PRIVATE umbra::engine)
+endif()
+
 # Configuration summary
 message(STATUS "========================================")
 message(STATUS "Umbra25D ${PROJECT_VERSION} Configuration")
@@ -132,6 +142,8 @@ message(STATUS "  Audit Allocs  : ${UMBRA_AUDIT_ALLOCS}")
 message(STATUS "  RHI Headless  : ON (Reference CPU)")
 message(STATUS "  RHI Vulkan    : ${UMBRA_HAS_VULKAN} (opt=${UMBRA_ENABLE_VULKAN})")
 message(STATUS "  RHI SDL_GPU   : ${UMBRA_HAS_SDL_GPU} (opt=${UMBRA_ENABLE_SDL_GPU})")
+message(STATUS "  Window GLFW3  : ${UMBRA_HAS_GLFW} (opt=${UMBRA_ENABLE_GLFW})")
+message(STATUS "  Audio ALSA    : ${UMBRA_HAS_ALSA} (opt=${UMBRA_ENABLE_ALSA})")
 message(STATUS "  Shaders SPIRV : ${UMBRA_SHADER_COMPILER_DESC} (count=${UMBRA_SHADER_COUNT}, spirv-val=${UMBRA_SPIRV_VAL_STATUS})")
 message(STATUS "  Editor Tools  : ${UMBRA_WITH_EDITOR}")
 message(STATUS "========================================")

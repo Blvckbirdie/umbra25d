@@ -35,8 +35,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            g++ clang lld libc++-dev libc++abi-dev cmake ninja-build ccache \
-            libvulkan-dev glslang-tools spirv-tools mesa-vulkan-drivers
+            g++ clang lld libc++-dev libc++abi-dev cmake ninja-build ccache pkg-config \
+            libvulkan-dev glslang-tools spirv-tools mesa-vulkan-drivers \
+            libglfw3-dev libasound2-dev
 
       - name: Cache ccache
         uses: actions/cache@v4
@@ -74,11 +75,14 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Verify CLI Tools (Baker, Sandbox, Editor CLI on Vulkan 1.3)
+      - name: Verify CLI Tools & Playable Game Headless Smoke Run
         run: |
           ./build/release/umbra_baker --generate-sample --backend=vulkan --showcase-out=build/ci_hybrid.ppm
           ./build/release/umbra_sandbox --backend=vulkan --out=build/ci_combat.ppm
           ./build/release/umbra_editor_cli --scene=assets/scenes/gothic_cathedral.uscene --validate --backend=vulkan --render-preview=build/ci_editor.ppm
+          if [ -x ./build/release/umbra_game ]; then
+            ./build/release/umbra_game --headless --frames=60 --out-frame=build/ci_game.ppm --out-wav=build/ci_game.wav
+          fi
 
       - name: Convert Vulkan Showcase PPMs to PNG & Stage Artifacts
         if: matrix.compiler == 'gcc'
@@ -143,6 +147,7 @@ jobs:
               ("build/ci_hybrid.ppm", "vulkan_hybrid_3d.png"),
               ("build/ci_combat.ppm", "vulkan_combat_frame.png"),
               ("build/ci_editor.ppm", "editor_vulkan_preview.png"),
+              ("build/ci_game.ppm", "vulkan_game_frame.png"),
           ]
           for src_name, dst_name in conversions:
               src = pathlib.Path(src_name)
@@ -151,7 +156,7 @@ jobs:
                   write_png(out_dir / dst_name, w, h, rgb)
                   print(f"Converted {src} -> {out_dir / dst_name} ({w}x{h})")
 
-          for extra in ("build/shadow_hunter.glb", "umbra_trace.json"):
+          for extra in ("build/shadow_hunter.glb", "umbra_trace.json", "build/ci_game.wav"):
               p = pathlib.Path(extra)
               if p.exists():
                   shutil.copy2(p, out_dir / p.name)
@@ -177,8 +182,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            g++ cmake ninja-build ccache \
-            libvulkan-dev glslang-tools spirv-tools mesa-vulkan-drivers
+            g++ cmake ninja-build ccache pkg-config \
+            libvulkan-dev glslang-tools spirv-tools mesa-vulkan-drivers \
+            libglfw3-dev libasound2-dev
 
       - name: Cache ccache
         uses: actions/cache@v4
@@ -199,6 +205,9 @@ jobs:
         run: |
           cmake -S . -B build/no-editor -G Ninja -DCMAKE_BUILD_TYPE=Release -DUMBRA_WITH_EDITOR=OFF
           cmake --build build/no-editor --target umbra_engine umbra_tests
+          if [ -f apps/game/main.cpp ]; then
+            cmake --build build/no-editor --target umbra_game
+          fi
           ctest --test-dir build/no-editor --output-on-failure
 
   static-analysis:

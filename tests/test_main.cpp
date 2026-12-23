@@ -4,6 +4,8 @@
 #include "umbra/assets/GltfLoader.hpp"
 #include "umbra/assets/GltfModel.hpp"
 #include "umbra/audio/Audio2D.hpp"
+#include "umbra/audio/AudioDevice.hpp"
+#include "umbra/audio/WavLoader.hpp"
 #include "umbra/combat/Combat2D.hpp"
 #include "umbra/core/EngineLoop.hpp"
 #include "umbra/ecs/Ecs.hpp"
@@ -14,8 +16,10 @@
 #include "umbra/math/Math.hpp"
 #include "umbra/mem/Allocators.hpp"
 #include "umbra/physics/Physics2D.hpp"
+#include "umbra/platform/Window.hpp"
 #include "umbra/profiler/Profiler.hpp"
 #include "umbra/rhi/Rhi.hpp"
+#include "umbra/rhi/VulkanSwapchain.hpp"
 #include "umbra/scene/SceneSerializer.hpp"
 #if defined(UMBRA_HAS_EDITOR) && UMBRA_HAS_EDITOR
 #include "umbra/editor/EditorDocument.hpp"
@@ -1798,6 +1802,192 @@ void test_editor_document() {
 }
 #endif
 
+void test_platform_window() {
+    using namespace umbra::platform;
+
+    WindowDesc desc{};
+    desc.width = 800u;
+    desc.height = 450u;
+    desc.title = "Umbra25D_Test";
+
+    HeadlessWindow win(desc);
+    UMBRA_CHECK(win.is_headless());
+    UMBRA_CHECK(win.backend_name() == "Headless");
+    UMBRA_CHECK(win.framebuffer_width() == 800u && win.framebuffer_height() == 450u);
+    UMBRA_CHECK(!win.should_close());
+    UMBRA_CHECK(!win.consume_resized());
+
+    // Resize detection & one-shot consume
+    win.simulate_resize(1280u, 720u);
+    UMBRA_CHECK(win.framebuffer_width() == 1280u && win.framebuffer_height() == 720u);
+    UMBRA_CHECK(win.consume_resized());
+    UMBRA_CHECK(!win.consume_resized());
+
+    // Rising / falling jump edge detection and one-shot consumption
+    WindowInputState in{};
+    in.character.move_x = 0.75f;
+    in.character.jump_held = true;
+    in.character.attack_pressed = true;
+    win.inject_headless_input(in);
+
+    const WindowInputState s0 = win.sample_input();
+    UMBRA_CHECK_NEAR(s0.character.move_x, 0.75f, 1e-5f);
+    UMBRA_CHECK(s0.character.jump_held);
+    UMBRA_CHECK(s0.character.jump_pressed);
+    UMBRA_CHECK(!s0.character.jump_released);
+    UMBRA_CHECK(s0.character.attack_pressed);
+
+    // Next sample while jump stays held: no rising edge, attack one-shot consumed
+    const WindowInputState s1 = win.sample_input();
+    UMBRA_CHECK(s1.character.jump_held);
+    UMBRA_CHECK(!s1.character.jump_pressed);
+    UMBRA_CHECK(!s1.character.attack_pressed);
+
+    // Release jump -> falling edge
+    in.character.jump_held = false;
+    in.character.attack_pressed = false;
+    win.inject_headless_input(in);
+    const WindowInputState s2 = win.sample_input();
+    UMBRA_CHECK(!s2.character.jump_held);
+    UMBRA_CHECK(s2.character.jump_released);
+
+    // Request close & create_window(..., force_headless = true)
+    win.request_close();
+    UMBRA_CHECK(win.should_close());
+
+    auto factory_win = create_window(desc, true);
+    UMBRA_CHECK(factory_win != nullptr);
+    if (factory_win) {
+        UMBRA_CHECK(factory_win->is_headless());
+        UMBRA_CHECK(factory_win->framebuffer_width() == 800u);
+    }
+}
+
+void test_vulkan_swapchain_helpers() {
+    using namespace umbra::rhi;
+
+    // 1) choose_present_mode
+    const std::array<PresentModeKind, 3> all_modes = {
+        PresentModeKind::Fifo, PresentModeKind::Mailbox, PresentModeKind::Immediate
+    };
+    UMBRA_CHECK(choose_present_mode(all_modes, true) == PresentModeKind::Fifo);
+    UMBRA_CHECK(choose_present_mode(all_modes, false) == PresentModeKind::Mailbox);
+
+    const std::array<PresentModeKind, 2> fifo_imm = {
+        PresentModeKind::Fifo, PresentModeKind::Immediate
+    };
+    UMBRA_CHECK(choose_present_mode(fifo_imm, false) == PresentModeKind::Immediate);
+
+    // 2) choose_swapchain_extent clamping
+    const auto ext_clamped = choose_swapchain_extent(4000u, 100u, 320u, 240u, 1920u, 1080u);
+    UMBRA_CHECK(ext_clamped.first == 1920u && ext_clamped.second == 240u);
+    const auto ext_normal = choose_swapchain_extent(1280u, 720u, 320u, 240u, 1920u, 1080u);
+    UMBRA_CHECK(ext_normal.first == 1280u && ext_normal.second == 720u);
+
+    // 3) choose_swapchain_image_count
+    UMBRA_CHECK(choose_swapchain_image_count(2u, 8u) == 3u);
+    UMBRA_CHECK(choose_swapchain_image_count(2u, 0u) == 3u); // 0 = unlimited
+    UMBRA_CHECK(choose_swapchain_image_count(3u, 3u) == 3u);
+
+    // 4) Safe rejection on HeadlessWindow + move & shutdown safety
+    umbra::platform::HeadlessWindow headless{};
+    VulkanWindowRenderer renderer;
+    UMBRA_CHECK(!renderer.is_initialized());
+    UMBRA_CHECK(!renderer.initialize(headless, {}));
+    UMBRA_CHECK(!renderer.is_initialized());
+    UMBRA_CHECK(!renderer.last_error().empty());
+
+    VulkanWindowRenderer moved = std::move(renderer);
+    UMBRA_CHECK(!moved.is_initialized());
+    moved.shutdown();
+}
+
+void test_wav_and_audio_device() {
+    using namespace umbra::audio;
+
+    // 1) ProceduralSfxFactory: all 5 SFX clips valid & non-silent
+    const std::array<WavClip, 5> clips = {{
+        ProceduralSfxFactory::create_sword_slash(48000u),
+        ProceduralSfxFactory::create_heavy_impact(48000u),
+        ProceduralSfxFactory::create_perfect_dodge_chime(48000u),
+        ProceduralSfxFactory::create_backdash_whoosh(48000u),
+        ProceduralSfxFactory::create_warden_slam(48000u)
+    }};
+    for (const auto& c : clips) {
+        UMBRA_CHECK(c.sample_rate == 48000u);
+        UMBRA_CHECK(c.channels == 1u);
+        UMBRA_CHECK(c.samples.size() > 1000u);
+        float peak = 0.0f;
+        for (float s : c.samples) {
+            peak = std::max(peak, std::abs(s));
+        }
+        UMBRA_CHECK(peak > 0.05f);
+    }
+
+    // 2) Stereo 24kHz save_wav_16bit -> load_wav_file with downmix mono + resampling to 48kHz
+    std::vector<float> stereo_24k(480u * 2u, 0.0f);
+    for (std::size_t i = 0; i < 480u; ++i) {
+        const float v = 0.5f * std::sin(static_cast<float>(i) * 0.15f);
+        stereo_24k[i * 2u] = v;
+        stereo_24k[i * 2u + 1u] = v * 0.5f;
+    }
+    const std::filesystem::path tmp_wav =
+        std::filesystem::temp_directory_path() / "umbra25d_test_audio.wav";
+    UMBRA_CHECK(save_wav_16bit(tmp_wav.string(), stereo_24k, 24000u, 2u).has_value());
+
+    const auto loaded_resampled = load_wav_file(tmp_wav.string(), 48000u, true);
+    UMBRA_CHECK(loaded_resampled.has_value());
+    if (loaded_resampled.has_value()) {
+        UMBRA_CHECK(loaded_resampled->sample_rate == 48000u);
+        UMBRA_CHECK(loaded_resampled->channels == 1u);
+        UMBRA_CHECK(loaded_resampled->samples.size() >= 900u && loaded_resampled->samples.size() <= 1000u);
+    }
+
+    const auto loaded_native = load_wav_file(tmp_wav.string(), 24000u, false);
+    UMBRA_CHECK(loaded_native.has_value());
+    if (loaded_native.has_value()) {
+        UMBRA_CHECK(loaded_native->channels == 2u);
+        UMBRA_CHECK(loaded_native->samples.size() == stereo_24k.size());
+    }
+    std::error_code ec;
+    std::filesystem::remove(tmp_wav, ec);
+
+    // 3) Rejection of invalid WAV data
+    const std::array<uint8_t, 16> garbage = {'N', 'O', 'P', 'E', 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    UMBRA_CHECK(!load_wav_from_memory(garbage).has_value());
+
+    // 4) AudioDevice deterministic capture + async start/stop
+    PositionalMixer2D mixer;
+    UMBRA_CHECK(mixer.register_pcm_clip(0u, clips[0].samples));
+    UMBRA_CHECK(mixer.submit(AudioCmd::set_listener(0.0f, 0.0f, 10.0f)));
+    UMBRA_CHECK(mixer.submit(AudioCmd::play_pcm(0u, -2.0f, 0.0f, 0.9f, 1.0f)));
+
+    AudioDeviceConfig cfg{};
+    cfg.sample_rate = 48000u;
+    cfg.frames_per_buffer = 256u;
+    cfg.prefer_null_device = true;
+    AudioDevice dev(mixer, cfg);
+
+    std::vector<float> cap;
+    const uint32_t pumped = dev.pump_frames_deterministic(1024u, &cap);
+    UMBRA_CHECK(pumped == 1024u);
+    UMBRA_CHECK(cap.size() == 1024u * 2u);
+    double energy = 0.0;
+    for (float s : cap) {
+        energy += static_cast<double>(s) * s;
+    }
+    UMBRA_CHECK(energy > 0.01);
+
+    // Async thread start() -> mix -> stop()
+    UMBRA_CHECK(dev.start());
+    UMBRA_CHECK(dev.is_running());
+    const uint64_t before = dev.frames_mixed();
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    dev.stop();
+    UMBRA_CHECK(!dev.is_running());
+    UMBRA_CHECK(dev.frames_mixed() > before);
+}
+
 } // namespace
 
 int main() {
@@ -1827,6 +2017,9 @@ int main() {
     test_scene_serializer_extended();
     test_editor_document();
 #endif
+    test_platform_window();
+    test_vulkan_swapchain_helpers();
+    test_wav_and_audio_device();
 
     if (g_failures == 0) {
         std::cout << "[PASS] Umbra25D test suite passed (" << g_checks << " checks, 0 failures)\n";
