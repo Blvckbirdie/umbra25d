@@ -2175,10 +2175,14 @@ void test_game_systems() {
         "assets/scenes/02_bell_tower.uscene",
         "assets/scenes/03_throne_of_ash.uscene"
     };
+    const std::filesystem::path repo_root = std::filesystem::path(__FILE__).parent_path().parent_path();
     for (const char* rel : campaign_scenes) {
         std::filesystem::path p(rel);
         if (!std::filesystem::exists(p)) {
-            p = std::filesystem::path("/home/antigravity/umbra25d") / rel;
+            p = std::filesystem::path("../..") / rel;
+        }
+        if (!std::filesystem::exists(p)) {
+            p = repo_root / rel;
         }
         UMBRA_CHECK(std::filesystem::exists(p));
         const auto sc = umbra::scene::load_scene_file(p.string());
