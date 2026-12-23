@@ -7,15 +7,18 @@
 #include "umbra/combat/Combat2D.hpp"
 #include "umbra/core/EngineLoop.hpp"
 #include "umbra/ecs/Ecs.hpp"
+#include "umbra/game/GameSystems.hpp"
 #include "umbra/gameplay/Camera25D.hpp"
 #include "umbra/gameplay/EnemyAI.hpp"
 #include "umbra/gameplay/SparkParticles.hpp"
 #include "umbra/math/Math.hpp"
 #include "umbra/physics/Physics2D.hpp"
 #include "umbra/platform/Window.hpp"
+#include "umbra/rhi/HudRenderer.hpp"
 #include "umbra/rhi/Rhi.hpp"
 #include "umbra/rhi/VulkanSwapchain.hpp"
 #include "umbra/scene/SceneSerializer.hpp"
+#include "umbra/scripting/ScriptHost.hpp"
 
 #include <algorithm>
 #include <array>
@@ -64,6 +67,24 @@ void ensure_parent_dir(const std::string& file_path) {
     }
 }
 
+std::string resolve_asset_path(const std::string& rel) {
+    if (rel.empty()) {
+        return {};
+    }
+    if (std::filesystem::exists(rel)) {
+        return rel;
+    }
+    const std::filesystem::path up1 = std::filesystem::path("..") / rel;
+    if (std::filesystem::exists(up1)) {
+        return up1.string();
+    }
+    const std::filesystem::path up2 = std::filesystem::path("../..") / rel;
+    if (std::filesystem::exists(up2)) {
+        return up2.string();
+    }
+    return rel;
+}
+
 umbra::rhi::BackendKind parse_backend(std::string_view sv) {
     if (sv == "vulkan") {
         return umbra::rhi::BackendKind::Vulkan;
@@ -77,19 +98,15 @@ umbra::rhi::BackendKind parse_backend(std::string_view sv) {
     return umbra::rhi::BackendKind::Auto;
 }
 
-umbra::scene::SceneDescriptor make_fallback_gothic_scene() {
+umbra::scene::SceneDescriptor make_fallback_gothic_scene(uint32_t room_id) {
     umbra::scene::SceneDescriptor sc{};
-    sc.name = "Fallback_Gothic_Nave";
-    sc.player_spawn = {-5.0f, -1.70f};
+    sc.name = (room_id == 2u) ? "03_Throne_of_Ash" : "01_Cathedral_Nave";
+    sc.player_spawn = {-5.5f, -1.70f};
     sc.tuning = umbra::physics::SoTNTuning{};
     sc.platforms = {
-        {-9.5f, -3.70f,  9.5f, -2.45f, false},
+        {-11.0f, -3.70f, 11.0f, -2.45f, false},
         {-7.5f, -0.85f, -4.25f, -0.55f, true},
-        {-2.5f,  0.55f,  2.5f,  0.85f, true},
-        { 4.25f, -0.85f, 7.5f, -0.55f, true}
-    };
-    sc.slopes = {
-        {{-4.25f, -2.45f}, {-1.25f, -0.95f}}
+        { 4.25f, -0.85f,  7.5f, -0.55f, true}
     };
     sc.pillars = {
         {-6.4f, -0.35f},
@@ -98,14 +115,18 @@ umbra::scene::SceneDescriptor make_fallback_gothic_scene() {
         { 6.4f, -0.35f}
     };
     sc.lights = {
-        {{-5.6f, 1.35f, 1.55f}, {1.00f, 0.56f, 0.18f}, 3.6f, 8.2f},
-        {{ 5.6f, 1.65f, 1.55f}, {0.26f, 0.72f, 1.00f}, 3.2f, 7.8f},
-        {{ 0.2f, -0.90f, 1.35f}, {1.00f, 0.18f, 0.26f}, 4.2f, 6.4f}
+        {{-5.6f, 1.35f, 1.55f}, {1.00f, 0.56f, 0.18f}, 3.8f, 8.4f},
+        {{ 5.6f, 1.65f, 1.55f}, {0.26f, 0.72f, 1.00f}, 3.6f, 8.2f},
+        {{ 0.2f, -0.90f, 1.35f}, {1.00f, 0.18f, 0.26f}, 4.5f, 7.0f}
     };
-    sc.enemies = {
-        {"shadow_stalker", {1.75f, -1.67f}, 2.4f},
-        {"armored_warden", {5.50f, -1.40f}, 2.0f}
-    };
+    if (room_id == 2u) {
+        sc.enemies = {{"armored_warden", {4.8f, -1.40f}, 3.5f}};
+    } else {
+        sc.enemies = {
+            {"shadow_stalker", {1.75f, -1.67f}, 2.4f},
+            {"armored_warden", {5.50f, -1.40f}, 2.0f}
+        };
+    }
     return sc;
 }
 
@@ -116,9 +137,60 @@ struct EnemyActor {
     umbra::combat::CombatComponent combat{};
     umbra::combat::Hurtbox2D hurtbox{};
     umbra::gameplay::EnemyAIComponent ai{};
+    bool is_boss = false;
+    bool defeat_reported = false;
     float anim_phase = 0.0f;
     float telegraph_ratio = 0.0f;
 };
+
+struct ScriptHostContext {
+    umbra::game::WorldMap* world_map = nullptr;
+    umbra::gameplay::SparkParticlePool* sparks = nullptr;
+    umbra::audio::PositionalMixer2D* mixer = nullptr;
+    umbra::core::Pcg32* rng = nullptr;
+    std::string* banner_text = nullptr;
+    float* banner_timer = nullptr;
+    uint32_t script_logs = 0u;
+    uint32_t portals_unlocked = 0u;
+};
+
+void host_log_msg(void* ud, const char* msg) {
+    auto* ctx = static_cast<ScriptHostContext*>(ud);
+    if (ctx != nullptr && msg != nullptr) {
+        ++ctx->script_logs;
+    }
+}
+
+void host_emit_sparks(void* ud, float x, float y, std::uint32_t count) {
+    auto* ctx = static_cast<ScriptHostContext*>(ud);
+    if (ctx != nullptr && ctx->sparks != nullptr && ctx->rng != nullptr) {
+        ctx->sparks->emit_burst(
+            {x, y}, {0.0f, 1.0f}, count, {4.2f, 1.5f, 0.4f}, *ctx->rng, 3.5f, 11.5f);
+    }
+}
+
+void host_play_sfx(void* ud, std::uint16_t clip_id, float x, float y) {
+    auto* ctx = static_cast<ScriptHostContext*>(ud);
+    if (ctx != nullptr && ctx->mixer != nullptr) {
+        (void)ctx->mixer->submit(umbra::audio::AudioCmd::play_pcm(clip_id, x, y, 0.90f, 1.0f));
+    }
+}
+
+void host_show_banner(void* ud, const char* text) {
+    auto* ctx = static_cast<ScriptHostContext*>(ud);
+    if (ctx != nullptr && ctx->banner_text != nullptr && ctx->banner_timer != nullptr && text != nullptr) {
+        *ctx->banner_text = text;
+        *ctx->banner_timer = 2.6f;
+    }
+}
+
+void host_unlock_room_portal(void* ud, std::uint32_t room_id) {
+    auto* ctx = static_cast<ScriptHostContext*>(ud);
+    if (ctx != nullptr && ctx->world_map != nullptr) {
+        ctx->world_map->mark_room_cleared(room_id);
+        ++ctx->portals_unlocked;
+    }
+}
 
 umbra::math::Vec2 project_socket_to_world(
     const umbra::math::Vec3& p,
@@ -142,10 +214,17 @@ umbra::math::Vec2 project_socket_to_world(
 int main(int argc, char** argv) {
     bool force_headless = false;
     uint32_t target_frames = 120u;
+    uint32_t initial_room_id = 0u;
     bool vsync = true;
-    std::string scene_path = "assets/scenes/gothic_cathedral.uscene";
+    bool explicit_scene = false;
+    std::string scene_path;
     std::string out_frame_path;
     std::string out_wav_path;
+    std::string save_out_path;
+    std::string module_path;
+#if defined(UMBRA_SAMPLE_MODULE_PATH)
+    module_path = UMBRA_SAMPLE_MODULE_PATH;
+#endif
     umbra::rhi::BackendKind backend_kind = umbra::rhi::BackendKind::Auto;
 
     for (int i = 1; i < argc; ++i) {
@@ -154,8 +233,11 @@ int main(int argc, char** argv) {
             force_headless = true;
         } else if (arg.starts_with("--frames=")) {
             (void)parse_u32(arg.substr(9), target_frames);
+        } else if (arg.starts_with("--room=")) {
+            (void)parse_u32(arg.substr(7), initial_room_id);
         } else if (arg.starts_with("--scene=")) {
             scene_path = std::string(arg.substr(8));
+            explicit_scene = true;
         } else if (arg.starts_with("--vsync=")) {
             vsync = (arg.substr(8) != "off");
         } else if (arg.starts_with("--backend=")) {
@@ -164,35 +246,66 @@ int main(int argc, char** argv) {
             out_frame_path = std::string(arg.substr(12));
         } else if (arg.starts_with("--out-wav=")) {
             out_wav_path = std::string(arg.substr(10));
+        } else if (arg.starts_with("--save-out=")) {
+            save_out_path = std::string(arg.substr(11));
+        } else if (arg.starts_with("--module=")) {
+            module_path = std::string(arg.substr(9));
         } else if (arg == "--help" || arg == "-h") {
             std::cout
-                << "Usage: umbra_game [--headless] [--frames=120] [--scene=path.uscene]\n"
-                << "                  [--vsync=on|off] [--backend=auto|vulkan|headless]\n"
-                << "                  [--out-frame=frame.ppm] [--out-wav=audio.wav]\n";
+                << "Usage: umbra_game [--headless] [--frames=120] [--room=0|1|2]\n"
+                << "                  [--scene=path.uscene] [--vsync=on|off]\n"
+                << "                  [--backend=auto|vulkan|headless] [--module=path.so]\n"
+                << "                  [--out-frame=frame.ppm] [--out-wav=audio.wav]\n"
+                << "                  [--save-out=campaign.usave]\n";
             return 0;
         }
     }
 
     target_frames = std::max(target_frames, 1u);
+    initial_room_id = std::min(initial_room_id, 2u);
 
-    // 1) Load .uscene with clean fallback to built-in Gothic Cathedral
-    umbra::scene::SceneDescriptor scene_desc{};
-    bool loaded_from_disk = false;
-    if (!scene_path.empty()) {
-        if (const auto res = umbra::scene::load_scene_file(scene_path); res.has_value()) {
-            scene_desc = *res;
-            loaded_from_disk = true;
+    // 1) Campaign WorldMap (3 interconnected rooms)
+    umbra::game::WorldMap world_map = umbra::game::WorldMap::create_default_castle_campaign();
+    for (uint32_t r = 0u; r < initial_room_id; ++r) {
+        world_map.enter_room(r);
+        world_map.mark_room_cleared(r);
+    }
+    world_map.enter_room(initial_room_id);
+
+    auto load_room_scene = [&](uint32_t room_id, bool use_override) -> std::pair<umbra::scene::SceneDescriptor, bool> {
+        static constexpr std::array<const char*, 3> kNumberedScenes = {
+            "assets/scenes/01_cathedral_nave.uscene",
+            "assets/scenes/02_bell_tower.uscene",
+            "assets/scenes/03_throne_of_ash.uscene"
+        };
+        std::vector<std::string> candidates;
+        if (use_override && !scene_path.empty()) {
+            candidates.push_back(scene_path);
         }
-    }
-    if (!loaded_from_disk) {
-        scene_desc = make_fallback_gothic_scene();
-    }
+        if (room_id < kNumberedScenes.size()) {
+            candidates.emplace_back(kNumberedScenes[room_id]);
+        }
+        if (const auto* node = world_map.find_room(room_id); node != nullptr && !node->scene_path.empty()) {
+            candidates.push_back(node->scene_path);
+        }
+        for (const std::string& cand : candidates) {
+            const std::string resolved = resolve_asset_path(cand);
+            if (!resolved.empty() && std::filesystem::exists(resolved)) {
+                if (const auto res = umbra::scene::load_scene_file(resolved); res.has_value()) {
+                    return {*res, true};
+                }
+            }
+        }
+        return {make_fallback_gothic_scene(room_id), false};
+    };
+
+    auto [scene_desc, loaded_from_disk] = load_room_scene(world_map.current_room_id(), explicit_scene);
 
     // 2) Create window (GLFW desktop or Headless)
     umbra::platform::WindowDesc win_desc{};
     win_desc.width = force_headless ? 960u : 1280u;
     win_desc.height = force_headless ? 540u : 720u;
-    win_desc.title = "Umbra25D — " + scene_desc.name;
+    win_desc.title = "Umbra25D v1.0.0 — " + world_map.current_room().name;
     win_desc.vsync = vsync;
     auto window = umbra::platform::create_window(win_desc, force_headless);
     if (!window) {
@@ -200,7 +313,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // 3) Initialize renderer (Vulkan 1.3 Swapchain for live window, or offscreen IRenderBackend)
+    // 3) Renderer (Vulkan 1.3 Swapchain for live window, or offscreen IRenderBackend)
     umbra::rhi::VulkanWindowRenderer swapchain_renderer;
     bool using_swapchain = false;
     std::unique_ptr<umbra::rhi::IRenderBackend> offscreen_backend;
@@ -222,7 +335,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // 4) Initialize Audio Mixer, 5 procedural PCM SFX clips, and AudioDevice
+    // 4) Audio Mixer + 5 Procedural PCM SFX + AudioDevice
     constexpr uint32_t kSampleRate = 48000u;
     umbra::audio::PositionalMixer2D mixer;
     mixer.set_pan_radius(8.5f);
@@ -247,7 +360,7 @@ int main(int argc, char** argv) {
         (void)audio_device.start();
     }
 
-    // 5) Load procedural 3D Shadow Hunter & 2.5D sprites
+    // 5) Procedural 3D Hero + 2.5D Sprites
     const umbra::assets::GltfModel hero_model =
         umbra::assets::ProceduralGltfFactory::create_articulated_shadow_hunter();
     umbra::art::EvaluatedPose hero_pose{};
@@ -257,32 +370,70 @@ int main(int argc, char** argv) {
     const auto hero_ghost_sprite = umbra::art::ProceduralArtFactory::create_shadow_hunter_sprite(64u, 96u, 0.35f, false);
     const auto hero_ghost_atk_sprite = umbra::art::ProceduralArtFactory::create_shadow_hunter_sprite(64u, 96u, 0.55f, true);
 
-    // 6) Populate PhysicsWorld2D from SceneDescriptor
+    // 6) Gameplay subsystems + Hot-Reloadable Script Module
     umbra::physics::PhysicsWorld2D phys_world(2.0f, 64u);
-    float floor_top_y = -2.45f;
-    for (const auto& p : scene_desc.platforms) {
-        phys_world.add_box({p.min_x, p.min_y, p.max_x, p.max_y}, p.one_way);
-        if (!p.one_way && p.max_y > floor_top_y - 0.5f && p.max_y < 0.0f) {
-            floor_top_y = p.max_y;
-        }
-    }
-    for (const auto& sl : scene_desc.slopes) {
-        phys_world.add_slope(sl.a, sl.b);
-    }
-    phys_world.rebuild_broadphase();
-
-    // 7) Spawn ECS actors (player + scene enemies)
     umbra::ecs::Registry registry;
     const umbra::ecs::Entity e_player = registry.create();
-
     umbra::physics::CharacterState2D player_state{};
     umbra::combat::CombatComponent player_combat{};
     umbra::combat::Hurtbox2D player_hurtbox{};
-
     std::vector<EnemyActor> enemies;
-    auto reset_actors = [&]() {
+    umbra::game::BossState boss_state{};
+    float floor_top_y = -2.45f;
+
+    umbra::combat::CombatSystem combat_sys;
+    umbra::gameplay::SparkParticlePool sparks(512u);
+    umbra::art::SlashRibbonTrail slash_trail;
+    umbra::art::AfterimagePool afterimages;
+    afterimages.set_decay_rate(1.6f);
+    umbra::core::Pcg32 rng(0xBADC0FFEull, 2026ull);
+
+    std::string banner_text = world_map.current_room().name;
+    float banner_timer = 2.0f;
+
+    ScriptHostContext script_ctx{};
+    script_ctx.world_map = &world_map;
+    script_ctx.sparks = &sparks;
+    script_ctx.mixer = &mixer;
+    script_ctx.rng = &rng;
+    script_ctx.banner_text = &banner_text;
+    script_ctx.banner_timer = &banner_timer;
+
+    umbra::scripting::UmbraScriptHostServices host_services{};
+    host_services.user_data = &script_ctx;
+    host_services.log_msg = &host_log_msg;
+    host_services.emit_sparks = &host_emit_sparks;
+    host_services.play_sfx = &host_play_sfx;
+    host_services.show_banner = &host_show_banner;
+    host_services.unlock_room_portal = &host_unlock_room_portal;
+
+    umbra::scripting::HotReloadModule script_module;
+    umbra::scripting::RoomScriptEngine script_engine;
+    if (!module_path.empty() && std::filesystem::exists(module_path)) {
+        if (script_module.load(module_path, host_services)) {
+            script_engine.attach_module(&script_module);
+        }
+    }
+
+    auto setup_room_world = [&](std::optional<umbra::math::Vec2> spawn_override = std::nullopt) {
+        phys_world.clear();
+        floor_top_y = -2.45f;
+        for (const auto& p : scene_desc.platforms) {
+            phys_world.add_box({p.min_x, p.min_y, p.max_x, p.max_y}, p.one_way);
+            if (!p.one_way && p.max_y > floor_top_y - 0.5f && p.max_y < 0.0f) {
+                floor_top_y = p.max_y;
+            }
+        }
+        for (const auto& sl : scene_desc.slopes) {
+            phys_world.add_slope(sl.a, sl.b);
+        }
+        phys_world.rebuild_broadphase();
+
         player_state = {};
-        player_state.pos = scene_desc.player_spawn;
+        player_state.pos = spawn_override.value_or(scene_desc.player_spawn);
+        if (window->is_headless() && world_map.current_room().is_boss_room && !spawn_override.has_value()) {
+            player_state.pos.x = 0.2f;
+        }
         player_state.prev_pos = player_state.pos;
         player_state.facing = 1;
         player_combat = {};
@@ -292,20 +443,28 @@ int main(int argc, char** argv) {
         player_hurtbox.team = 0u;
 
         enemies.clear();
+        boss_state = umbra::game::BossState{};
+        const bool is_boss_room = world_map.current_room().is_boss_room;
+        bool boss_assigned = false;
+
         for (const auto& ed : scene_desc.enemies) {
             EnemyActor ea{};
             ea.entity = registry.create();
             const bool is_warden = (ed.archetype == "armored_warden");
             ea.archetype = is_warden ? umbra::gameplay::EnemyArchetype::ArmoredWarden
                                      : umbra::gameplay::EnemyArchetype::ShadowStalker;
+            ea.is_boss = is_boss_room && is_warden && !boss_assigned;
+            if (ea.is_boss) {
+                boss_assigned = true;
+            }
             ea.state.pos = ed.pos;
             ea.state.prev_pos = ed.pos;
             ea.state.facing = -1;
-            ea.state.half_extents = is_warden ? umbra::math::Vec2{0.58f, 1.05f}
+            ea.state.half_extents = is_warden ? umbra::math::Vec2{0.62f, 1.08f}
                                               : umbra::math::Vec2{0.40f, 0.78f};
-            ea.hurtbox.half_extents = is_warden ? umbra::math::Vec2{0.62f, 1.15f}
+            ea.hurtbox.half_extents = is_warden ? umbra::math::Vec2{0.66f, 1.18f}
                                                 : umbra::math::Vec2{0.42f, 0.85f};
-            ea.hurtbox.hp = is_warden ? 240.0f : 110.0f;
+            ea.hurtbox.hp = ea.is_boss ? 180.0f : (is_warden ? 220.0f : 110.0f);
             ea.hurtbox.max_hp = ea.hurtbox.hp;
             ea.hurtbox.team = 1u;
             ea.ai = is_warden ? umbra::gameplay::make_armored_warden_ai(ed.pos.x)
@@ -313,15 +472,15 @@ int main(int argc, char** argv) {
             ea.ai.patrol_radius = ed.patrol_radius;
             enemies.push_back(ea);
         }
-    };
-    reset_actors();
 
-    // 8) Gameplay subsystems
-    umbra::combat::CombatSystem combat_sys;
-    umbra::gameplay::SparkParticlePool sparks(512u);
-    umbra::art::SlashRibbonTrail slash_trail;
-    umbra::art::AfterimagePool afterimages;
-    afterimages.set_decay_rate(1.6f);
+        umbra::scripting::UmbraScriptEvent enter_ev{};
+        enter_ev.kind = umbra::scripting::UmbraScriptEventKind::OnEnterRoom;
+        enter_ev.room_id = world_map.current_room_id();
+        enter_ev.pos_x = player_state.pos.x;
+        enter_ev.pos_y = player_state.pos.y;
+        script_engine.emit(enter_ev, host_services);
+    };
+    setup_room_world();
 
     umbra::gameplay::CameraConfig25D cam_cfg{};
     cam_cfg.follow_stiffness = 7.5f;
@@ -335,7 +494,6 @@ int main(int argc, char** argv) {
     umbra::gameplay::Camera25D camera(cam_cfg);
     camera.reset({0.0f, 0.0f});
 
-    umbra::core::Pcg32 rng(0xBADC0FFEull, 2026ull);
     umbra::core::FixedClock clock(umbra::core::kFixedDt, 4u);
     constexpr float dt = umbra::core::kFixedDtF;
     constexpr float kHeroScale = 1.40f;
@@ -343,7 +501,7 @@ int main(int argc, char** argv) {
     std::vector<umbra::combat::CombatHitEvent> hit_events;
     hit_events.reserve(16u);
     std::vector<umbra::combat::CombatActorRef> actor_refs;
-    actor_refs.reserve(enemies.size() + 1u);
+    actor_refs.reserve(8u);
     std::vector<float> captured_audio_lr;
     if (!out_wav_path.empty()) {
         captured_audio_lr.reserve(static_cast<std::size_t>(target_frames) * 800u * 2u);
@@ -354,10 +512,16 @@ int main(int argc, char** argv) {
     float attack_blend = 0.0f;
     bool paused = false;
     uint32_t total_hits = 0u;
+    uint32_t combo_count = 0u;
+    uint32_t enemies_defeated = 0u;
     uint32_t total_perfect_dodges = 0u;
     uint32_t frames_executed = 0u;
+    bool boss_defeated = false;
     bool prev_backdashing = false;
     umbra::combat::AttackMoveId prev_player_move = umbra::combat::AttackMoveId::None;
+    umbra::math::Vec2 last_checkpoint_pos = player_state.pos;
+
+    std::vector<umbra::art::MultiLayerSprite25D> enemy_sprites;
 
     auto build_render_scene = [&]() -> umbra::rhi::RenderScene25D {
         umbra::rhi::RenderScene25D rscene{};
@@ -390,7 +554,6 @@ int main(int argc, char** argv) {
             });
         }
 
-        // Indigo/cyan Alucard afterimages
         const umbra::art::Material25D hero_mat = umbra::art::Material25D::shadow_hunter_default();
         const umbra::math::Vec2 ghost_size{1.55f, 2.25f};
         const float ghost_feet_off = ghost_size.y * 0.5f - player_state.half_extents.y;
@@ -411,7 +574,6 @@ int main(int argc, char** argv) {
             });
         }
 
-        // Articulated 3D Shadow Hunter with smooth Idle <-> HeavySlash blending
         umbra::art::SkinnedAnimator::evaluate_blended(
             hero_model, 0u, idle_anim_time, 1u, slash_anim_time, attack_blend, true, hero_pose);
 
@@ -429,9 +591,50 @@ int main(int argc, char** argv) {
             player_state.facing < 0
         });
 
+        enemy_sprites.resize(enemies.size());
+        for (std::size_t i = 0; i < enemies.size(); ++i) {
+            const auto& ea = enemies[i];
+            if (!ea.hurtbox.alive()) {
+                continue;
+            }
+            const bool is_warden = (ea.archetype == umbra::gameplay::EnemyArchetype::ArmoredWarden);
+            const float tele = ea.is_boss ? std::max(ea.telegraph_ratio, boss_state.enraged() ? 0.85f : 0.0f)
+                                          : ea.telegraph_ratio;
+            enemy_sprites[i] = is_warden
+                ? umbra::art::ProceduralArtFactory::create_armored_warden_sprite(88u, 112u, ea.anim_phase, tele)
+                : umbra::art::ProceduralArtFactory::create_shadow_stalker_sprite(64u, 88u, ea.anim_phase, tele);
+
+            umbra::art::Material25D emat = umbra::art::Material25D::shadow_hunter_default();
+            emat.hit_flash = ea.hurtbox.hit_flash;
+            if (is_warden) {
+                emat.rim_color = (ea.is_boss && boss_state.enraged())
+                    ? umbra::math::Vec3{1.00f, 0.22f, 0.14f}
+                    : umbra::math::Vec3{1.00f, 0.48f, 0.16f};
+                emat.rim_intensity = (ea.is_boss && boss_state.enraged()) ? 2.4f : 1.85f;
+                emat.emissive_intensity = 2.6f + 1.6f * tele;
+            } else {
+                emat.rim_color = {0.72f, 0.25f, 1.00f};
+                emat.rim_intensity = 1.60f;
+            }
+            const umbra::math::Vec2 sz = ea.is_boss
+                ? umbra::math::Vec2{2.60f, 3.25f}
+                : (is_warden ? umbra::math::Vec2{2.30f, 2.90f} : umbra::math::Vec2{1.50f, 2.05f});
+            const float feet_off = sz.y * 0.5f - ea.state.half_extents.y;
+            rscene.sprites.push_back({
+                &enemy_sprites[i],
+                emat,
+                {ea.state.pos.x, ea.state.pos.y + feet_off},
+                sz,
+                is_warden ? -0.02f : 0.0f,
+                ea.state.facing < 0,
+                1.0f,
+                false,
+                {0.25f, 0.45f, 1.0f}
+            });
+        }
+
         rscene.slash_points = slash_trail.sample_catmull_rom(4u);
 
-        // HDR sparks from SoA pool
         const auto sx = sparks.pos_x();
         const auto sy = sparks.pos_y();
         const auto spx = sparks.prev_x();
@@ -449,54 +652,48 @@ int main(int argc, char** argv) {
                 {sx[i], sy[i]}, {spx[i], spy[i]}, {scr[i], scg[i], scb[i]}, srad[i], a
             });
         }
-
         return rscene;
     };
 
-    // Keep enemy procedural sprites alive across render_frame()
-    std::vector<umbra::art::MultiLayerSprite25D> enemy_sprites;
-    enemy_sprites.resize(enemies.size());
+    auto build_hud_state = [&]() -> umbra::rhi::HudState {
+        umbra::rhi::HudState hud{};
+        hud.player_hp = player_hurtbox.hp;
+        hud.player_max_hp = player_hurtbox.max_hp;
+        hud.combo_count = combo_count;
+        hud.perfect_dodges = total_perfect_dodges;
+        hud.room_name = world_map.current_room().name;
+        hud.banner_text = banner_text;
+        hud.banner_alpha = umbra::math::saturate(banner_timer / 1.0f);
+        hud.paused = paused;
+        hud.victory = boss_defeated;
+        hud.game_over = !player_hurtbox.alive();
 
-    auto append_enemies_to_scene = [&](umbra::rhi::RenderScene25D& rscene) {
-        enemy_sprites.resize(enemies.size());
-        for (std::size_t i = 0; i < enemies.size(); ++i) {
-            const auto& ea = enemies[i];
-            if (!ea.hurtbox.alive()) {
-                continue;
+        for (const auto& ea : enemies) {
+            if (ea.is_boss && ea.hurtbox.alive()) {
+                hud.boss_active = true;
+                hud.boss_name = boss_state.name;
+                hud.boss_hp = ea.hurtbox.hp;
+                hud.boss_max_hp = ea.hurtbox.max_hp;
+                hud.boss_phase = boss_state.phase;
+                break;
             }
-            const bool is_warden = (ea.archetype == umbra::gameplay::EnemyArchetype::ArmoredWarden);
-            enemy_sprites[i] = is_warden
-                ? umbra::art::ProceduralArtFactory::create_armored_warden_sprite(88u, 112u, ea.anim_phase, ea.telegraph_ratio)
-                : umbra::art::ProceduralArtFactory::create_shadow_stalker_sprite(64u, 88u, ea.anim_phase, ea.telegraph_ratio);
+        }
 
-            umbra::art::Material25D emat = umbra::art::Material25D::shadow_hunter_default();
-            emat.hit_flash = ea.hurtbox.hit_flash;
-            if (is_warden) {
-                emat.rim_color = {1.00f, 0.48f, 0.16f};
-                emat.rim_intensity = 1.85f;
-                emat.emissive_intensity = 2.6f + 1.4f * ea.telegraph_ratio;
-            } else {
-                emat.rim_color = {0.72f, 0.25f, 1.00f};
-                emat.rim_intensity = 1.60f;
-            }
-            const umbra::math::Vec2 sz = is_warden ? umbra::math::Vec2{2.30f, 2.90f}
-                                                   : umbra::math::Vec2{1.50f, 2.05f};
-            const float feet_off = sz.y * 0.5f - ea.state.half_extents.y;
-            rscene.sprites.push_back({
-                &enemy_sprites[i],
-                emat,
-                {ea.state.pos.x, ea.state.pos.y + feet_off},
-                sz,
-                is_warden ? -0.02f : 0.0f,
-                ea.state.facing < 0,
-                1.0f,
-                false,
-                {0.25f, 0.45f, 1.0f}
+        for (const auto& rn : world_map.rooms()) {
+            hud.minimap_rooms.push_back({
+                rn.grid_x,
+                rn.grid_y,
+                rn.visited,
+                rn.id == world_map.current_room_id(),
+                rn.cleared,
+                rn.checkpoint.has_value(),
+                rn.is_boss_room
             });
         }
+        return hud;
     };
 
-    // 9) Main game loop
+    // 7) Main Game Loop
     using Clock = std::chrono::steady_clock;
     auto prev_tp = Clock::now();
     umbra::rhi::RenderStats last_render_stats{};
@@ -506,30 +703,56 @@ int main(int argc, char** argv) {
             break;
         }
 
-        // Deterministic combat choreography in headless mode via inject_headless_input
+        // Deterministic choreography for headless showcase/CI runs
         if (window->is_headless()) {
             umbra::platform::WindowInputState h_in{};
             const uint32_t f = frames_executed;
-            if (f < 26u) {
-                h_in.character.move_x = 1.0f;
-            } else if (f < 48u) {
-                h_in.character.move_x = 1.0f;
-                h_in.character.jump_held = (f >= 26u && f < 38u);
-                h_in.character.attack_pressed = (f == 32u);
-            } else if (f < 98u) {
-                if (!enemies.empty()) {
-                    const float dx = enemies[0].state.pos.x - player_state.pos.x;
-                    if (dx > 1.35f) {
+            const bool boss_room = world_map.current_room().is_boss_room;
+
+            if (boss_room && !enemies.empty()) {
+                const auto& boss_ea = enemies[0];
+                const float dx = boss_ea.state.pos.x - player_state.pos.x;
+                const auto& bmove = umbra::combat::get_move_data(boss_ea.combat.move);
+                const bool boss_about_to_hit =
+                    boss_ea.combat.is_attacking() &&
+                    boss_ea.combat.move_tick + 6u >= bmove.startup_ticks &&
+                    boss_ea.combat.move_tick < static_cast<uint16_t>(bmove.startup_ticks + bmove.active_ticks) &&
+                    std::abs(dx) < 2.85f;
+
+                if (boss_about_to_hit && player_state.backdash_cd_timer == 0u && !player_state.is_backdashing()) {
+                    h_in.character.backdash_pressed = true;
+                } else {
+                    if (dx > 1.20f) {
                         h_in.character.move_x = 1.0f;
-                    } else if (dx < -1.35f) {
+                    } else if (dx < -1.20f) {
                         h_in.character.move_x = -1.0f;
                     }
-                }
-                if (f == 58u || f == 68u || f == 79u || f == 90u) {
-                    h_in.character.attack_pressed = true;
+                    if (std::abs(dx) <= 2.35f && (f % 4u == 0u)) {
+                        h_in.character.attack_pressed = true;
+                    }
                 }
             } else {
-                h_in.character.backdash_pressed = (f == 100u);
+                if (f < 26u) {
+                    h_in.character.move_x = 1.0f;
+                } else if (f < 48u) {
+                    h_in.character.move_x = 1.0f;
+                    h_in.character.jump_held = (f >= 26u && f < 38u);
+                    h_in.character.attack_pressed = (f == 32u);
+                } else if (f < 98u) {
+                    if (!enemies.empty()) {
+                        const float dx = enemies[0].state.pos.x - player_state.pos.x;
+                        if (dx > 1.35f) {
+                            h_in.character.move_x = 1.0f;
+                        } else if (dx < -1.35f) {
+                            h_in.character.move_x = -1.0f;
+                        }
+                    }
+                    if (f == 58u || f == 68u || f == 79u || f == 90u) {
+                        h_in.character.attack_pressed = true;
+                    }
+                } else {
+                    h_in.character.backdash_pressed = (f == 100u);
+                }
             }
             window->inject_headless_input(h_in);
         }
@@ -548,7 +771,7 @@ int main(int argc, char** argv) {
             paused = !paused;
         }
         if (input.respawn_pressed) {
-            reset_actors();
+            setup_room_world(last_checkpoint_pos);
         }
 
         double frame_dt = 1.0 / 60.0;
@@ -556,6 +779,9 @@ int main(int argc, char** argv) {
             const auto now_tp = Clock::now();
             frame_dt = std::clamp(std::chrono::duration<double>(now_tp - prev_tp).count(), 0.0, 0.05);
             prev_tp = now_tp;
+            if (script_module.is_loaded() && (frames_executed % 60u == 0u)) {
+                (void)script_module.poll_reload(host_services);
+            }
         }
 
         if (!paused) {
@@ -574,7 +800,6 @@ int main(int argc, char** argv) {
                 combat_sys.update_player_combat(player_combat, player_state, pin, dt);
                 combat_sys.tick_hurtbox(player_hurtbox, dt);
 
-                // Trigger PCM SFX on new player swing or backdash
                 if (player_combat.move != prev_player_move && player_combat.is_attacking()) {
                     (void)mixer.submit(umbra::audio::AudioCmd::play_pcm(
                         kSfxSwordSlash, player_state.pos.x, player_state.pos.y, 0.85f, 1.0f));
@@ -600,34 +825,82 @@ int main(int argc, char** argv) {
                         0.85f);
                 }
 
-                // Update enemies (AI + Physics + Combat)
+                // Update Enemies / Boss AI
                 for (auto& ea : enemies) {
-                    const auto ai_out = umbra::gameplay::update_enemy_ai(
-                        ea.ai, ea.state, ea.hurtbox.alive(),
-                        ea.hurtbox.hitstun_ticks > 0u, player_state.pos);
-                    ea.telegraph_ratio = ai_out.telegraph_ratio;
-                    if (ai_out.trigger_attack) {
-                        const bool is_warden = (ea.archetype == umbra::gameplay::EnemyArchetype::ArmoredWarden);
-                        combat_sys.start_attack(
-                            ea.combat,
-                            is_warden ? umbra::combat::AttackMoveId::WardenSlam
-                                      : umbra::combat::AttackMoveId::StalkerLunge);
-                        if (is_warden) {
-                            (void)mixer.submit(umbra::audio::AudioCmd::play_pcm(
-                                kSfxWardenSlam, ea.state.pos.x, ea.state.pos.y, 0.90f, 1.0f));
+                    if (ea.is_boss) {
+                        const auto b_out = umbra::game::update_boss_ai(
+                            boss_state, ea.state, ea.hurtbox, player_state.pos);
+                        ea.telegraph_ratio = b_out.telegraph_ratio;
+                        if (b_out.entered_phase_2) {
+                            umbra::scripting::UmbraScriptEvent pev{};
+                            pev.kind = umbra::scripting::UmbraScriptEventKind::OnBossPhase;
+                            pev.room_id = world_map.current_room_id();
+                            pev.param_u32 = boss_state.phase;
+                            pev.pos_x = ea.state.pos.x;
+                            pev.pos_y = ea.state.pos.y;
+                            script_engine.emit(pev, host_services);
+                            camera.add_trauma(0.75f, {0.0f, 1.0f});
                         }
+                        if (b_out.trigger_shockwave_vfx) {
+                            sparks.emit_burst(
+                                {ea.state.pos.x, ea.state.pos.y + 0.4f}, {0.0f, 1.0f},
+                                64u, {4.5f, 1.1f, 0.25f}, rng, 4.5f, 12.5f);
+                        }
+                        if (b_out.trigger_attack) {
+                            combat_sys.start_attack(ea.combat, b_out.desired_move);
+                            (void)mixer.submit(umbra::audio::AudioCmd::play_pcm(
+                                kSfxWardenSlam, ea.state.pos.x, ea.state.pos.y, 0.92f, 1.0f));
+                        }
+                        umbra::physics::CharacterInput bin{};
+                        bin.move_x = b_out.move_x;
+                        ea.state.facing = b_out.desired_facing >= 0.0f ? int8_t{1} : int8_t{-1};
+                        umbra::physics::SoTNTuning btuning = scene_desc.tuning;
+                        btuning.max_run_speed = boss_state.enraged() ? 3.2f : 2.3f;
+                        phys_world.step_character(ea.state, bin, btuning, dt);
+                    } else {
+                        const auto ai_out = umbra::gameplay::update_enemy_ai(
+                            ea.ai, ea.state, ea.hurtbox.alive(),
+                            ea.hurtbox.hitstun_ticks > 0u, player_state.pos);
+                        ea.telegraph_ratio = ai_out.telegraph_ratio;
+                        if (ai_out.trigger_attack) {
+                            const bool is_warden = (ea.archetype == umbra::gameplay::EnemyArchetype::ArmoredWarden);
+                            combat_sys.start_attack(
+                                ea.combat,
+                                is_warden ? umbra::combat::AttackMoveId::WardenSlam
+                                          : umbra::combat::AttackMoveId::StalkerLunge);
+                            if (is_warden) {
+                                (void)mixer.submit(umbra::audio::AudioCmd::play_pcm(
+                                    kSfxWardenSlam, ea.state.pos.x, ea.state.pos.y, 0.90f, 1.0f));
+                            }
+                        }
+                        umbra::physics::CharacterInput ein{};
+                        ein.move_x = ai_out.move_x;
+                        ea.state.facing = ai_out.desired_facing >= 0.0f ? int8_t{1} : int8_t{-1};
+                        umbra::physics::SoTNTuning etuning = scene_desc.tuning;
+                        etuning.max_run_speed = ea.ai.move_speed;
+                        phys_world.step_character(ea.state, ein, etuning, dt);
                     }
-                    umbra::physics::CharacterInput ein{};
-                    ein.move_x = ai_out.move_x;
-                    ea.state.facing = ai_out.desired_facing >= 0.0f ? int8_t{1} : int8_t{-1};
-                    umbra::physics::SoTNTuning etuning = scene_desc.tuning;
-                    etuning.max_run_speed = ea.ai.move_speed;
-                    phys_world.step_character(ea.state, ein, etuning, dt);
+
                     combat_sys.tick_combat(ea.combat, ea.hurtbox, dt);
                     ea.anim_phase += dt * 2.2f;
+
+                    if (!ea.hurtbox.alive() && !ea.defeat_reported) {
+                        ea.defeat_reported = true;
+                        ++enemies_defeated;
+                        if (ea.is_boss) {
+                            boss_defeated = true;
+                        }
+                        umbra::scripting::UmbraScriptEvent dev{};
+                        dev.kind = umbra::scripting::UmbraScriptEventKind::OnEnemyDefeated;
+                        dev.room_id = world_map.current_room_id();
+                        dev.param_u32 = static_cast<uint32_t>(enemies.size());
+                        dev.pos_x = ea.state.pos.x;
+                        dev.pos_y = ea.state.pos.y;
+                        script_engine.emit(dev, host_services);
+                    }
                 }
 
-                // Resolve combat hits across all actors
+                // Resolve combat hits
                 actor_refs.clear();
                 actor_refs.push_back({e_player, &player_state, &player_combat, &player_hurtbox});
                 for (auto& ea : enemies) {
@@ -640,10 +913,21 @@ int main(int argc, char** argv) {
                         ++total_perfect_dodges;
                         sparks.emit_dodge_ring(ev.contact_pos, 28u, {0.45f, 1.85f, 3.60f});
                         camera.add_trauma(0.24f, {0.0f, 0.6f});
-                        (void)mixer.submit(umbra::audio::AudioCmd::play_pcm(
-                            kSfxPerfectDodge, ev.contact_pos.x, ev.contact_pos.y, 0.90f, 1.0f));
+                        if (!script_module.is_loaded()) {
+                            (void)mixer.submit(umbra::audio::AudioCmd::play_pcm(
+                                kSfxPerfectDodge, ev.contact_pos.x, ev.contact_pos.y, 0.90f, 1.0f));
+                        }
+                        umbra::scripting::UmbraScriptEvent pev{};
+                        pev.kind = umbra::scripting::UmbraScriptEventKind::OnPerfectDodge;
+                        pev.room_id = world_map.current_room_id();
+                        pev.pos_x = ev.contact_pos.x;
+                        pev.pos_y = ev.contact_pos.y;
+                        script_engine.emit(pev, host_services);
                     } else {
                         ++total_hits;
+                        if (ev.attacker == e_player) {
+                            ++combo_count;
+                        }
                         const bool heavy = (ev.move == umbra::combat::AttackMoveId::HeavyFinisher ||
                                             ev.move == umbra::combat::AttackMoveId::WardenSlam);
                         const umbra::math::Vec2 bdir = umbra::math::normalize(
@@ -659,7 +943,31 @@ int main(int argc, char** argv) {
                     }
                 }
 
-                // Smooth Idle <-> HeavySlash blend + real 3D weapon socket slash trail
+                // Checkpoint & Portal checks
+                if (world_map.try_activate_checkpoint(player_state.pos)) {
+                    last_checkpoint_pos = player_state.pos;
+                    player_hurtbox.hp = player_hurtbox.max_hp;
+                    umbra::scripting::UmbraScriptEvent cev{};
+                    cev.kind = umbra::scripting::UmbraScriptEventKind::OnCheckpoint;
+                    cev.room_id = world_map.current_room_id();
+                    cev.pos_x = player_state.pos.x;
+                    cev.pos_y = player_state.pos.y;
+                    script_engine.emit(cev, host_services);
+                }
+                if (!window->is_headless()) {
+                    if (const auto portal = world_map.check_portal_transition(player_state.pos)) {
+                        if (world_map.enter_room(portal->target_room_id)) {
+                            auto [next_scene, next_ok] = load_room_scene(portal->target_room_id, false);
+                            scene_desc = std::move(next_scene);
+                            loaded_from_disk = next_ok;
+                            setup_room_world(portal->target_spawn);
+                        }
+                    }
+                }
+
+                script_engine.tick(host_services);
+
+                // Smooth Idle <-> HeavySlash blend + real 3D weapon sockets slash trail
                 idle_anim_time += dt;
                 if (player_combat.is_attacking()) {
                     attack_blend = std::min(1.0f, attack_blend + dt * 16.0f);
@@ -678,13 +986,14 @@ int main(int argc, char** argv) {
                             slash_trail.emit(
                                 project_socket_to_world(hero_pose.weapon_base_world, tmp_cmd),
                                 project_socket_to_world(hero_pose.weapon_tip_world, tmp_cmd),
-                                0.32f);
+                                0.34f);
                         }
                     }
                 } else {
                     attack_blend = std::max(0.0f, attack_blend - dt * 10.0f);
                 }
 
+                banner_timer = std::max(0.0f, banner_timer - dt);
                 slash_trail.update(dt);
                 afterimages.update(dt);
                 sparks.update(dt, -24.0f, floor_top_y);
@@ -699,7 +1008,6 @@ int main(int argc, char** argv) {
             });
         }
 
-        // Deterministic 48 kHz audio pump in headless mode (800 stereo frames @ 60 fps = 48 kHz)
         if (window->is_headless() || !using_swapchain) {
             (void)audio_device.pump_frames_deterministic(
                 kSampleRate / 60u,
@@ -709,12 +1017,10 @@ int main(int argc, char** argv) {
         const bool is_last_headless = window->is_headless() && (frames_executed + 1u == target_frames);
         if (using_swapchain) {
             auto rscene = build_render_scene();
-            append_enemies_to_scene(rscene);
             (void)swapchain_renderer.render_and_present(rscene);
             last_render_stats = swapchain_renderer.stats();
         } else if (!window->is_headless() || is_last_headless) {
             auto rscene = build_render_scene();
-            append_enemies_to_scene(rscene);
             offscreen_backend->render_frame(rscene);
             last_render_stats = offscreen_backend->stats();
         }
@@ -726,18 +1032,24 @@ int main(int argc, char** argv) {
         audio_device.stop();
     }
 
-    // Export headless PPM frame if requested
+    // 8) Export HUD-composited PPM frame if requested
     bool frame_saved = false;
     if (!out_frame_path.empty() && offscreen_backend) {
         ensure_parent_dir(out_frame_path);
-        frame_saved = offscreen_backend->save_ppm(out_frame_path);
+        const auto fb = offscreen_backend->framebuffer_rgb8();
+        std::vector<uint8_t> rgb_with_hud(fb.begin(), fb.end());
+        const umbra::rhi::HudState hud = build_hud_state();
+        umbra::rhi::HudRenderer::composite_rgb8(
+            rgb_with_hud, offscreen_backend->width(), offscreen_backend->height(), hud);
+        frame_saved = umbra::rhi::HudRenderer::save_rgb8_ppm(
+            out_frame_path, rgb_with_hud, offscreen_backend->width(), offscreen_backend->height());
         if (!frame_saved) {
-            std::cerr << "[ERROR] Failed to write PPM frame to: " << out_frame_path << '\n';
+            std::cerr << "[ERROR] Failed to write HUD-composited PPM to: " << out_frame_path << '\n';
             return 1;
         }
     }
 
-    // Export 48 kHz stereo WAV capture if requested
+    // 9) Export 48 kHz stereo WAV capture if requested
     bool wav_saved = false;
     double audio_rms = 0.0;
     if (!out_wav_path.empty() && !captured_audio_lr.empty()) {
@@ -755,34 +1067,66 @@ int main(int argc, char** argv) {
         wav_saved = true;
     }
 
+    // 10) Export CRC32-protected campaign .usave if requested
+    bool save_written = false;
+    if (!save_out_path.empty()) {
+        ensure_parent_dir(save_out_path);
+        const umbra::game::SaveData save_data = umbra::game::capture_save(
+            world_map,
+            last_checkpoint_pos,
+            player_hurtbox.hp,
+            player_hurtbox.max_hp,
+            enemies_defeated,
+            total_perfect_dodges,
+            boss_defeated);
+        const auto sres = umbra::game::save_game_file(save_out_path, save_data);
+        if (!sres.has_value()) {
+            std::cerr << "[ERROR] Failed to write campaign save: " << sres.error() << '\n';
+            return 1;
+        }
+        save_written = true;
+    }
+
     const std::string_view render_backend_name =
         using_swapchain ? swapchain_renderer.device_name()
                         : (offscreen_backend ? offscreen_backend->backend_name() : "None");
 
     std::cout << "========================================================================\n";
-    std::cout << "Umbra25D Game Runtime (v0.2.0 — Zero Editor Coupling)\n";
+    std::cout << "Umbra25D Game Runtime (v1.0.0 — Campaign + Hot-Reload + Boss + HUD)\n";
     std::cout << "  Window Backend : " << window->backend_name()
               << " (" << window->framebuffer_width() << "x" << window->framebuffer_height() << ")\n";
     std::cout << "  Render Backend : " << render_backend_name << '\n';
     std::cout << "  Audio Backend  : " << audio_device.backend_name()
               << " (" << audio_device.frames_mixed() << " stereo frames @ " << kSampleRate << " Hz)\n";
-    std::cout << "  Scene Loaded   : " << scene_desc.name
-              << (loaded_from_disk ? (" (" + scene_path + ")") : " (built-in fallback)") << '\n';
+    std::cout << "  Script Module  : " << (script_module.is_loaded() ? script_module.module_name() : "none")
+              << " (logs=" << script_ctx.script_logs << ", banner=\"" << banner_text << "\")\n";
+    std::cout << "  Campaign Room  : [" << world_map.current_room_id() << "] "
+              << world_map.current_room().name << " (scene=" << scene_desc.name
+              << (loaded_from_disk ? ", disk)" : ", fallback)") << '\n';
     std::cout << "  Simulation     : frames=" << frames_executed
               << ", ticks=" << clock.tick_count()
               << " @ 120Hz (" << std::fixed << std::setprecision(2) << clock.sim_time() << " s)\n";
     std::cout << "  Combat Stats   : hits=" << total_hits
+              << ", combo=" << combo_count
               << ", perfect_dodges=" << total_perfect_dodges
               << ", player_hp=" << player_hurtbox.hp << '/' << player_hurtbox.max_hp << '\n';
+    if (world_map.current_room().is_boss_room && !enemies.empty()) {
+        std::cout << "  Boss Encounter : " << boss_state.name
+                  << " | Phase=" << static_cast<int>(boss_state.phase)
+                  << " | HP=" << enemies[0].hurtbox.hp << '/' << enemies[0].hurtbox.max_hp << '\n';
+    }
     std::cout << "  Render Stats   : draw_calls=" << last_render_stats.draw_calls
               << ", sprites=" << last_render_stats.sprites_drawn
               << ", render_ms=" << std::setprecision(2) << last_render_stats.render_ms << " ms\n";
     if (frame_saved) {
-        std::cout << "  Frame Output   : " << out_frame_path << '\n';
+        std::cout << "  Frame Output   : " << out_frame_path << " (with SoTN HUD)\n";
     }
     if (wav_saved) {
         std::cout << "  Audio Output   : " << out_wav_path
                   << " (RMS=" << std::setprecision(4) << audio_rms << ")\n";
+    }
+    if (save_written) {
+        std::cout << "  Save Output    : " << save_out_path << " (CRC32 verified)\n";
     }
     std::cout << "========================================================================\n";
 

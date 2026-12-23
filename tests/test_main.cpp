@@ -9,6 +9,7 @@
 #include "umbra/combat/Combat2D.hpp"
 #include "umbra/core/EngineLoop.hpp"
 #include "umbra/ecs/Ecs.hpp"
+#include "umbra/game/GameSystems.hpp"
 #include "umbra/gameplay/Camera25D.hpp"
 #include "umbra/gameplay/EnemyAI.hpp"
 #include "umbra/gameplay/SparkParticles.hpp"
@@ -18,11 +19,14 @@
 #include "umbra/physics/Physics2D.hpp"
 #include "umbra/platform/Window.hpp"
 #include "umbra/profiler/Profiler.hpp"
+#include "umbra/rhi/HudRenderer.hpp"
 #include "umbra/rhi/Rhi.hpp"
 #include "umbra/rhi/VulkanSwapchain.hpp"
 #include "umbra/scene/SceneSerializer.hpp"
+#include "umbra/scripting/ScriptHost.hpp"
 #if defined(UMBRA_HAS_EDITOR) && UMBRA_HAS_EDITOR
 #include "umbra/editor/EditorDocument.hpp"
+#include "umbra/editor/EditorOverlay.hpp"
 #endif
 
 #include <algorithm>
@@ -1988,6 +1992,290 @@ void test_wav_and_audio_device() {
     UMBRA_CHECK(dev.frames_mixed() > before);
 }
 
+#if defined(UMBRA_SAMPLE_MODULE_PATH)
+void test_scripting_hot_reload() {
+    using namespace umbra::scripting;
+
+    struct MirrorSampleState {
+        std::uint32_t rooms_entered = 0u;
+        std::uint32_t enemies_defeated = 0u;
+        std::uint32_t perfect_dodges = 0u;
+        std::uint32_t reload_generations = 0u;
+        std::uint8_t boss_enraged = 0u;
+    };
+
+    struct TestHostSink {
+        int logs = 0;
+        int sparks_calls = 0;
+        int sfx_calls = 0;
+        int portals_unlocked = 0;
+        std::string last_banner;
+    } sink;
+
+    UmbraScriptHostServices host{};
+    host.user_data = &sink;
+    host.log_msg = [](void* ud, const char*) { ++static_cast<TestHostSink*>(ud)->logs; };
+    host.emit_sparks = [](void* ud, float, float, std::uint32_t) { ++static_cast<TestHostSink*>(ud)->sparks_calls; };
+    host.play_sfx = [](void* ud, std::uint16_t, float, float) { ++static_cast<TestHostSink*>(ud)->sfx_calls; };
+    host.show_banner = [](void* ud, const char* txt) {
+        if (txt != nullptr) {
+            static_cast<TestHostSink*>(ud)->last_banner = txt;
+        }
+    };
+    host.unlock_room_portal = [](void* ud, std::uint32_t) { ++static_cast<TestHostSink*>(ud)->portals_unlocked; };
+
+    HotReloadModule mod;
+    UMBRA_CHECK(mod.load(UMBRA_SAMPLE_MODULE_PATH, host));
+    UMBRA_CHECK(mod.is_loaded());
+    UMBRA_CHECK(mod.module_name() == "umbra_sample_module");
+    UMBRA_CHECK(mod.reload_count() == 0u);
+
+    RoomScriptEngine engine;
+    engine.attach_module(&mod);
+
+    engine.emit({UmbraScriptEventKind::OnEnterRoom, 0u, 0u, 0.0f, 0.0f, 0.0f}, host);
+    UMBRA_CHECK(sink.last_banner == "THE MOONLIT NAVE");
+
+    engine.emit({UmbraScriptEventKind::OnEnemyDefeated, 0u, 2u, 1.0f, -1.0f, 0.0f}, host);
+    UMBRA_CHECK(sink.portals_unlocked == 0);
+    engine.emit({UmbraScriptEventKind::OnEnemyDefeated, 0u, 2u, 2.0f, -1.0f, 0.0f}, host);
+    UMBRA_CHECK(sink.portals_unlocked == 1);
+
+    engine.emit({UmbraScriptEventKind::OnPerfectDodge, 0u, 0u, 0.0f, 0.0f, 0.0f}, host);
+    UMBRA_CHECK(sink.last_banner == "PERFECT DODGE!");
+
+    engine.emit({UmbraScriptEventKind::OnBossPhase, 2u, 2u, 3.0f, -1.0f, 0.0f}, host);
+    UMBRA_CHECK(sink.last_banner == "ASHEN SOVEREIGN - PHASE II");
+    UMBRA_CHECK(sink.sparks_calls >= 4);
+    UMBRA_CHECK(sink.sfx_calls >= 3);
+
+    // Verify 64B-aligned persistent state before and after force_reload()
+    const auto st_before = mod.persistent_state();
+    UMBRA_CHECK(st_before.size() >= sizeof(MirrorSampleState));
+    UMBRA_CHECK((reinterpret_cast<std::uintptr_t>(st_before.data()) % 64u) == 0u);
+
+    UMBRA_CHECK(mod.force_reload(host));
+    UMBRA_CHECK(mod.reload_count() == 1u);
+
+    const auto st_after = mod.persistent_state();
+    UMBRA_CHECK(st_after.size() >= sizeof(MirrorSampleState));
+    MirrorSampleState snap{};
+    std::memcpy(&snap, st_after.data(), sizeof(snap));
+    UMBRA_CHECK(snap.rooms_entered == 1u);
+    UMBRA_CHECK(snap.enemies_defeated == 2u);
+    UMBRA_CHECK(snap.perfect_dodges == 1u);
+    UMBRA_CHECK(snap.reload_generations == 1u);
+    UMBRA_CHECK(snap.boss_enraged == 1u);
+
+    // RoomScriptEngine::schedule_after_ticks
+    int listener_hits = 0;
+    engine.add_listener([&listener_hits](const UmbraScriptEvent& ev, const UmbraScriptHostServices&) {
+        if (ev.kind == UmbraScriptEventKind::OnCheckpoint) {
+            ++listener_hits;
+        }
+    });
+    UMBRA_CHECK(engine.schedule_after_ticks(3u, {UmbraScriptEventKind::OnCheckpoint, 1u, 0u, 0.0f, 0.0f, 0.0f}));
+    UMBRA_CHECK(engine.pending_count() == 1u);
+    engine.tick(host);
+    engine.tick(host);
+    UMBRA_CHECK(listener_hits == 0);
+    engine.tick(host);
+    UMBRA_CHECK(listener_hits == 1);
+    UMBRA_CHECK(engine.pending_count() == 0u);
+    UMBRA_CHECK(sink.last_banner == "CHECKPOINT LIT");
+}
+#endif
+
+void test_game_systems() {
+    using namespace umbra::game;
+
+    // 1) WorldMap 3-room campaign: locked/unlocked portals & checkpoint
+    WorldMap map = WorldMap::create_default_castle_campaign();
+    UMBRA_CHECK(map.rooms().size() == 3u);
+    UMBRA_CHECK(map.current_room_id() == 0u);
+    UMBRA_CHECK(map.current_room().visited);
+
+    // Locked east portal in Room 0 stays blocked until room is cleared
+    const auto& r0_portals = map.current_room().portals;
+    UMBRA_CHECK(!r0_portals.empty());
+    if (!r0_portals.empty()) {
+        const auto p_center = r0_portals[0].trigger.center();
+        if (r0_portals[0].locked_until_clear) {
+            UMBRA_CHECK(!map.check_portal_transition(p_center).has_value());
+            map.mark_room_cleared(0u);
+        }
+        const auto tr = map.check_portal_transition(p_center);
+        UMBRA_CHECK(tr.has_value());
+        if (tr.has_value()) {
+            UMBRA_CHECK(map.enter_room(tr->target_room_id));
+            UMBRA_CHECK(map.current_room_id() == 1u);
+        }
+    }
+    if (const auto& cp = map.current_room().checkpoint; cp.has_value()) {
+        UMBRA_CHECK(map.try_activate_checkpoint(cp->pos));
+        UMBRA_CHECK(!map.try_activate_checkpoint(cp->pos)); // already activated
+    }
+
+    // 2) CRC32 IEEE 802.3 standard test vector ("123456789" -> 0xCBF43926)
+    const std::string vec_str = "123456789";
+    const std::span<const uint8_t> vec_bytes(
+        reinterpret_cast<const uint8_t*>(vec_str.data()), vec_str.size());
+    UMBRA_CHECK(compute_crc32(vec_bytes) == 0xCBF43926u);
+
+    // 3) .usave round-trip + tamper rejection
+    const SaveData save = capture_save(map, {1.5f, -1.7f}, 85.0f, 100.0f, 4u, 2u, false);
+    const std::filesystem::path tmp_save =
+        std::filesystem::temp_directory_path() / "umbra25d_test_campaign.usave";
+    UMBRA_CHECK(save_game_file(tmp_save.string(), save).has_value());
+    const auto loaded_save = load_game_file(tmp_save.string());
+    UMBRA_CHECK(loaded_save.has_value());
+    if (loaded_save.has_value()) {
+        UMBRA_CHECK(loaded_save->current_room_id == save.current_room_id);
+        UMBRA_CHECK(loaded_save->enemies_defeated == 4u);
+        UMBRA_CHECK(loaded_save->perfect_dodges == 2u);
+        UMBRA_CHECK_NEAR(loaded_save->player_hp, 85.0f, 1e-4f);
+
+        WorldMap restored = WorldMap::create_default_castle_campaign();
+        apply_save(restored, *loaded_save);
+        UMBRA_CHECK(restored.current_room_id() == save.current_room_id);
+    }
+
+    std::string tampered = serialize_save_text(save);
+    const std::size_t hp_pos = tampered.find("player_hp = 85");
+    UMBRA_CHECK(hp_pos != std::string::npos);
+    if (hp_pos != std::string::npos) {
+        tampered[hp_pos + 12u] = '9'; // tamper 85 -> 95 without updating CRC32
+        UMBRA_CHECK(!deserialize_save_text(tampered).has_value());
+    }
+    std::error_code ec;
+    std::filesystem::remove(tmp_save, ec);
+
+    // 4) Boss AI Phase 1 -> Phase 2 transition at <= 50% HP
+    BossState boss{};
+    umbra::physics::CharacterState2D boss_body{};
+    boss_body.pos = {4.0f, -1.4f};
+    boss_body.facing = -1;
+    umbra::combat::Hurtbox2D boss_hb{};
+    boss_hb.hp = 180.0f;
+    boss_hb.max_hp = 180.0f;
+
+    const auto step_p1 = update_boss_ai(boss, boss_body, boss_hb, {0.0f, -1.7f});
+    UMBRA_CHECK(!step_p1.entered_phase_2);
+    UMBRA_CHECK(boss.phase == 1u);
+
+    boss_hb.hp = 85.0f; // <= 50%
+    const auto step_p2 = update_boss_ai(boss, boss_body, boss_hb, {0.0f, -1.7f});
+    UMBRA_CHECK(step_p2.entered_phase_2);
+    UMBRA_CHECK(step_p2.trigger_shockwave_vfx);
+    UMBRA_CHECK(boss.phase == 2u && boss.enraged());
+
+    // 5) Validate all 3 real campaign .uscene files
+    const std::array<const char*, 3> campaign_scenes = {
+        "assets/scenes/01_cathedral_nave.uscene",
+        "assets/scenes/02_bell_tower.uscene",
+        "assets/scenes/03_throne_of_ash.uscene"
+    };
+    const std::filesystem::path repo_root = std::filesystem::path(__FILE__).parent_path().parent_path();
+    for (const char* rel : campaign_scenes) {
+        std::filesystem::path p(rel);
+        if (!std::filesystem::exists(p)) {
+            p = std::filesystem::path("../..") / rel;
+        }
+        if (!std::filesystem::exists(p)) {
+            p = repo_root / rel;
+        }
+        UMBRA_CHECK(std::filesystem::exists(p));
+        const auto sc = umbra::scene::load_scene_file(p.string());
+        UMBRA_CHECK(sc.has_value());
+        if (sc.has_value()) {
+            UMBRA_CHECK(!sc->platforms.empty());
+            UMBRA_CHECK(!sc->lights.empty());
+            UMBRA_CHECK(!sc->enemies.empty());
+        }
+    }
+}
+
+void test_hud_renderer() {
+    using namespace umbra::rhi;
+
+    constexpr uint32_t kW = 320u;
+    constexpr uint32_t kH = 180u;
+    std::vector<uint8_t> rgb(kW * kH * 3u, 16u);
+
+    HudState hud{};
+    hud.player_hp = 72.0f;
+    hud.player_max_hp = 100.0f;
+    hud.combo_count = 7u;
+    hud.perfect_dodges = 2u;
+    hud.room_name = "SANCTUM OF ASH";
+    hud.boss_active = true;
+    hud.boss_name = "ASHEN SOVEREIGN";
+    hud.boss_hp = 78.0f;
+    hud.boss_max_hp = 180.0f;
+    hud.boss_phase = 2u;
+    hud.banner_text = "ASHEN SOVEREIGN - PHASE II";
+    hud.banner_alpha = 1.0f;
+    hud.minimap_rooms = {
+        {0, 0, true, false, true, false, false},
+        {1, 0, true, false, true, true, false},
+        {2, 0, true, true, false, false, true}
+    };
+
+    HudRenderer::composite_rgb8(rgb, kW, kH, hud);
+    std::size_t modified_pixels = 0u;
+    for (std::size_t i = 0; i < rgb.size(); i += 3u) {
+        if (rgb[i] != 16u || rgb[i + 1u] != 16u || rgb[i + 2u] != 16u) {
+            ++modified_pixels;
+        }
+    }
+    UMBRA_CHECK(modified_pixels > 2000u);
+
+    const std::filesystem::path tmp_ppm =
+        std::filesystem::temp_directory_path() / "umbra25d_test_hud.ppm";
+    UMBRA_CHECK(HudRenderer::save_rgb8_ppm(tmp_ppm.string(), rgb, kW, kH));
+    UMBRA_CHECK(std::filesystem::exists(tmp_ppm) && std::filesystem::file_size(tmp_ppm) > kW * kH * 3u);
+    std::error_code ec;
+    std::filesystem::remove(tmp_ppm, ec);
+}
+
+#if defined(UMBRA_HAS_EDITOR) && UMBRA_HAS_EDITOR
+void test_editor_overlay() {
+    using namespace umbra::editor;
+
+    EditorDocument doc = EditorDocument::make_gothic_cathedral_sample();
+    const bool initial_snap = doc.snap_enabled();
+    UMBRA_CHECK(EditorOverlay::handle_shortcut(doc, 'g'));
+    UMBRA_CHECK(doc.snap_enabled() != initial_snap);
+    UMBRA_CHECK(EditorOverlay::handle_shortcut(doc, 'g'));
+
+    UMBRA_CHECK(EditorOverlay::handle_shortcut(doc, ']'));
+    UMBRA_CHECK(doc.selection().valid());
+    const Selection sel_after_next = doc.selection();
+    UMBRA_CHECK(EditorOverlay::handle_shortcut(doc, 'd')); // nudge right
+    UMBRA_CHECK(doc.can_undo());
+    UMBRA_CHECK(EditorOverlay::handle_shortcut(doc, 'z')); // undo
+    UMBRA_CHECK(doc.can_redo());
+    UMBRA_CHECK(EditorOverlay::handle_shortcut(doc, 'y')); // redo
+    UMBRA_CHECK(EditorOverlay::handle_shortcut(doc, '['));
+    (void)sel_after_next;
+
+    constexpr uint32_t kW = 320u;
+    constexpr uint32_t kH = 180u;
+    std::vector<uint8_t> rgb(kW * kH * 3u, 10u);
+    EditorOverlayConfig cfg{};
+    cfg.viewport_world_height = 8.4f;
+    EditorOverlay::composite_rgb8(rgb, kW, kH, doc, {0.0f, 0.0f}, cfg);
+
+    std::size_t modified = 0u;
+    for (std::size_t i = 0; i < rgb.size(); i += 3u) {
+        if (rgb[i] != 10u || rgb[i + 1u] != 10u || rgb[i + 2u] != 10u) {
+            ++modified;
+        }
+    }
+    UMBRA_CHECK(modified > 3000u);
+}
+#endif
+
 } // namespace
 
 int main() {
@@ -2016,10 +2304,16 @@ int main() {
 #if defined(UMBRA_HAS_EDITOR) && UMBRA_HAS_EDITOR
     test_scene_serializer_extended();
     test_editor_document();
+    test_editor_overlay();
 #endif
     test_platform_window();
     test_vulkan_swapchain_helpers();
     test_wav_and_audio_device();
+#if defined(UMBRA_SAMPLE_MODULE_PATH)
+    test_scripting_hot_reload();
+#endif
+    test_game_systems();
+    test_hud_renderer();
 
     if (g_failures == 0) {
         std::cout << "[PASS] Umbra25D test suite passed (" << g_checks << " checks, 0 failures)\n";

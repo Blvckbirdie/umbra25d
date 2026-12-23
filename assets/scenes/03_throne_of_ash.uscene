@@ -1,0 +1,124 @@
+# Umbra25D Scene v1
+# Campaign Room 03: Throne of Ash (Wide Boss Arena — Armored Warden encounter)
+[scene]
+name = 03_Throne_of_Ash
+player_spawn = -6.5, -1.7
+
+[tuning]
+gravity_up = -36
+apex_vel_threshold = 1.2
+apex_gravity_mult = 0.75
+gravity_down = -52
+terminal_vel = -18
+jump_impulse = 13.7
+jump_cut_mult = 0.45
+max_run_speed = 5.5
+ground_accel = 65
+ground_decel = 90
+air_accel = 42
+air_decel = 28
+coyote_ticks = 10
+jump_buffer_ticks = 12
+backdash_speed = 11.5
+backdash_ticks = 24
+backdash_iframes = 12
+backdash_cooldown = 18
+drop_through_ticks = 14
+hitstop_ticks = 5
+skin_width = 0.005
+backdash_decay_ticks = 6
+attack_ticks = 18
+slope_snap_distance = 0.35
+step_up_height = 0.25
+max_slope_degrees = 50
+
+# Wide obsidian boss arena floor
+[platform]
+min_x = -11
+min_y = -3.8
+max_x = 11
+max_y = -2.45
+one_way = false
+
+# West arena boundary wall
+[platform]
+min_x = -11
+min_y = -2.45
+max_x = -10
+max_y = 5.2
+one_way = false
+
+# East throne dais wall
+[platform]
+min_x = 10
+min_y = -2.45
+max_x = 11
+max_y = 5.2
+one_way = false
+
+# Strategic west one-way balcony (evade overhead halberd sweeps)
+[platform]
+min_x = -8.2
+min_y = -0.45
+max_x = -4.2
+max_y = -0.15
+one_way = true
+
+# Strategic east one-way balcony (counter-attack perch)
+[platform]
+min_x = 4.2
+min_y = -0.45
+max_x = 8.2
+max_y = -0.15
+one_way = true
+
+# Four monumental ash-stained cathedral columns
+[pillar]
+x = -7.8
+z_layer = -0.35
+
+[pillar]
+x = -2.8
+z_layer = -0.4
+
+[pillar]
+x = 2.8
+z_layer = -0.4
+
+[pillar]
+x = 7.8
+z_layer = -0.35
+
+# West golden ceremonial torch
+[light]
+pos = -7.2, 1.6, 1.6
+color = 1, 0.72, 0.24
+intensity = 3.9
+radius = 8.8
+
+# West-center crimson ember brazier
+[light]
+pos = -2, -0.6, 1.45
+color = 1, 0.18, 0.22
+intensity = 4.4
+radius = 7.4
+
+# East-center crimson throne pyre
+[light]
+pos = 2.8, -0.5, 1.45
+color = 1, 0.16, 0.24
+intensity = 4.8
+radius = 7.8
+
+# East golden royal sconce above the Throne of Ash
+[light]
+pos = 7.4, 1.8, 1.65
+color = 1, 0.76, 0.3
+intensity = 4.2
+radius = 9
+
+# Boss: Armored Warden
+[enemy]
+archetype = armored_warden
+pos = 4.8, -1.4
+patrol_radius = 3.5
