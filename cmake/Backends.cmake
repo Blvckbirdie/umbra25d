@@ -6,8 +6,16 @@ set_property(CACHE UMBRA_ENABLE_VULKAN PROPERTY STRINGS "AUTO" "ON" "OFF")
 set(UMBRA_ENABLE_SDL_GPU "AUTO" CACHE STRING "Enable SDL3 GPU RHI backend: AUTO, ON, OFF")
 set_property(CACHE UMBRA_ENABLE_SDL_GPU PROPERTY STRINGS "AUTO" "ON" "OFF")
 
+set(UMBRA_ENABLE_GLFW "AUTO" CACHE STRING "Enable GLFW3 windowing backend: AUTO, ON, OFF")
+set_property(CACHE UMBRA_ENABLE_GLFW PROPERTY STRINGS "AUTO" "ON" "OFF")
+
+set(UMBRA_ENABLE_ALSA "AUTO" CACHE STRING "Enable ALSA audio output backend: AUTO, ON, OFF")
+set_property(CACHE UMBRA_ENABLE_ALSA PROPERTY STRINGS "AUTO" "ON" "OFF")
+
 string(TOUPPER "${UMBRA_ENABLE_VULKAN}" _umbra_vk_opt)
 string(TOUPPER "${UMBRA_ENABLE_SDL_GPU}" _umbra_sdl_opt)
+string(TOUPPER "${UMBRA_ENABLE_GLFW}" _umbra_glfw_opt)
+string(TOUPPER "${UMBRA_ENABLE_ALSA}" _umbra_alsa_opt)
 
 if(NOT _umbra_vk_opt MATCHES "^(AUTO|ON|OFF)$")
   message(FATAL_ERROR "Umbra25D: Invalid UMBRA_ENABLE_VULKAN='${UMBRA_ENABLE_VULKAN}'. Expected AUTO, ON, or OFF.")
@@ -15,6 +23,14 @@ endif()
 
 if(NOT _umbra_sdl_opt MATCHES "^(AUTO|ON|OFF)$")
   message(FATAL_ERROR "Umbra25D: Invalid UMBRA_ENABLE_SDL_GPU='${UMBRA_ENABLE_SDL_GPU}'. Expected AUTO, ON, or OFF.")
+endif()
+
+if(NOT _umbra_glfw_opt MATCHES "^(AUTO|ON|OFF)$")
+  message(FATAL_ERROR "Umbra25D: Invalid UMBRA_ENABLE_GLFW='${UMBRA_ENABLE_GLFW}'. Expected AUTO, ON, or OFF.")
+endif()
+
+if(NOT _umbra_alsa_opt MATCHES "^(AUTO|ON|OFF)$")
+  message(FATAL_ERROR "Umbra25D: Invalid UMBRA_ENABLE_ALSA='${UMBRA_ENABLE_ALSA}'. Expected AUTO, ON, or OFF.")
 endif()
 
 add_library(umbra_backends INTERFACE)
@@ -49,7 +65,49 @@ if(NOT _umbra_sdl_opt STREQUAL "OFF")
   endif()
 endif()
 
+# GLFW3 windowing backend detection (CMake package with pkg-config fallback)
+set(UMBRA_HAS_GLFW 0)
+if(NOT _umbra_glfw_opt STREQUAL "OFF")
+  find_package(glfw3 QUIET)
+  if(glfw3_FOUND AND TARGET glfw)
+    set(UMBRA_HAS_GLFW 1)
+    target_link_libraries(umbra_backends INTERFACE glfw)
+  else()
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+      pkg_check_modules(GLFW3 QUIET IMPORTED_TARGET glfw3)
+      if(GLFW3_FOUND AND TARGET PkgConfig::GLFW3)
+        set(UMBRA_HAS_GLFW 1)
+        target_link_libraries(umbra_backends INTERFACE PkgConfig::GLFW3)
+      endif()
+    endif()
+  endif()
+
+  if(UMBRA_HAS_GLFW EQUAL 0 AND _umbra_glfw_opt STREQUAL "ON")
+    message(FATAL_ERROR "Umbra25D: UMBRA_ENABLE_GLFW=ON, but GLFW3 was not found.")
+  endif()
+endif()
+
+# ALSA real-time audio output backend detection
+set(UMBRA_HAS_ALSA 0)
+if(NOT _umbra_alsa_opt STREQUAL "OFF")
+  find_package(ALSA QUIET)
+  if(ALSA_FOUND)
+    set(UMBRA_HAS_ALSA 1)
+    if(TARGET ALSA::ALSA)
+      target_link_libraries(umbra_backends INTERFACE ALSA::ALSA)
+    elseif(ALSA_LIBRARIES)
+      target_include_directories(umbra_backends INTERFACE ${ALSA_INCLUDE_DIRS})
+      target_link_libraries(umbra_backends INTERFACE ${ALSA_LIBRARIES})
+    endif()
+  elseif(_umbra_alsa_opt STREQUAL "ON")
+    message(FATAL_ERROR "Umbra25D: UMBRA_ENABLE_ALSA=ON, but ALSA was not found.")
+  endif()
+endif()
+
 target_compile_definitions(umbra_backends INTERFACE
   UMBRA_HAS_VULKAN=${UMBRA_HAS_VULKAN}
   UMBRA_HAS_SDL_GPU=${UMBRA_HAS_SDL_GPU}
+  UMBRA_HAS_GLFW=${UMBRA_HAS_GLFW}
+  UMBRA_HAS_ALSA=${UMBRA_HAS_ALSA}
 )

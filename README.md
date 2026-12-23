@@ -73,15 +73,21 @@ sudo apt-get install g++ cmake ninja-build libvulkan-dev glslang-tools spirv-too
 cmake --preset release
 cmake --build --preset release
 
-# Rodar os 7.429 checks unitários e de integração (incluindo Vulkan 1.3)
+# Rodar os 7.503 checks unitários e de integração (incluindo Vulkan 1.3, Swapchain, GLFW3 & Áudio)
 ctest --preset release --output-on-failure
 
 # Rodar macrobenchmarks e gerar umbra_trace.json (chrome://tracing / Perfetto)
 ./build/release/umbra_bench
 ```
 
-### Executáveis CLI & Demos
+### Executáveis CLI & Jogo Desktop
 ```bash
+# Abrir o executável jogável nativo (Janela GLFW3 + Vulkan 1.3 Swapchain + Áudio ALSA 48kHz)
+./build/release/umbra_game --scene=assets/scenes/gothic_cathedral.uscene
+
+# Rodar umbra_game em modo headless determinístico (exporta frame Vulkan 1.3 + áudio estéreo .wav)
+./build/release/umbra_game --headless --frames=120 --scene=assets/scenes/gothic_cathedral.uscene --backend=vulkan --out-frame=build/game.ppm --out-wav=build/game.wav
+
 # Vertical Slice de Combate 2.5D renderizado em Vulkan 1.3 (960x540 PPM)
 ./build/release/umbra_sandbox --backend=vulkan --out=build/combat.ppm
 
@@ -103,14 +109,14 @@ ASAN_OPTIONS=detect_leaks=0 ctest --preset debug-asan --output-on-failure
 ```text
 umbra25d/
 ├── CMakeLists.txt & CMakePresets.json   # Build C++23 + Ninja + Presets
-├── cmake/                               # CompilerOptions, Sanitizers, Backends, Shaders (SPIR-V)
-├── include/umbra/                       # API pública modular (core, math, mem, jobs, ecs, physics, audio, combat, gameplay, art, assets, rhi, scene, editor, profiler)
-├── src/                                 # Implementações C++23 (incl. VulkanBackend 1.3 & SoftwareRefBackend)
+├── cmake/                               # CompilerOptions, Sanitizers, Backends (Vulkan/GLFW3/ALSA), Shaders (SPIR-V)
+├── include/umbra/                       # API pública modular (core, math, mem, jobs, ecs, platform, physics, audio, combat, gameplay, art, assets, rhi, scene, editor, profiler)
+├── src/                                 # Implementações C++23 (incl. VulkanBackend, VulkanSwapchain, GlfwWindow, AudioDevice ALSA/Null)
 ├── shaders/                             # 19 shaders GLSL 4.60 validados para Vulkan 1.3 / SPIR-V
 ├── assets/scenes/                       # Cenas .uscene de exemplo (gothic_cathedral.uscene)
-├── apps/                                # umbra_sandbox, umbra_baker, umbra_editor_cli
-├── tests/ & benchmarks/                 # 7.429 checks CTest + benchmarks de estresse & Chrome Trace
-└── .github/workflows/ci.yml             # CI completo (Release, Vulkan 1.3, ASan/UBSan, UMBRA_WITH_EDITOR=OFF)
+├── apps/                                # umbra_game, umbra_sandbox, umbra_baker, umbra_editor_cli
+├── tests/ & benchmarks/                 # 7.503 checks CTest + benchmarks de estresse & Chrome Trace
+└── .github/workflows/ci.yml             # CI completo (GCC 13 + Clang 18/libc++, Vulkan 1.3, ASan/UBSan, UMBRA_WITH_EDITOR=OFF)
 ```
 
 ## Licença
