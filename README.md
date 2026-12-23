@@ -59,25 +59,26 @@
 | **Core (100.000 ECS + 10.000 SpatialHash + 10.000 FrameArena)** | **2,033** | **2,330** | **2,774** |
 | **Combate & Gameplay (1.000 Inimigos AI/Combat + 512 Sparks)** | **0,043** | **0,079** | **0,159** |
 | **Animação 3D + LBS Skinning (20 personagens / 48.400 verts)** | **0,943** | **1,060** | **1,268** |
-| **Suíte de Testes (`ctest` — GCC 13, Clang 18/`libc++` & ASan/UBSan)** | **7.582 checks** | **0 falhas** | **0 warnings** |
+| **Suíte de Testes (`ctest` — Linux GCC/Clang/ASan & Windows MSVC)** | **7.625 checks** | **0 falhas** | **0 warnings** |
 
 ---
 
 ## Como Compilar e Rodar
 
-### Pré-requisitos (Ubuntu/Debian)
-```bash
-sudo apt-get install g++ cmake ninja-build libvulkan-dev glslang-tools spirv-tools mesa-vulkan-drivers
-```
-*(Sem Vulkan instalado, o motor compila automaticamente usando o `SoftwareRefBackend` sem dependências externas.)*
+### Pré-requisitos
+- **Ubuntu/Debian:**
+  ```bash
+  sudo apt-get install g++ cmake ninja-build libvulkan-dev glslang-tools spirv-tools mesa-vulkan-drivers libglfw3-dev libasound2-dev libvorbis-dev
+  ```
+- **Windows (MSVC 2022 + Ninja):** compila nativamente sem WSL2 usando áudio **WinMM**, `LoadLibrary` hot-reload e Vulkan 1.3 opcional. *(Sem Vulkan/GLFW/Ogg instalados, o motor compila com fallback zero-deps.)*
 
 ### Build, Testes e Benchmarks
 ```bash
-# Compilar em Release (-O3 + LTO + compilação automática dos 19 shaders SPIR-V)
+# Compilar em Release (-O3 + LTO + compilação automática dos 21 shaders SPIR-V)
 cmake --preset release
 cmake --build --preset release
 
-# Rodar os 7.503 checks unitários e de integração (incluindo Vulkan 1.3, Swapchain, GLFW3 & Áudio)
+# Rodar os 7.625 checks unitários e de integração (Vulkan 1.3, Swapchain, GLFW3, PNG, Tiled, BGM/Ogg & Hot-Reload)
 ctest --preset release --output-on-failure
 
 # Rodar macrobenchmarks e gerar umbra_trace.json (chrome://tracing / Perfetto)
@@ -86,24 +87,20 @@ ctest --preset release --output-on-failure
 
 ### Executáveis CLI & Jogo Desktop
 ```bash
-# Abrir o executável jogável nativo (Janela GLFW3 + Vulkan 1.3 Swapchain + Áudio ALSA 48kHz)
-./build/release/umbra_game --scene=assets/scenes/gothic_cathedral.uscene
+# Abrir o executável jogável nativo (Janela GLFW3 + Vulkan 1.3 Swapchain + HUD vk_hud + BGM Gótica + Áudio ALSA/WinMM)
+./build/release/umbra_game
 
-# Rodar umbra_game em modo headless determinístico (exporta frame Vulkan 1.3 + áudio estéreo .wav)
-./build/release/umbra_game --headless --frames=120 --scene=assets/scenes/gothic_cathedral.uscene --backend=vulkan --out-frame=build/game.ppm --out-wav=build/game.wav
+# Rodar uma sala Tiled (.tmj) ou fase de chefe em modo headless (exporta frame Vulkan 1.3 com HUD + áudio .wav)
+./build/release/umbra_game --headless --room=2 --frames=120 --backend=vulkan --out-frame=build/game.ppm --out-wav=build/game.wav
+
+# Importar mapa do Tiled (.tmj) no Editor CLI e gerar preview Vulkan 1.3 com EditorOverlay (ou --interactive no desktop)
+./build/release/umbra_editor_cli --import-tiled=assets/scenes/sample_tiled_crypt.tmj --validate --backend=vulkan --overlay --render-preview=build/tiled_editor.ppm
+
+# Gerar shadow_hunter.glb, fazer bake 3D->2.5D em 4 canais PNG + sockets.json e showcase híbrido em Vulkan 1.3
+./build/release/umbra_baker --generate-sample --png-prefix=build/hunter_sheet --backend=vulkan --showcase-out=build/hybrid.ppm
 
 # Vertical Slice de Combate 2.5D renderizado em Vulkan 1.3 (960x540 PPM)
 ./build/release/umbra_sandbox --backend=vulkan --out=build/combat.ppm
-
-# Gerar shadow_hunter.glb, fazer bake 3D->2.5D (4 mapas + sockets.json) e showcase híbrido em Vulkan 1.3
-./build/release/umbra_baker --generate-sample --backend=vulkan --showcase-out=build/hybrid.ppm
-
-# Validar e renderizar uma fase .uscene pelo Editor CLI
-./build/release/umbra_editor_cli --scene=assets/scenes/gothic_cathedral.uscene --validate --backend=vulkan --render-preview=build/editor.ppm
-
-# Build Debug com AddressSanitizer + UndefinedBehaviorSanitizer
-cmake --preset debug-asan && cmake --build --preset debug-asan
-ASAN_OPTIONS=detect_leaks=0 ctest --preset debug-asan --output-on-failure
 ```
 
 ---
@@ -112,15 +109,16 @@ ASAN_OPTIONS=detect_leaks=0 ctest --preset debug-asan --output-on-failure
 
 ```text
 umbra25d/
-├── CMakeLists.txt & CMakePresets.json   # Build C++23 + Ninja + Presets
-├── cmake/                               # CompilerOptions, Sanitizers, Backends (Vulkan/GLFW3/ALSA), Shaders (SPIR-V)
-├── include/umbra/                       # API pública modular (core, math, mem, jobs, ecs, platform, physics, audio, combat, gameplay, art, assets, rhi, scene, editor, profiler)
-├── src/                                 # Implementações C++23 (incl. VulkanBackend, VulkanSwapchain, GlfwWindow, AudioDevice ALSA/Null)
-├── shaders/                             # 19 shaders GLSL 4.60 validados para Vulkan 1.3 / SPIR-V
-├── assets/scenes/                       # Cenas .uscene de exemplo (gothic_cathedral.uscene)
+├── CMakeLists.txt & CMakePresets.json   # Build C++23 + Ninja (Linux GCC/Clang & Windows MSVC)
+├── cmake/                               # CompilerOptions, Sanitizers, Backends (Vulkan/GLFW3/ALSA/WinMM/Ogg/ImGui), Shaders (SPIR-V)
+├── include/umbra/                       # API pública modular (core, math, mem, jobs, ecs, platform, physics, audio, combat, gameplay, game, scripting, art, assets, rhi, scene, editor, profiler)
+├── src/                                 # Implementações C++23 (incl. VulkanBackend, VulkanSwapchain + vk_hud, PngCodec, TiledLoader, BgmStreamer)
+├── modules/sample_game_module/          # Módulo dinâmico hot-reload (.so / .dll) via UmbraGameModuleAPI
+├── shaders/                             # 21 shaders GLSL 4.60 validados para Vulkan 1.3 / SPIR-V
+├── assets/scenes/                       # Campanha 3-salas (.uscene) + mapa Tiled de exemplo (sample_tiled_crypt.tmj)
 ├── apps/                                # umbra_game, umbra_sandbox, umbra_baker, umbra_editor_cli
-├── tests/ & benchmarks/                 # 7.503 checks CTest + benchmarks de estresse & Chrome Trace
-└── .github/workflows/ci.yml             # CI completo (GCC 13 + Clang 18/libc++, Vulkan 1.3, ASan/UBSan, UMBRA_WITH_EDITOR=OFF)
+├── tests/ & benchmarks/                 # 7.625 checks CTest + benchmarks de estresse & Chrome Trace
+└── .github/workflows/                   # CI Linux (GCC/Clang/ASan/cppcheck) + Windows MSVC & Releases duplas (.tar.gz + .zip)
 ```
 
 ## Licença

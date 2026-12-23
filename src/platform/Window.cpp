@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <mutex>
 
@@ -15,6 +16,27 @@
 #endif
 
 namespace umbra::platform {
+
+namespace {
+
+[[nodiscard]] bool has_non_empty_env(const char* name) noexcept {
+    if (name == nullptr) {
+        return false;
+    }
+#if defined(_MSC_VER)
+    char* value = nullptr;
+    std::size_t len = 0u;
+    const errno_t err = ::_dupenv_s(&value, &len, name);
+    const bool non_empty = (err == 0 && value != nullptr && value[0] != '\0');
+    std::free(value);
+    return non_empty;
+#else
+    const char* value = std::getenv(name);
+    return value != nullptr && value[0] != '\0';
+#endif
+}
+
+} // namespace
 
 HeadlessWindow::HeadlessWindow(const WindowDesc& desc)
     : width_(desc.width > 0u ? desc.width : 1u),
@@ -36,6 +58,10 @@ WindowInputState HeadlessWindow::sample_input() noexcept {
     out.character.jump_released = out.character.jump_released || (!curr_jump && prev_jump_held_);
     prev_jump_held_ = curr_jump;
 
+    const bool curr_mouse_left = out.mouse_left_held;
+    out.mouse_left_pressed = out.mouse_left_pressed || (curr_mouse_left && !prev_mouse_left_held_);
+    prev_mouse_left_held_ = curr_mouse_left;
+
     // Consume one-shot pulse edges so subsequent samples without re-injection do not duplicate events.
     injected_input_.character.jump_pressed = false;
     injected_input_.character.jump_released = false;
@@ -45,6 +71,8 @@ WindowInputState HeadlessWindow::sample_input() noexcept {
     injected_input_.respawn_pressed = false;
     injected_input_.toggle_pause_pressed = false;
     injected_input_.toggle_debug_pressed = false;
+    injected_input_.mouse_left_pressed = false;
+    injected_input_.save_pressed = false;
 
     return out;
 }
@@ -174,10 +202,19 @@ public:
         const bool kb_right = key_down(GLFW_KEY_D) || key_down(GLFW_KEY_RIGHT);
         float move_x = (kb_right ? 1.0f : 0.0f) - (kb_left ? 1.0f : 0.0f);
 
+        double cursor_x = 0.0;
+        double cursor_y = 0.0;
+        glfwGetCursorPos(window_, &cursor_x, &cursor_y);
+        out.mouse_x = static_cast<float>(cursor_x);
+        out.mouse_y = static_cast<float>(cursor_y);
+
+        const bool mouse_left_held = (glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS);
+        const bool ctrl_held = key_down(GLFW_KEY_LEFT_CONTROL) || key_down(GLFW_KEY_RIGHT_CONTROL);
+        const bool save_held = (ctrl_held && key_down(GLFW_KEY_S)) || key_down(GLFW_KEY_F5);
+
         bool jump_held = key_down(GLFW_KEY_W) || key_down(GLFW_KEY_UP) || key_down(GLFW_KEY_SPACE);
         bool down_held = key_down(GLFW_KEY_S) || key_down(GLFW_KEY_DOWN);
-        bool attack_held = key_down(GLFW_KEY_J) || key_down(GLFW_KEY_ENTER) ||
-                           (glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS);
+        bool attack_held = key_down(GLFW_KEY_J) || key_down(GLFW_KEY_ENTER) || mouse_left_held;
         bool backdash_held = key_down(GLFW_KEY_LEFT_SHIFT) || key_down(GLFW_KEY_RIGHT_SHIFT) ||
                              key_down(GLFW_KEY_K);
         bool quit_held = key_down(GLFW_KEY_ESCAPE);
@@ -226,6 +263,9 @@ public:
         out.respawn_pressed = respawn_held && !prev_.respawn;
         out.toggle_pause_pressed = pause_held && !prev_.pause;
         out.toggle_debug_pressed = debug_held && !prev_.debug;
+        out.mouse_left_held = mouse_left_held;
+        out.mouse_left_pressed = mouse_left_held && !prev_.mouse_left;
+        out.save_pressed = save_held && !prev_.save;
 
         prev_.jump = jump_held;
         prev_.attack = attack_held;
@@ -234,6 +274,8 @@ public:
         prev_.respawn = respawn_held;
         prev_.pause = pause_held;
         prev_.debug = debug_held;
+        prev_.mouse_left = mouse_left_held;
+        prev_.save = save_held;
 
         return out;
     }
@@ -282,6 +324,8 @@ private:
         bool respawn = false;
         bool pause = false;
         bool debug = false;
+        bool mouse_left = false;
+        bool save = false;
     };
 
     explicit GlfwWindow(GLFWwindow* handle) noexcept
@@ -326,15 +370,15 @@ bool is_glfw_compiled() noexcept {
 }
 
 bool has_desktop_display() noexcept {
-#if defined(__linux__) || defined(__unix__)
-    const char* display = std::getenv("DISPLAY");
-    if (display != nullptr && display[0] != '\0') {
-        return true;
+    if (has_non_empty_env("UMBRA_HEADLESS")) {
+        return false;
     }
-    const char* wayland = std::getenv("WAYLAND_DISPLAY");
-    return wayland != nullptr && wayland[0] != '\0';
-#elif defined(_WIN32) || defined(__APPLE__)
-    return true;
+#if defined(_WIN32)
+    return !has_non_empty_env("CI");
+#elif defined(__linux__) || defined(__unix__)
+    return has_non_empty_env("DISPLAY") || has_non_empty_env("WAYLAND_DISPLAY");
+#elif defined(__APPLE__)
+    return !has_non_empty_env("CI");
 #else
     return false;
 #endif

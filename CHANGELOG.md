@@ -6,6 +6,16 @@ O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o 
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-23
+
+### Adicionado
+- **HUD & Overlay ao Vivo no Vulkan 1.3 Swapchain (`vk_hud.vert/.frag`):** 21 shaders SPIR-V validados + Passe 5 Porter-Duff `SRC_ALPHA` em `VulkanWindowRenderer::render_and_present(scene, &hud, custom_rgba8_overlay)` + `HudRenderer::rasterize_rgba8` e `EditorOverlay::rasterize_rgba8`.
+- **Codec PNG Zero-Deps (`umbra::assets::PngCodec`):** encoder/decoder PNG completo (RFC 1950/1951 DEFLATE inflate, 5 filtros de scanline, CRC-32/Adler-32) + `load_multilayer_sprite_png`/`save_multilayer_sprite_png` + flag `--png-prefix` no `umbra_baker`.
+- **Importador de Tilemaps Tiled (`.tmj`, `umbra::scene::TiledLoader`):** mesclagem gulosa de tiles em AABBs + camadas de objetos (plataformas, rampas, luzes, inimigos, pilares, spawn), mapa de exemplo `assets/scenes/sample_tiled_crypt.tmj`, suporte automático em `umbra_game --scene=*.tmj` e `umbra_editor_cli --import-tiled`.
+- **Editor Desktop Interativo (`umbra_editor_cli --interactive`):** janela GLFW3 + Vulkan 1.3 Swapchain + `EditorOverlay` ao vivo com mouse/teclado (`Z/Y/G/[/]/WASD/L/Del/Ctrl+S`) e detecção opcional `UMBRA_ENABLE_IMGUI`.
+- **Streaming de Música BGM (`umbra::audio::BgmStreamer`):** suporte a `.ogg` Vorbis (`UMBRA_ENABLE_OGG`), `.wav`, cross-fade *equal-power* e trilha barroca gótica procedural em Ré menor (`Dm → Bb → Gm → A7`) integrada ao `AudioDevice::attach_bgm`.
+- **Portabilidade Nativa Windows / MSVC & Release Dupla:** `_aligned_malloc`, `LoadLibrary`/`UMBRA_MODULE_EXPORT`, backend nativo Windows **WinMM** (`waveOut`), job **`build-and-test-windows` (`windows-latest` MSVC x64)** no CI e empacotamento duplo **Linux `.tar.gz` + Windows `.zip`** no `release.yml`.
+
 ## [1.0.0] - 2026-12-23
 
 ### Adicionado

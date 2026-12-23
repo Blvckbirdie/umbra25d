@@ -3,9 +3,15 @@
 #include "umbra/assets/GltfLoader.hpp"
 #include "umbra/editor/EditorDocument.hpp"
 #include "umbra/editor/EditorOverlay.hpp"
+#include "umbra/platform/Window.hpp"
 #include "umbra/rhi/Rhi.hpp"
+#include "umbra/rhi/VulkanSwapchain.hpp"
 #include "umbra/scene/SceneSerializer.hpp"
+#include "umbra/scene/TiledLoader.hpp"
 
+#include <algorithm>
+#include <array>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -15,6 +21,10 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#if defined(UMBRA_HAS_GLFW) && UMBRA_HAS_GLFW
+#include <GLFW/glfw3.h>
+#endif
 
 namespace {
 
@@ -57,13 +67,221 @@ bool write_ppm_rgb8(
     return out.good();
 }
 
+#if defined(UMBRA_HAS_GLFW) && UMBRA_HAS_GLFW
+umbra::math::Vec2 screen_to_world_2d(
+    double mouse_x,
+    double mouse_y,
+    uint32_t width,
+    uint32_t height,
+    umbra::math::Vec2 cam_pos,
+    float viewport_world_height) noexcept {
+    const float fw = std::max(static_cast<float>(width), 1.0f);
+    const float fh = std::max(static_cast<float>(height), 1.0f);
+    const float world_h = std::max(viewport_world_height, 0.5f);
+    const float world_w = world_h * (fw / fh);
+    const float u = static_cast<float>(mouse_x) / fw;
+    const float v = static_cast<float>(mouse_y) / fh;
+    return {
+        cam_pos.x + (u - 0.5f) * world_w,
+        cam_pos.y + (0.5f - v) * world_h
+    };
+}
+#endif
+
+int run_interactive_editor(umbra::editor::EditorDocument& doc, const std::string& default_save_path) {
+    if (!umbra::platform::has_desktop_display()) {
+        std::cout << "[INFO] --interactive requested, but no desktop display is available (headless environment).\n";
+        return 0;
+    }
+
+    umbra::platform::WindowDesc wdesc{};
+    wdesc.width = 1280U;
+    wdesc.height = 720U;
+    wdesc.title = "Umbra25D Visual Editor 2.5D — " + doc.scene().name;
+    wdesc.vsync = true;
+    wdesc.resizable = true;
+
+    auto window = umbra::platform::create_window(wdesc, false);
+    if (!window || window->is_headless()) {
+        std::cout << "[INFO] Interactive desktop window unavailable (backend="
+                  << (window ? window->backend_name() : "none") << ").\n";
+        return 0;
+    }
+
+    umbra::rhi::VulkanWindowRenderer renderer{};
+    umbra::rhi::SwapchainConfig scfg{};
+    scfg.width = window->framebuffer_width();
+    scfg.height = window->framebuffer_height();
+    scfg.vsync = true;
+
+    if (!renderer.initialize(*window, scfg)) {
+        std::cerr << "[ERROR] VulkanWindowRenderer init failed: " << renderer.last_error() << '\n';
+        return 1;
+    }
+
+    const umbra::assets::GltfModel hero_model =
+        umbra::assets::ProceduralGltfFactory::create_articulated_shadow_hunter();
+    const auto pillar_sprite = umbra::art::ProceduralArtFactory::create_gothic_pillar_sprite(48U, 96U);
+    const auto stalker_sprite = umbra::art::ProceduralArtFactory::create_shadow_stalker_sprite(64U, 88U, 0.45f, 0.25f);
+    const auto warden_sprite = umbra::art::ProceduralArtFactory::create_armored_warden_sprite(88U, 112U, 0.35f, 0.85f);
+
+    const std::string target_save = default_save_path.empty()
+        ? ("build/" + (doc.scene().name.empty() ? std::string{"edited_scene"} : doc.scene().name) + ".uscene")
+        : default_save_path;
+
+    umbra::editor::EditorOverlayConfig overlay_cfg{};
+    std::vector<uint8_t> overlay_rgba8{};
+    umbra::art::EvaluatedPose hero_pose{};
+
+    const auto start_tp = std::chrono::steady_clock::now();
+
+#if defined(UMBRA_HAS_GLFW) && UMBRA_HAS_GLFW
+    std::array<bool, 12> prev_keys{};
+    bool prev_mouse_left = false;
+    bool dragging_selection = false;
+    auto edge_key = [&](GLFWwindow* gw, int glfw_key, std::size_t slot) -> bool {
+        const bool down = (glfwGetKey(gw, glfw_key) == GLFW_PRESS);
+        const bool pressed = down && !prev_keys[slot];
+        prev_keys[slot] = down;
+        return pressed;
+    };
+#endif
+
+    while (!window->should_close()) {
+        window->poll_events();
+
+        if (window->consume_resized()) {
+            const uint32_t nw = window->framebuffer_width();
+            const uint32_t nh = window->framebuffer_height();
+            if (nw > 0U && nh > 0U) {
+                (void)renderer.resize(nw, nh);
+            }
+        }
+
+        const uint32_t fb_w = window->framebuffer_width();
+        const uint32_t fb_h = window->framebuffer_height();
+        if (fb_w == 0U || fb_h == 0U) {
+            continue;
+        }
+
+        const float elapsed_sec = std::chrono::duration<float>(
+            std::chrono::steady_clock::now() - start_tp).count();
+
+        const auto win_input = window->sample_input();
+        if (win_input.quit_requested) {
+            window->request_close();
+            break;
+        }
+        if (win_input.toggle_debug_pressed) {
+            overlay_cfg.show_grid = !overlay_cfg.show_grid;
+        }
+
+        const uint32_t clip_idx = (hero_model.clips.size() > 1U) ? 1U : 0U;
+        umbra::art::SkinnedAnimator::evaluate_clip(hero_model, clip_idx, elapsed_sec, true, hero_pose);
+
+        umbra::rhi::RenderScene25D preview_scene = doc.build_preview_scene(
+            &hero_model,
+            hero_pose.bone_palette,
+            pillar_sprite,
+            stalker_sprite,
+            warden_sprite,
+            elapsed_sec);
+
+        auto save_current_scene = [&]() {
+            ensure_parent_dir(target_save);
+            if (const auto res = umbra::scene::save_scene_file(target_save, doc.scene()); res.has_value()) {
+                doc.mark_saved();
+                std::cout << "[EDITOR] Saved scene to '" << target_save << "'\n";
+            } else {
+                std::cerr << "[EDITOR] Save failed: " << res.error() << '\n';
+            }
+        };
+
+#if defined(UMBRA_HAS_GLFW) && UMBRA_HAS_GLFW
+        if (auto* gw = static_cast<GLFWwindow*>(window->native_handle())) {
+            const bool ctrl_held =
+                (glfwGetKey(gw, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS) ||
+                (glfwGetKey(gw, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS);
+
+            if (edge_key(gw, GLFW_KEY_Z, 0U)) { (void)umbra::editor::EditorOverlay::handle_shortcut(doc, 'z'); }
+            if (edge_key(gw, GLFW_KEY_Y, 1U)) { (void)umbra::editor::EditorOverlay::handle_shortcut(doc, 'y'); }
+            if (edge_key(gw, GLFW_KEY_G, 2U)) { (void)umbra::editor::EditorOverlay::handle_shortcut(doc, 'g'); }
+            if (edge_key(gw, GLFW_KEY_LEFT_BRACKET, 3U))  { (void)umbra::editor::EditorOverlay::handle_shortcut(doc, '['); }
+            if (edge_key(gw, GLFW_KEY_RIGHT_BRACKET, 4U)) { (void)umbra::editor::EditorOverlay::handle_shortcut(doc, ']'); }
+            if (edge_key(gw, GLFW_KEY_A, 5U)) { (void)umbra::editor::EditorOverlay::handle_shortcut(doc, 'a'); }
+            if (edge_key(gw, GLFW_KEY_D, 6U)) { (void)umbra::editor::EditorOverlay::handle_shortcut(doc, 'd'); }
+            if (edge_key(gw, GLFW_KEY_W, 7U)) { (void)umbra::editor::EditorOverlay::handle_shortcut(doc, 'w'); }
+            if (edge_key(gw, GLFW_KEY_S, 8U)) {
+                if (ctrl_held || !doc.selection().valid()) {
+                    save_current_scene();
+                } else {
+                    (void)umbra::editor::EditorOverlay::handle_shortcut(doc, 's');
+                }
+            }
+            if (edge_key(gw, GLFW_KEY_L, 9U)) {
+                doc.lookdev().enabled = !doc.lookdev().enabled;
+            }
+            if (edge_key(gw, GLFW_KEY_DELETE, 10U) || edge_key(gw, GLFW_KEY_BACKSPACE, 11U)) {
+                (void)doc.delete_selected();
+            }
+
+            // Mouse picking & drag-move in viewport
+            const bool mouse_left = (glfwGetMouseButton(gw, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS);
+            double mx = 0.0;
+            double my = 0.0;
+            glfwGetCursorPos(gw, &mx, &my);
+            const umbra::math::Vec2 world_mouse = screen_to_world_2d(
+                mx, my, fb_w, fb_h, preview_scene.camera_pos, preview_scene.viewport_world_height);
+
+            if (mouse_left && !prev_mouse_left) {
+                const auto picked = doc.pick_at(world_mouse, 0.55f);
+                doc.select(picked);
+                dragging_selection = picked.valid();
+            } else if (mouse_left && dragging_selection) {
+                (void)doc.move_selected(world_mouse);
+            } else if (!mouse_left) {
+                dragging_selection = false;
+            }
+            prev_mouse_left = mouse_left;
+        }
+#else
+        if (win_input.respawn_pressed) {
+            save_current_scene();
+        }
+#endif
+
+        overlay_cfg.viewport_world_height = preview_scene.viewport_world_height;
+        const std::size_t rgba_bytes = static_cast<std::size_t>(fb_w) * static_cast<std::size_t>(fb_h) * 4U;
+        if (overlay_rgba8.size() != rgba_bytes) {
+            overlay_rgba8.resize(rgba_bytes);
+        }
+        umbra::editor::EditorOverlay::rasterize_rgba8(
+            overlay_rgba8,
+            fb_w,
+            fb_h,
+            doc,
+            preview_scene.camera_pos,
+            overlay_cfg);
+
+        if (!renderer.render_and_present(preview_scene, nullptr, overlay_rgba8)) {
+            std::cerr << "[ERROR] Interactive present failed: " << renderer.last_error() << '\n';
+            break;
+        }
+    }
+
+    renderer.shutdown();
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     bool new_sample = false;
     bool run_validate = false;
     bool enable_overlay = false;
+    bool interactive_mode = false;
     std::string scene_in;
+    std::string import_tiled_path;
     std::string save_path;
     std::string export_json_path;
     std::string render_preview_path;
@@ -77,8 +295,12 @@ int main(int argc, char** argv) {
             run_validate = true;
         } else if (arg == "--overlay") {
             enable_overlay = true;
+        } else if (arg == "--interactive") {
+            interactive_mode = true;
         } else if (arg.starts_with("--scene=")) {
             scene_in = std::string(arg.substr(8));
+        } else if (arg.starts_with("--import-tiled=")) {
+            import_tiled_path = std::string(arg.substr(15));
         } else if (arg.starts_with("--save=")) {
             save_path = std::string(arg.substr(7));
         } else if (arg.starts_with("--export-json=")) {
@@ -89,25 +311,34 @@ int main(int argc, char** argv) {
             backend_kind = parse_backend(arg.substr(10));
         } else if (arg == "--help" || arg == "-h") {
             std::cout
-                << "Usage: umbra_editor_cli [--new-sample | --scene=path.uscene]\n"
+                << "Usage: umbra_editor_cli [--new-sample | --scene=path.uscene | --import-tiled=map.tmj]\n"
                 << "                        [--save=build/gothic_cathedral.uscene]\n"
                 << "                        [--validate]\n"
                 << "                        [--export-json=path.json]\n"
                 << "                        [--render-preview=path.ppm]\n"
                 << "                        [--overlay]\n"
+                << "                        [--interactive]\n"
                 << "                        [--backend=auto|vulkan|headless]\n";
             return 0;
         }
     }
 
-    if (!new_sample && scene_in.empty()) {
+    if (!new_sample && scene_in.empty() && import_tiled_path.empty()) {
         new_sample = true;
     }
 
     umbra::editor::EditorDocument doc;
     bool undo_redo_verified = false;
 
-    if (new_sample) {
+    if (!import_tiled_path.empty()) {
+        const auto imported = umbra::scene::load_tiled_tmj_file(import_tiled_path);
+        if (!imported.has_value()) {
+            std::cerr << "[ERROR] Failed to import Tiled map '" << import_tiled_path
+                      << "': " << imported.error() << '\n';
+            return 1;
+        }
+        doc.reset_scene(*imported);
+    } else if (new_sample) {
         doc = umbra::editor::EditorDocument::make_gothic_cathedral_sample();
 
         // Exercise a sample edit + Undo/Redo round-trip to verify editor history integrity
@@ -121,7 +352,6 @@ int main(int argc, char** argv) {
         const bool after_add_ok = (doc.scene().lights.size() == orig_lights + 1u);
         const bool undo_ok = doc.undo() && (doc.scene().lights.size() == orig_lights);
         const bool redo_ok = doc.redo() && (doc.scene().lights.size() == orig_lights + 1u);
-        // Undo once more or keep the chandelier light: remove via delete_light so sample stays canonical, then undo
         const bool undo_clean = doc.undo() && (doc.scene().lights.size() == orig_lights);
         (void)added_idx;
         undo_redo_verified = after_add_ok && undo_ok && redo_ok && undo_clean;
@@ -136,7 +366,7 @@ int main(int argc, char** argv) {
         doc.lookdev().elevation_z = 1.65f;
         doc.lookdev().orbit_radius = 2.8f;
 
-        if (save_path.empty()) {
+        if (save_path.empty() && !interactive_mode) {
             save_path = "build/gothic_cathedral.uscene";
         }
     } else {
@@ -146,6 +376,13 @@ int main(int argc, char** argv) {
             return 1;
         }
         doc.reset_scene(*loaded);
+    }
+
+    if (interactive_mode) {
+        const int rc = run_interactive_editor(doc, save_path);
+        if (rc != 0) {
+            return rc;
+        }
     }
 
     if (!save_path.empty()) {
@@ -254,12 +491,15 @@ int main(int argc, char** argv) {
     std::cout << "========================================================================\n";
     std::cout << "Umbra25D Editor CLI (Isolated umbra_editor)\n";
     std::cout << "  Scene          : " << sc.name << '\n';
+    if (!import_tiled_path.empty()) {
+        std::cout << "  Imported Tiled : " << import_tiled_path << '\n';
+    }
     std::cout << "  Entities       : platforms=" << sc.platforms.size()
               << ", slopes=" << sc.slopes.size()
               << ", pillars=" << sc.pillars.size()
               << ", lights=" << sc.lights.size()
               << ", enemies=" << sc.enemies.size() << '\n';
-    if (new_sample) {
+    if (new_sample && import_tiled_path.empty()) {
         std::cout << "  Undo/Redo Check: " << (undo_redo_verified ? "PASS" : "FAIL")
                   << " | LookDevRig=" << (doc.lookdev().enabled ? "ON" : "OFF") << '\n';
     }

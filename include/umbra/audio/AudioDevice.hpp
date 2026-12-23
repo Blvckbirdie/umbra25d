@@ -4,11 +4,14 @@
 
 #include <atomic>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <thread>
 #include <vector>
 
 namespace umbra::audio {
+
+class BgmStreamer;
 
 struct AudioDeviceConfig {
     uint32_t sample_rate = 48000;
@@ -26,6 +29,14 @@ public:
     AudioDevice(AudioDevice&&) = delete;
     AudioDevice& operator=(AudioDevice&&) = delete;
 
+    void attach_bgm(BgmStreamer* bgm) noexcept {
+        bgm_.store(bgm, std::memory_order_release);
+    }
+
+    [[nodiscard]] BgmStreamer* attached_bgm() const noexcept {
+        return bgm_.load(std::memory_order_acquire);
+    }
+
     [[nodiscard]] bool start() noexcept;
     void stop() noexcept;
 
@@ -42,15 +53,24 @@ public:
 private:
     enum class BackendKind : uint8_t {
         NullCapture = 0,
-        Alsa = 1
+        Alsa = 1,
+        WinMM = 2
     };
+
+    void mix_block(std::span<float> interleaved_lr) noexcept;
 
     bool try_open_alsa() noexcept;
     void close_alsa() noexcept;
     void alsa_thread_main() noexcept;
+
+    bool try_open_winmm() noexcept;
+    void close_winmm() noexcept;
+    void winmm_thread_main() noexcept;
+
     void null_thread_main() noexcept;
 
     PositionalMixer2D& mixer_;
+    std::atomic<BgmStreamer*> bgm_{nullptr};
     AudioDeviceConfig config_{};
     uint32_t sample_rate_ = 48000;
     uint32_t frames_per_buffer_ = 256;
@@ -58,8 +78,11 @@ private:
     std::vector<float> mix_buffer_{};
     std::vector<int16_t> pcm_s16_buffer_{};
 
-    void* alsa_handle_ = nullptr;
+    [[maybe_unused]] void* alsa_handle_ = nullptr;
     [[maybe_unused]] bool alsa_uses_float_ = true;
+
+    [[maybe_unused]] void* winmm_handle_ = nullptr;
+    [[maybe_unused]] void* winmm_event_ = nullptr;
 
     std::thread worker_thread_{};
     std::atomic<bool> running_{false};

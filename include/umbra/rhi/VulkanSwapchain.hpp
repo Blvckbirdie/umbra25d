@@ -1,5 +1,6 @@
 #pragma once
 
+#include "umbra/rhi/HudRenderer.hpp"
 #include "umbra/rhi/Rhi.hpp"
 
 #include <cstdint>
@@ -62,7 +63,10 @@ public:
         platform::IWindow& window,
         const SwapchainConfig& config = {});
 
-    [[nodiscard]] bool render_and_present(const RenderScene25D& scene);
+    [[nodiscard]] bool render_and_present(
+        const RenderScene25D& scene,
+        const HudState* hud = nullptr,
+        std::span<const uint8_t> custom_rgba8_overlay = {});
     [[nodiscard]] bool resize(uint32_t width, uint32_t height);
     void shutdown() noexcept;
 

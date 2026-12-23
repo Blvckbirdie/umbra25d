@@ -24,6 +24,11 @@ struct WindowInputState {
     bool respawn_pressed = false;      // R
     bool toggle_pause_pressed = false; // P
     bool toggle_debug_pressed = false; // F1
+    float mouse_x = 0.0f;
+    float mouse_y = 0.0f;
+    bool mouse_left_held = false;
+    bool mouse_left_pressed = false;
+    bool save_pressed = false;         // Ctrl+S or F5
 };
 
 class IWindow {
@@ -86,6 +91,7 @@ private:
     bool close_requested_ = false;
     bool resized_ = false;
     bool prev_jump_held_ = false;
+    bool prev_mouse_left_held_ = false;
     WindowInputState injected_input_{};
 };
 

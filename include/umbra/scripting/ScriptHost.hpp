@@ -10,6 +10,14 @@
 #include <string_view>
 #include <vector>
 
+#if !defined(UMBRA_MODULE_EXPORT)
+#if defined(_WIN32)
+#define UMBRA_MODULE_EXPORT __declspec(dllexport)
+#else
+#define UMBRA_MODULE_EXPORT __attribute__((visibility("default")))
+#endif
+#endif
+
 namespace umbra::scripting {
 
 inline constexpr std::uint32_t kScriptAbiVersion = 1u;

@@ -157,10 +157,7 @@ const UmbraGameModuleAPI kSampleModuleApi = {
 
 extern "C" {
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((visibility("default")))
-#endif
-const UmbraGameModuleAPI* umbra_get_module_api() {
+UMBRA_MODULE_EXPORT const UmbraGameModuleAPI* umbra_get_module_api() {
     return &kSampleModuleApi;
 }
 

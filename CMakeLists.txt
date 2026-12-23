@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.28)
 
 project(Umbra25D
-  VERSION 1.0.0
+  VERSION 1.1.0
   DESCRIPTION "High-performance 2.5D Game Engine in C++23"
   LANGUAGES CXX
 )
@@ -32,12 +32,15 @@ add_library(umbra_engine STATIC
   src/audio/Audio2D.cpp
   src/audio/WavLoader.cpp
   src/audio/AudioDevice.cpp
+  src/audio/BgmStreamer.cpp
   src/platform/Window.cpp
   src/art/Art25D.cpp
   src/art/SkinnedAnimator.cpp
   src/art/Baker3Dto25D.cpp
   src/assets/GltfLoader.cpp
+  src/assets/PngCodec.cpp
   src/scene/SceneSerializer.cpp
+  src/scene/TiledLoader.cpp
   src/combat/Combat2D.cpp
   src/gameplay/EnemyAI.cpp
   src/gameplay/Camera25D.cpp
@@ -75,15 +78,26 @@ target_link_libraries(umbra_engine
     umbra_sanitizers
     umbra_backends
     Threads::Threads
-  PRIVATE
-    ${CMAKE_DL_LIBS}
 )
+
+if(UNIX AND CMAKE_DL_LIBS)
+  target_link_libraries(umbra_engine PRIVATE ${CMAKE_DL_LIBS})
+endif()
 
 # Sample hot-reloadable native gameplay module (.so/.dll/.dylib)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/modules/sample_game_module/SampleModule.cpp")
   add_library(umbra_sample_module SHARED
     modules/sample_game_module/SampleModule.cpp
   )
+  set_target_properties(umbra_sample_module PROPERTIES
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
+  )
+  if(MSVC)
+    # Avoid LTCG/IPO conflict with WINDOWS_EXPORT_ALL_SYMBOLS on MSVC DLLs
+    set_target_properties(umbra_sample_module PROPERTIES
+      INTERPROCEDURAL_OPTIMIZATION OFF
+    )
+  endif()
   target_include_directories(umbra_sample_module
     PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -173,6 +187,8 @@ message(STATUS "  RHI Vulkan    : ${UMBRA_HAS_VULKAN} (opt=${UMBRA_ENABLE_VULKAN
 message(STATUS "  RHI SDL_GPU   : ${UMBRA_HAS_SDL_GPU} (opt=${UMBRA_ENABLE_SDL_GPU})")
 message(STATUS "  Window GLFW3  : ${UMBRA_HAS_GLFW} (opt=${UMBRA_ENABLE_GLFW})")
 message(STATUS "  Audio ALSA    : ${UMBRA_HAS_ALSA} (opt=${UMBRA_ENABLE_ALSA})")
+message(STATUS "  Audio Ogg     : ${UMBRA_HAS_OGG} (opt=${UMBRA_ENABLE_OGG})")
+message(STATUS "  Editor ImGui  : ${UMBRA_HAS_IMGUI} (opt=${UMBRA_ENABLE_IMGUI})")
 message(STATUS "  Shaders SPIRV : ${UMBRA_SHADER_COMPILER_DESC} (count=${UMBRA_SHADER_COUNT}, spirv-val=${UMBRA_SPIRV_VAL_STATUS})")
 message(STATUS "  Editor Tools  : ${UMBRA_WITH_EDITOR}")
 message(STATUS "========================================")
