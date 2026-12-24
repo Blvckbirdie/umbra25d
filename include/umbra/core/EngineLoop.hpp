@@ -3,7 +3,9 @@
 #include "umbra/math/Math.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 
 namespace umbra::core {
 
@@ -14,12 +16,12 @@ inline constexpr std::uint32_t kMaxSubsteps = 4u;
 class FixedClock {
 public:
     constexpr explicit FixedClock(double fixed_dt = kFixedDt, std::uint32_t max_substeps = kMaxSubsteps) noexcept
-        : fixed_dt_(fixed_dt > 0.0 ? fixed_dt : kFixedDt),
+        : fixed_dt_(fixed_dt > 0.0 && fixed_dt < std::numeric_limits<double>::infinity() ? fixed_dt : kFixedDt),
           max_substeps_(max_substeps > 0u ? max_substeps : 1u) {}
 
-    constexpr void accumulate(double frame_dt) noexcept {
+    void accumulate(double frame_dt) noexcept {
         substeps_this_frame_ = 0u;
-        if (frame_dt <= 0.0) {
+        if (!std::isfinite(frame_dt) || frame_dt <= 0.0) {
             return;
         }
         const double max_dt = fixed_dt_ * static_cast<double>(max_substeps_);

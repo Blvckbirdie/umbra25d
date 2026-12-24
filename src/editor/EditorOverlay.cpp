@@ -452,7 +452,8 @@ void render_overlay_into(
     uint32_t height,
     const EditorDocument& doc,
     umbra::math::Vec2 camera_pos,
-    const EditorOverlayConfig& cfg) {
+    const EditorOverlayConfig& cfg,
+    float time_sec) {
     canvas.reset_clip();
 
     OverlayCamera cam{};
@@ -465,9 +466,11 @@ void render_overlay_into(
 
     const auto to_px = [&](math::Vec2 wp) noexcept -> std::pair<int32_t, int32_t> {
         const math::Vec2 sp = cam.world_to_screen(wp);
+        const float sx = std::isfinite(sp.x) ? std::clamp(sp.x, -32768.0f, 32768.0f) : 0.0f;
+        const float sy = std::isfinite(sp.y) ? std::clamp(sp.y, -32768.0f, 32768.0f) : 0.0f;
         return {
-            static_cast<int32_t>(std::lround(sp.x)),
-            static_cast<int32_t>(std::lround(sp.y))
+            static_cast<int32_t>(std::lround(sx)),
+            static_cast<int32_t>(std::lround(sy))
         };
     };
 
@@ -583,7 +586,8 @@ void render_overlay_into(
             const auto [fx, fy] = to_px(sc.player_spawn);
             const float orbit_px = std::max(0.0f, doc.lookdev().orbit_radius) * cam.px_per_meter;
             canvas.draw_circle(fx, fy, orbit_px, {105U, 210U, 255U}, 0.36f, true);
-            const math::Vec3 rig_pos = doc.lookdev().compute_light_pos(sc.player_spawn, 0.0f);
+            const float safe_time = std::isfinite(time_sec) ? time_sec : 0.0f;
+            const math::Vec3 rig_pos = doc.lookdev().compute_light_pos(sc.player_spawn, safe_time);
             const auto [rx, ry] = to_px({rig_pos.x, rig_pos.y});
             canvas.draw_diamond(rx, ry, 5, {130U, 230U, 255U}, 0.95f);
             canvas.draw_text(rx + 8, ry - 3, "LOOKDEV", {150U, 235U, 255U}, 0.88f);
@@ -836,7 +840,8 @@ void EditorOverlay::composite_rgb8(
     uint32_t height,
     const EditorDocument& doc,
     umbra::math::Vec2 camera_pos,
-    const EditorOverlayConfig& cfg) {
+    const EditorOverlayConfig& cfg,
+    float time_sec) {
     if (width == 0U || height == 0U) {
         return;
     }
@@ -851,7 +856,7 @@ void EditorOverlay::composite_rgb8(
     canvas.width = static_cast<int32_t>(width);
     canvas.height = static_cast<int32_t>(height);
     canvas.channels = 3U;
-    render_overlay_into(canvas, width, height, doc, camera_pos, cfg);
+    render_overlay_into(canvas, width, height, doc, camera_pos, cfg, time_sec);
 }
 
 void EditorOverlay::rasterize_rgba8(
@@ -860,7 +865,8 @@ void EditorOverlay::rasterize_rgba8(
     uint32_t height,
     const EditorDocument& doc,
     umbra::math::Vec2 camera_pos,
-    const EditorOverlayConfig& cfg) {
+    const EditorOverlayConfig& cfg,
+    float time_sec) {
     if (width == 0U || height == 0U) {
         return;
     }
@@ -878,7 +884,7 @@ void EditorOverlay::rasterize_rgba8(
     canvas.width = static_cast<int32_t>(width);
     canvas.height = static_cast<int32_t>(height);
     canvas.channels = 4U;
-    render_overlay_into(canvas, width, height, doc, camera_pos, cfg);
+    render_overlay_into(canvas, width, height, doc, camera_pos, cfg, time_sec);
 }
 
 // ============================================================================

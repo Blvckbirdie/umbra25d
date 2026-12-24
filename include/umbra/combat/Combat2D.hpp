@@ -5,6 +5,7 @@
 #include "umbra/math/Math.hpp"
 #include "umbra/physics/Physics2D.hpp"
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -18,7 +19,8 @@ enum class AttackMoveId : uint8_t {
     HeavyFinisher,
     AirSlash,
     StalkerLunge,
-    WardenSlam
+    WardenSlam,
+    BossLunge
 };
 
 struct AttackFrameData {
@@ -42,17 +44,40 @@ struct AttackFrameData {
 [[nodiscard]] const AttackFrameData& get_move_data(AttackMoveId id) noexcept;
 
 struct Hurtbox2D {
+    static constexpr std::size_t kRecentHitCapacity = 4u;
+
     umbra::math::Vec2 half_extents{0.38f, 0.88f};
     float hp = 100.0f;
     float max_hp = 100.0f;
     uint16_t invuln_ticks = 0;
     uint16_t hitstun_ticks = 0;
     float hit_flash = 0.0f;
-    uint32_t last_hit_instance = 0;
+    std::array<uint32_t, kRecentHitCapacity> recent_hit_instances{};
+    uint8_t recent_hit_cursor = 0;
     uint8_t team = 0; // 0 = player, 1 = enemy
 
     [[nodiscard]] constexpr bool alive() const noexcept {
         return hp > 0.0f;
+    }
+
+    [[nodiscard]] constexpr bool has_recent_hit(uint32_t instance_id) const noexcept {
+        if (instance_id == 0u) {
+            return false;
+        }
+        for (uint32_t id : recent_hit_instances) {
+            if (id == instance_id) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    constexpr void record_hit_instance(uint32_t instance_id) noexcept {
+        if (instance_id == 0u) {
+            return;
+        }
+        recent_hit_instances[recent_hit_cursor % kRecentHitCapacity] = instance_id;
+        recent_hit_cursor = static_cast<uint8_t>((recent_hit_cursor + 1u) % kRecentHitCapacity);
     }
 
     [[nodiscard]] constexpr umbra::math::Aabb2D bounds(umbra::math::Vec2 pos) const noexcept {
@@ -99,7 +124,10 @@ class CombatSystem {
 public:
     CombatSystem() noexcept = default;
 
-    void start_attack(CombatComponent& combat, AttackMoveId move) noexcept;
+    void start_attack(
+        CombatComponent& combat,
+        AttackMoveId move,
+        uint16_t initial_move_tick = 0u) noexcept;
 
     void update_player_combat(
         CombatComponent& combat,
@@ -121,7 +149,7 @@ public:
     void resolve_hits(
         std::span<const CombatActorRef> actors,
         std::vector<CombatHitEvent>& out_events,
-        audio::AudioCommandQueue<256>* audio_queue = nullptr) noexcept;
+        audio::AudioCommandQueue<256>* audio_queue = nullptr);
 
 private:
     uint32_t next_attack_instance_id_ = 1u;

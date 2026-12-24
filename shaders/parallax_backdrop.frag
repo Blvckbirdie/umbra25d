@@ -55,14 +55,16 @@ float fbm(vec2 p) {
 }
 
 void main() {
-    float horizonFactor = smoothstep(0.05, 0.92, vUv.y);
-    vec3 sky = mix(uHorizonColor.rgb, uZenithColor.rgb, horizonFactor);
+    // Vulkan UV: vUv.y = 0 at top (zenith), 1 at bottom (horizon/ground)
+    float zenithFactor = smoothstep(0.05, 0.92, 1.0 - vUv.y);
+    vec3 sky = mix(uHorizonColor.rgb, uZenithColor.rgb, zenithFactor);
 
     // Blood/pale gothic moon with volumetric cloud drift
     vec2 aspect = vec2(max(uViewportSize.x / max(uViewportSize.y, 1.0), 1.0), 1.0);
     vec2 moonDelta = (vUv - uMoonPosRadius.xy) * aspect;
     float moonDist = length(moonDelta);
-    float moonDisc = smoothstep(uMoonPosRadius.z, uMoonPosRadius.z * 0.88, moonDist);
+    float moonRadius = max(uMoonPosRadius.z, 1e-4);
+    float moonDisc = 1.0 - smoothstep(moonRadius * 0.88, moonRadius, moonDist);
     float moonHalo = exp(-moonDist * 5.2) * uMoonColor.a;
 
     vec2 cloudUv = vParallaxUv * vec2(3.5, 2.2) + vec2(uTime * 0.015, 0.0);
@@ -74,8 +76,8 @@ void main() {
     vec4 texSample = texture(uBackdropTex, fract(vParallaxUv));
     vec3 finalRgb = mix(sky, mix(sky, texSample.rgb, texSample.a), clamp(uUseTexture, 0.0, 1.0));
 
-    // Distant atmospheric ground haze
-    float groundFog = smoothstep(0.52, 0.0, vUv.y) * uFogDensity;
+    // Distant atmospheric ground haze near bottom of screen (vUv.y -> 1.0)
+    float groundFog = smoothstep(0.48, 1.0, vUv.y) * uFogDensity;
     finalRgb = mix(finalRgb, uHorizonColor.rgb * 1.15, clamp(groundFog, 0.0, 0.85));
 
     oHdrColor = vec4(finalRgb, 1.0);

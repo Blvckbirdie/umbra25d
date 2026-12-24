@@ -1,6 +1,7 @@
 #include "umbra/physics/Physics2D.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <limits>
@@ -8,6 +9,25 @@
 namespace umbra::physics {
 
 namespace {
+
+[[nodiscard]] inline bool is_finite_aabb(const umbra::math::Aabb2D& box) noexcept {
+    return std::isfinite(box.min_x) && std::isfinite(box.min_y) &&
+           std::isfinite(box.max_x) && std::isfinite(box.max_y) &&
+           box.min_x <= box.max_x && box.min_y <= box.max_y;
+}
+
+[[nodiscard]] inline bool is_walkable_slope(
+    const SlopeCollider2D& slope,
+    float min_normal_y) noexcept {
+    if (!std::isfinite(slope.a.x) || !std::isfinite(slope.a.y) ||
+        !std::isfinite(slope.b.x) || !std::isfinite(slope.b.y)) {
+        return false;
+    }
+    if ((slope.b.x - slope.a.x) <= 1e-4f) {
+        return false;
+    }
+    return slope.normal().y >= min_normal_y;
+}
 
 [[nodiscard]] constexpr uint16_t dec_sat(uint16_t v) noexcept {
     return v > 0u ? static_cast<uint16_t>(v - 1u) : uint16_t{0};
@@ -53,6 +73,11 @@ SweptHit2D swept_aabb_2d(
     const umbra::math::Aabb2D& moving,
     umbra::math::Vec2 delta,
     const umbra::math::Aabb2D& target) noexcept {
+    if (!is_finite_aabb(moving) || !is_finite_aabb(target) ||
+        !std::isfinite(delta.x) || !std::isfinite(delta.y)) {
+        return {};
+    }
+
     const umbra::math::Vec2 ext = moving.half_extents();
     const umbra::math::Vec2 p = moving.center();
 
@@ -102,24 +127,33 @@ SweptHit2D swept_aabb_2d(
     }
 
     if (t_entry < 0.0f) {
-        // Initial overlap: pick minimum penetration axis normal
-        const float pen_left = p.x - expanded.min_x;
-        const float pen_right = expanded.max_x - p.x;
-        const float pen_bottom = p.y - expanded.min_y;
-        const float pen_top = expanded.max_y - p.y;
+        // Initial overlap: pick minimum penetration axis normal with deterministic tie-breaking
+        const float pen_left = std::max(0.0f, p.x - expanded.min_x);
+        const float pen_right = std::max(0.0f, expanded.max_x - p.x);
+        const float pen_bottom = std::max(0.0f, p.y - expanded.min_y);
+        const float pen_top = std::max(0.0f, expanded.max_y - p.y);
 
-        float best = pen_left;
-        umbra::math::Vec2 n{-1.0f, 0.0f};
-        if (pen_right < best) {
-            best = pen_right;
-            n = {1.0f, 0.0f};
-        }
-        if (pen_bottom < best) {
-            best = pen_bottom;
-            n = {0.0f, -1.0f};
-        }
-        if (pen_top < best) {
-            n = {0.0f, 1.0f};
+        const float min_x_pen = std::min(pen_left, pen_right);
+        const float min_y_pen = std::min(pen_bottom, pen_top);
+
+        umbra::math::Vec2 n{0.0f, 1.0f};
+        if (min_x_pen < min_y_pen ||
+            (min_x_pen == min_y_pen && std::abs(delta.x) >= std::abs(delta.y))) {
+            if (pen_left < pen_right) {
+                n = {-1.0f, 0.0f};
+            } else if (pen_right < pen_left) {
+                n = {1.0f, 0.0f};
+            } else {
+                n = {delta.x >= 0.0f ? -1.0f : 1.0f, 0.0f};
+            }
+        } else {
+            if (pen_bottom < pen_top) {
+                n = {0.0f, -1.0f};
+            } else if (pen_top < pen_bottom) {
+                n = {0.0f, 1.0f};
+            } else {
+                n = {0.0f, delta.y > 0.0f ? -1.0f : 1.0f};
+            }
         }
         return {true, 0.0f, n};
     }
@@ -142,7 +176,7 @@ SpatialHashGrid::SpatialHashGrid(
     float cell_size,
     uint32_t table_size,
     uint32_t initial_body_capacity)
-    : cell_size_(cell_size > 1e-4f ? cell_size : 2.0f),
+    : cell_size_((std::isfinite(cell_size) && cell_size > 1e-4f) ? cell_size : 2.0f),
       inv_cell_size_(1.0f / cell_size_),
       table_size_(std::bit_ceil(std::max<uint32_t>(table_size, 16u))),
       mask_(table_size_ - 1u),
@@ -155,19 +189,17 @@ SpatialHashGrid::SpatialHashGrid(
     min_y_.reserve(cap);
     max_x_.reserve(cap);
     max_y_.reserve(cap);
-    seen_epoch_.reserve(cap);
 }
 
 int32_t SpatialHashGrid::world_to_cell(float coord) const noexcept {
-    return static_cast<int32_t>(std::floor(coord * inv_cell_size_));
-}
-
-void SpatialHashGrid::advance_epoch() const noexcept {
-    ++query_epoch_;
-    if (query_epoch_ == 0u) {
-        std::fill(seen_epoch_.begin(), seen_epoch_.end(), 0u);
-        query_epoch_ = 1u;
+    if (!std::isfinite(coord)) {
+        return 0;
     }
+    const double scaled = std::floor(static_cast<double>(coord) * static_cast<double>(inv_cell_size_));
+    constexpr double kMinCell = -1000000.0;
+    constexpr double kMaxCell = 1000000.0;
+    const double clamped = std::clamp(scaled, kMinCell, kMaxCell);
+    return static_cast<int32_t>(clamped);
 }
 
 void SpatialHashGrid::clear_and_build(std::span<const umbra::math::Aabb2D> bodies) {
@@ -180,22 +212,27 @@ void SpatialHashGrid::clear_and_build(std::span<const umbra::math::Aabb2D> bodie
     min_y_.resize(count);
     max_x_.resize(count);
     max_y_.resize(count);
-    if (seen_epoch_.size() < count) {
-        seen_epoch_.resize(count, 0u);
-    }
 
+    constexpr int32_t kMaxSpanPerAxis = 256;
     std::size_t total_entries = 0;
     for (std::size_t i = 0; i < count; ++i) {
         const auto& b = bodies[i];
+        if (!is_finite_aabb(b)) {
+            min_x_[i] = 1.0f;
+            min_y_[i] = 1.0f;
+            max_x_[i] = -1.0f;
+            max_y_[i] = -1.0f;
+            continue;
+        }
         min_x_[i] = b.min_x;
         min_y_[i] = b.min_y;
         max_x_[i] = b.max_x;
         max_y_[i] = b.max_y;
 
         const int32_t cx0 = world_to_cell(b.min_x);
-        const int32_t cx1 = world_to_cell(b.max_x);
+        const int32_t cx1 = std::min(world_to_cell(b.max_x), cx0 + kMaxSpanPerAxis);
         const int32_t cy0 = world_to_cell(b.min_y);
-        const int32_t cy1 = world_to_cell(b.max_y);
+        const int32_t cy1 = std::min(world_to_cell(b.max_y), cy0 + kMaxSpanPerAxis);
 
         for (int32_t cy = cy0; cy <= cy1; ++cy) {
             for (int32_t cx = cx0; cx <= cx1; ++cx) {
@@ -216,11 +253,14 @@ void SpatialHashGrid::clear_and_build(std::span<const umbra::math::Aabb2D> bodie
     entries_.resize(total_entries);
 
     for (std::size_t i = 0; i < count; ++i) {
+        if (min_x_[i] > max_x_[i] || min_y_[i] > max_y_[i]) {
+            continue;
+        }
         const uint32_t body_idx = static_cast<uint32_t>(i);
         const int32_t cx0 = world_to_cell(min_x_[i]);
-        const int32_t cx1 = world_to_cell(max_x_[i]);
+        const int32_t cx1 = std::min(world_to_cell(max_x_[i]), cx0 + kMaxSpanPerAxis);
         const int32_t cy0 = world_to_cell(min_y_[i]);
-        const int32_t cy1 = world_to_cell(max_y_[i]);
+        const int32_t cy1 = std::min(world_to_cell(max_y_[i]), cy0 + kMaxSpanPerAxis);
 
         for (int32_t cy = cy0; cy <= cy1; ++cy) {
             for (int32_t cx = cx0; cx <= cx1; ++cx) {
@@ -235,17 +275,18 @@ void SpatialHashGrid::query_aabb(
     const umbra::math::Aabb2D& query,
     std::vector<uint32_t>& out_indices) const {
     out_indices.clear();
-    if (body_count_ == 0u) {
+    if (body_count_ == 0u || !is_finite_aabb(query)) {
         return;
     }
 
-    advance_epoch();
-    const uint32_t epoch = query_epoch_;
+    constexpr std::size_t kStackBits = 2048u;
+    std::array<uint64_t, kStackBits / 64u> seen_bits{};
 
+    constexpr int32_t kMaxQuerySpan = 256;
     const int32_t cx0 = world_to_cell(query.min_x);
-    const int32_t cx1 = world_to_cell(query.max_x);
+    const int32_t cx1 = std::min(world_to_cell(query.max_x), cx0 + kMaxQuerySpan);
     const int32_t cy0 = world_to_cell(query.min_y);
-    const int32_t cy1 = world_to_cell(query.max_y);
+    const int32_t cy1 = std::min(world_to_cell(query.max_y), cy0 + kMaxQuerySpan);
 
     for (int32_t cy = cy0; cy <= cy1; ++cy) {
         for (int32_t cx = cx0; cx <= cx1; ++cx) {
@@ -255,13 +296,20 @@ void SpatialHashGrid::query_aabb(
 
             for (uint32_t k = begin; k < end; ++k) {
                 const uint32_t idx = entries_[k];
-                if (seen_epoch_[idx] == epoch) {
-                    continue;
+                if (idx < kStackBits) {
+                    const uint64_t mask = uint64_t{1} << (idx & 63u);
+                    if ((seen_bits[idx >> 6u] & mask) != 0u) {
+                        continue;
+                    }
+                    seen_bits[idx >> 6u] |= mask;
                 }
-                seen_epoch_[idx] = epoch;
 
                 if (min_x_[idx] <= query.max_x && max_x_[idx] >= query.min_x &&
                     min_y_[idx] <= query.max_y && max_y_[idx] >= query.min_y) {
+                    if (idx >= kStackBits &&
+                        std::find(out_indices.begin(), out_indices.end(), idx) != out_indices.end()) {
+                        continue;
+                    }
                     out_indices.push_back(idx);
                 }
             }
@@ -272,17 +320,18 @@ void SpatialHashGrid::query_aabb(
 std::size_t SpatialHashGrid::query_aabb(
     const umbra::math::Aabb2D& query,
     std::span<uint32_t> out_buffer) const noexcept {
-    if (body_count_ == 0u || out_buffer.empty()) {
+    if (body_count_ == 0u || out_buffer.empty() || !is_finite_aabb(query)) {
         return 0;
     }
 
-    advance_epoch();
-    const uint32_t epoch = query_epoch_;
+    constexpr std::size_t kStackBits = 2048u;
+    std::array<uint64_t, kStackBits / 64u> seen_bits{};
 
+    constexpr int32_t kMaxQuerySpan = 256;
     const int32_t cx0 = world_to_cell(query.min_x);
-    const int32_t cx1 = world_to_cell(query.max_x);
+    const int32_t cx1 = std::min(world_to_cell(query.max_x), cx0 + kMaxQuerySpan);
     const int32_t cy0 = world_to_cell(query.min_y);
-    const int32_t cy1 = world_to_cell(query.max_y);
+    const int32_t cy1 = std::min(world_to_cell(query.max_y), cy0 + kMaxQuerySpan);
 
     std::size_t written = 0;
     const std::size_t max_out = out_buffer.size();
@@ -295,13 +344,28 @@ std::size_t SpatialHashGrid::query_aabb(
 
             for (uint32_t k = begin; k < end; ++k) {
                 const uint32_t idx = entries_[k];
-                if (seen_epoch_[idx] == epoch) {
-                    continue;
+                if (idx < kStackBits) {
+                    const uint64_t mask = uint64_t{1} << (idx & 63u);
+                    if ((seen_bits[idx >> 6u] & mask) != 0u) {
+                        continue;
+                    }
+                    seen_bits[idx >> 6u] |= mask;
                 }
-                seen_epoch_[idx] = epoch;
 
                 if (min_x_[idx] <= query.max_x && max_x_[idx] >= query.min_x &&
                     min_y_[idx] <= query.max_y && max_y_[idx] >= query.min_y) {
+                    if (idx >= kStackBits) {
+                        bool dup = false;
+                        for (std::size_t w = 0; w < written; ++w) {
+                            if (out_buffer[w] == idx) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (dup) {
+                            continue;
+                        }
+                    }
                     out_buffer[written++] = idx;
                     if (written == max_out) {
                         return written;
@@ -382,10 +446,11 @@ bool PhysicsWorld2D::is_standing_on_one_way(
         foot_y + eps
     };
 
-    const std::size_t n = grid_.query_aabb(foot_probe, std::span<uint32_t>{query_scratch_});
+    std::array<uint32_t, 256u> local_scratch{};
+    const std::size_t n = grid_.query_aabb(foot_probe, std::span<uint32_t>{local_scratch});
     bool on_one_way = false;
     for (std::size_t i = 0; i < n; ++i) {
-        const StaticCollider2D& box = boxes_[query_scratch_[i]];
+        const StaticCollider2D& box = boxes_[local_scratch[i]];
         const bool touching_top = std::abs(foot_y - box.bounds.max_y) <= eps;
         if (!touching_top) {
             continue;
@@ -400,12 +465,16 @@ bool PhysicsWorld2D::is_standing_on_one_way(
 
 const SlopeCollider2D* PhysicsWorld2D::find_supporting_slope(
     const CharacterState2D& state,
-    float tolerance) const noexcept {
+    float tolerance,
+    float min_normal_y) const noexcept {
     const float foot_y = state.pos.y - state.half_extents.y;
     const SlopeCollider2D* best = nullptr;
     float best_dist = tolerance + 1.0f;
 
     for (const SlopeCollider2D& slope : slopes_) {
+        if (!is_walkable_slope(slope, min_normal_y)) {
+            continue;
+        }
         if (state.pos.x < slope.a.x || state.pos.x > slope.b.x) {
             continue;
         }
@@ -424,7 +493,7 @@ void PhysicsWorld2D::step_character(
     const CharacterInput& input,
     const SoTNTuning& tuning,
     float dt) {
-    if (dt <= 0.0f) {
+    if (!std::isfinite(dt) || dt <= 0.0f) {
         return;
     }
 
@@ -555,15 +624,20 @@ void PhysicsWorld2D::step_character(
     float dx = state.vel.x * dt;
     const float dy = state.vel.y * dt;
 
+    const float min_slope_normal_y = std::cos(tuning.max_slope_degrees * umbra::math::kDegToRad);
+
     // Keep constant travel speed along walkable slopes
     if (was_on_slope && state.vel.y <= 0.0f) {
-        if (const SlopeCollider2D* active_slope = find_supporting_slope(state, tuning.slope_snap_distance)) {
+        if (const SlopeCollider2D* active_slope =
+                find_supporting_slope(state, tuning.slope_snap_distance, min_slope_normal_y)) {
             const umbra::math::Vec2 tangent = active_slope->tangent();
-            dx *= tangent.x;
+            if (tangent.x > 1e-4f) {
+                dx *= tangent.x;
+            }
         }
     }
 
-    // --- Axis 1: Horizontal swept collision (solid boxes + optional step-up) ---
+    // --- Axis 1: Horizontal swept collision (solid boxes + ceiling/sweep-validated step-up) ---
     if (std::abs(dx) > 1e-7f) {
         const umbra::math::Aabb2D start_box = state.bounds();
         const umbra::math::Aabb2D query_box = swept_bounds(start_box, {dx, 0.0f}, tuning.skin_width * 2.0f);
@@ -586,7 +660,14 @@ void PhysicsWorld2D::step_character(
             }
 
             const SweptHit2D hit = swept_aabb_2d(start_box, {dx, 0.0f}, box.bounds);
-            if (hit.hit && hit.toi < best_toi) {
+            if (!hit.hit) {
+                continue;
+            }
+            // Allow escaping shallow initial overlap when moving away from the blocking normal
+            if (hit.toi == 0.0f && (hit.normal.x * dx) > 0.0f) {
+                continue;
+            }
+            if (hit.toi < best_toi) {
                 best_toi = hit.toi;
                 hit_idx = idx;
                 hit_normal = hit.normal;
@@ -598,23 +679,66 @@ void PhysicsWorld2D::step_character(
             const StaticCollider2D& hit_box = boxes_[hit_idx];
             const float step_height = hit_box.bounds.max_y - start_box.min_y;
             if (step_height > 0.0f && step_height <= tuning.step_up_height) {
-                const umbra::math::Vec2 elevated_pos{
-                    state.pos.x + dx,
-                    hit_box.bounds.max_y + state.half_extents.y + tuning.skin_width
-                };
+                const float lifted_y = hit_box.bounds.max_y + state.half_extents.y + tuning.skin_width;
+                const float lift_dy = lifted_y - state.pos.y;
+                const umbra::math::Aabb2D lifted_start =
+                    umbra::math::Aabb2D::from_center_extents({state.pos.x, lifted_y}, state.half_extents);
+                const umbra::math::Vec2 elevated_pos{state.pos.x + dx, lifted_y};
                 const umbra::math::Aabb2D elevated_box =
                     umbra::math::Aabb2D::from_center_extents(elevated_pos, state.half_extents);
                 const umbra::math::Aabb2D check_box = expand_aabb(elevated_box, -tuning.skin_width * 0.5f);
-                const std::size_t overlap_n = grid_.query_aabb(check_box, std::span<uint32_t>{query_scratch_});
 
                 bool blocked = false;
-                for (std::size_t j = 0; j < overlap_n; ++j) {
-                    const StaticCollider2D& other = boxes_[query_scratch_[j]];
-                    if (!other.one_way && check_box.overlaps(other.bounds)) {
-                        blocked = true;
-                        break;
+
+                // 1) Verify ceiling clearance during vertical rise
+                if (lift_dy > 1e-6f) {
+                    const umbra::math::Aabb2D rise_query =
+                        swept_bounds(start_box, {0.0f, lift_dy}, tuning.skin_width * 2.0f);
+                    const std::size_t rise_n = grid_.query_aabb(rise_query, std::span<uint32_t>{query_scratch_});
+                    for (std::size_t j = 0; j < rise_n; ++j) {
+                        const StaticCollider2D& other = boxes_[query_scratch_[j]];
+                        if (other.one_way) {
+                            continue;
+                        }
+                        if (other.bounds.max_x <= start_box.min_x + tuning.skin_width ||
+                            other.bounds.min_x >= start_box.max_x - tuning.skin_width) {
+                            continue;
+                        }
+                        const SweptHit2D ceil_hit = swept_aabb_2d(start_box, {0.0f, lift_dy}, other.bounds);
+                        if (ceil_hit.hit && ceil_hit.toi < 1.0f && ceil_hit.normal.y < -0.5f) {
+                            blocked = true;
+                            break;
+                        }
                     }
                 }
+
+                // 2) Sweep horizontally at the elevated height to prevent tunneling through thin walls
+                if (!blocked) {
+                    const umbra::math::Aabb2D step_sweep_query =
+                        swept_bounds(lifted_start, {dx, 0.0f}, tuning.skin_width * 2.0f);
+                    const std::size_t sweep_n =
+                        grid_.query_aabb(step_sweep_query, std::span<uint32_t>{query_scratch_});
+                    for (std::size_t j = 0; j < sweep_n; ++j) {
+                        const StaticCollider2D& other = boxes_[query_scratch_[j]];
+                        if (other.one_way) {
+                            continue;
+                        }
+                        if (check_box.overlaps(other.bounds)) {
+                            blocked = true;
+                            break;
+                        }
+                        if (other.bounds.max_y <= lifted_start.min_y + tuning.skin_width ||
+                            other.bounds.min_y >= lifted_start.max_y - tuning.skin_width) {
+                            continue;
+                        }
+                        const SweptHit2D horiz_hit = swept_aabb_2d(lifted_start, {dx, 0.0f}, other.bounds);
+                        if (horiz_hit.hit && horiz_hit.toi < 1.0f) {
+                            blocked = true;
+                            break;
+                        }
+                    }
+                }
+
                 if (!blocked) {
                     state.pos = elevated_pos;
                     stepped_up = true;
@@ -625,10 +749,14 @@ void PhysicsWorld2D::step_character(
         if (!stepped_up) {
             if (hit_idx != std::numeric_limits<uint32_t>::max()) {
                 const StaticCollider2D& hit_box = boxes_[hit_idx];
-                if (hit_normal.x < -0.5f) {
-                    state.pos.x = hit_box.bounds.min_x - state.half_extents.x - tuning.skin_width;
-                } else if (hit_normal.x > 0.5f) {
-                    state.pos.x = hit_box.bounds.max_x + state.half_extents.x + tuning.skin_width;
+                if (dx > 0.0f && hit_normal.x < -0.5f) {
+                    state.pos.x = std::min(
+                        state.pos.x + dx,
+                        hit_box.bounds.min_x - state.half_extents.x - tuning.skin_width);
+                } else if (dx < 0.0f && hit_normal.x > 0.5f) {
+                    state.pos.x = std::max(
+                        state.pos.x + dx,
+                        hit_box.bounds.max_x + state.half_extents.x + tuning.skin_width);
                 } else {
                     state.pos.x += dx * best_toi;
                 }
@@ -672,7 +800,13 @@ void PhysicsWorld2D::step_character(
             }
 
             const SweptHit2D hit = swept_aabb_2d(start_box, {0.0f, dy}, box.bounds);
-            if (hit.hit && hit.toi < best_toi) {
+            if (!hit.hit) {
+                continue;
+            }
+            if (hit.toi == 0.0f && (hit.normal.y * dy) > 0.0f) {
+                continue;
+            }
+            if (hit.toi < best_toi) {
                 best_toi = hit.toi;
                 hit_idx = idx;
                 hit_normal = hit.normal;
@@ -681,12 +815,12 @@ void PhysicsWorld2D::step_character(
 
         if (hit_idx != std::numeric_limits<uint32_t>::max()) {
             const StaticCollider2D& hit_box = boxes_[hit_idx];
-            if (hit_normal.y > 0.5f) {
+            if (dy <= 0.0f && hit_normal.y > 0.5f) {
                 state.pos.y = hit_box.bounds.max_y + state.half_extents.y;
                 state.vel.y = 0.0f;
                 state.grounded = true;
                 state.jump_cut_applied = false;
-            } else if (hit_normal.y < -0.5f) {
+            } else if (dy > 0.0f && hit_normal.y < -0.5f) {
                 state.pos.y = hit_box.bounds.min_y - state.half_extents.y - tuning.skin_width;
                 state.vel.y = std::min(state.vel.y, 0.0f);
             } else {
@@ -697,21 +831,24 @@ void PhysicsWorld2D::step_character(
         }
     }
 
-    // --- Axis 3: Walkable slopes + downward ground-snapping ---
+    // --- Axis 3: Walkable slopes + downward ground-snapping (best slope + ceiling clearance) ---
     if (state.vel.y <= 0.0f && !slopes_.empty()) {
-        const float min_normal_y = std::cos(tuning.max_slope_degrees * umbra::math::kDegToRad);
         const float foot_y = state.pos.y - state.half_extents.y;
+        const float vertical_reach = tuning.slope_snap_distance + std::abs(dy) + 0.15f;
+
+        bool found_slope = false;
+        float best_sy = 0.0f;
+        float best_dist = std::numeric_limits<float>::infinity();
 
         for (const SlopeCollider2D& slope : slopes_) {
-            if (state.pos.x < slope.a.x || state.pos.x > slope.b.x) {
+            if (!is_walkable_slope(slope, min_slope_normal_y)) {
                 continue;
             }
-            if (slope.normal().y < min_normal_y) {
+            if (state.pos.x < slope.a.x || state.pos.x > slope.b.x) {
                 continue;
             }
 
             const float sy = slope.surface_y_at(state.pos.x);
-            const float vertical_reach = tuning.slope_snap_distance + std::abs(dy) + 0.15f;
 
             // Landing on or climbing up the slope without warping from underneath
             const bool penetrating =
@@ -725,13 +862,62 @@ void PhysicsWorld2D::step_character(
                 ((foot_y - sy) <= tuning.slope_snap_distance);
 
             if (penetrating || descending_snap) {
-                state.pos.y = sy + state.half_extents.y;
-                state.vel.y = 0.0f;
-                state.grounded = true;
-                state.on_slope = true;
-                state.jump_cut_applied = false;
-                break;
+                const float dist = std::abs(foot_y - sy);
+                if (!found_slope || dist < best_dist) {
+                    found_slope = true;
+                    best_dist = dist;
+                    best_sy = sy;
+                }
             }
+        }
+
+        if (found_slope) {
+            float target_y = best_sy + state.half_extents.y;
+            bool ceiling_blocked = false;
+
+            // Clamp upward slope snap against low solid ceilings so character never clips overhead
+            if (target_y > state.pos.y) {
+                const umbra::math::Aabb2D cur_box = state.bounds();
+                const float rise_dy = target_y - state.pos.y;
+                const umbra::math::Aabb2D ceil_query =
+                    swept_bounds(cur_box, {0.0f, rise_dy}, tuning.skin_width * 2.0f);
+                const std::size_t ceil_n = grid_.query_aabb(ceil_query, std::span<uint32_t>{query_scratch_});
+
+                float min_ceil_y = target_y;
+                for (std::size_t i = 0; i < ceil_n; ++i) {
+                    const StaticCollider2D& box = boxes_[query_scratch_[i]];
+                    if (box.one_way) {
+                        continue;
+                    }
+                    if (box.bounds.max_x <= cur_box.min_x + tuning.skin_width ||
+                        box.bounds.min_x >= cur_box.max_x - tuning.skin_width) {
+                        continue;
+                    }
+                    const SweptHit2D ceil_hit = swept_aabb_2d(cur_box, {0.0f, rise_dy}, box.bounds);
+                    if (ceil_hit.hit && ceil_hit.toi < 1.0f && ceil_hit.normal.y < -0.5f) {
+                        const float max_allowed_y = box.bounds.min_y - state.half_extents.y - tuning.skin_width;
+                        if (max_allowed_y < min_ceil_y) {
+                            min_ceil_y = max_allowed_y;
+                            ceiling_blocked = true;
+                        }
+                    }
+                }
+
+                if (ceiling_blocked) {
+                    if (min_ceil_y < best_sy + state.half_extents.y - tuning.skin_width) {
+                        // Pinch point under low ceiling: revert horizontal advance onto the tighter ramp spot
+                        state.pos.x = state.prev_pos.x;
+                        state.vel.x = 0.0f;
+                    }
+                    target_y = std::max(state.pos.y, min_ceil_y);
+                }
+            }
+
+            state.pos.y = target_y;
+            state.vel.y = 0.0f;
+            state.grounded = true;
+            state.on_slope = true;
+            state.jump_cut_applied = false;
         }
     }
 

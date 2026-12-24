@@ -26,6 +26,8 @@ namespace {
 
 constexpr std::size_t kMaxJsonDepth = 64U;
 constexpr uint32_t kTiledGidMask = 0x1FFFFFFFU;
+constexpr uint64_t kMaxTiledPixelExtent = 1048576ULL; // 1M px per axis
+constexpr uint64_t kMaxTiledTileCount = 16777216ULL;  // 16M tiles per layer
 
 // ============================================================================
 // Portable double parser (GCC 13, Clang 18/libc++, MSVC safe)
@@ -79,7 +81,10 @@ struct JsonValue {
 
     [[nodiscard]] std::optional<float> as_float() const noexcept {
         if (const auto* d = std::get_if<double>(&data)) {
-            return static_cast<float>(*d);
+            const float f = static_cast<float>(*d);
+            if (std::isfinite(f)) {
+                return f;
+            }
         }
         return std::nullopt;
     }
@@ -497,8 +502,16 @@ std::expected<SceneDescriptor, std::string> load_tiled_tmj_text(
         return std::unexpected("TiledLoader: map dimensions and tile sizes must be positive");
     }
 
-    const float map_px_w = static_cast<float>(map_w * tile_w);
-    const float map_px_h = static_cast<float>(map_h * tile_h);
+    const uint64_t map_px_w_u64 = static_cast<uint64_t>(map_w) * static_cast<uint64_t>(tile_w);
+    const uint64_t map_px_h_u64 = static_cast<uint64_t>(map_h) * static_cast<uint64_t>(tile_h);
+    const uint64_t map_tile_count = static_cast<uint64_t>(map_w) * static_cast<uint64_t>(map_h);
+    if (map_px_w_u64 == 0ULL || map_px_h_u64 == 0ULL ||
+        map_px_w_u64 > kMaxTiledPixelExtent || map_px_h_u64 > kMaxTiledPixelExtent ||
+        map_tile_count > kMaxTiledTileCount) {
+        return std::unexpected("TiledLoader: map dimensions exceed safe limits");
+    }
+    const float map_px_w = static_cast<float>(map_px_w_u64);
+    const float map_px_h = static_cast<float>(map_px_h_u64);
     const float inv_ppm = 1.0f / opts.pixels_per_meter;
 
     // Convert Tiled pixel coordinates (origin top-left, Y-down) to Umbra25D world meters (origin center, Y-up)
@@ -554,8 +567,16 @@ std::expected<SceneDescriptor, std::string> load_tiled_tmj_text(
                 ? *layer.find("height")->as_u32()
                 : map_h;
 
+            const uint64_t layer_tile_count = static_cast<uint64_t>(lw) * static_cast<uint64_t>(lh);
+            const uint64_t layer_px_w = static_cast<uint64_t>(lw) * static_cast<uint64_t>(tile_w);
+            const uint64_t layer_px_h = static_cast<uint64_t>(lh) * static_cast<uint64_t>(tile_h);
+            if (layer_tile_count > kMaxTiledTileCount ||
+                layer_px_w > kMaxTiledPixelExtent || layer_px_h > kMaxTiledPixelExtent) {
+                return std::unexpected("TiledLoader: tilelayer '" + lname + "' dimensions exceed safe limits");
+            }
+
             const auto& tiles = *data_val->as_array();
-            if (tiles.size() < static_cast<std::size_t>(lw) * static_cast<std::size_t>(lh)) {
+            if (static_cast<uint64_t>(tiles.size()) < layer_tile_count) {
                 return std::unexpected("TiledLoader: tilelayer '" + lname + "' data array shorter than width*height");
             }
 
@@ -576,7 +597,10 @@ std::expected<SceneDescriptor, std::string> load_tiled_tmj_text(
             for (uint32_t ty = 0U; ty < lh; ++ty) {
                 uint32_t tx = 0U;
                 while (tx < lw) {
-                    const uint32_t gid = tiles[static_cast<std::size_t>(ty) * lw + tx].as_u32().value_or(0U) & kTiledGidMask;
+                    const std::size_t tile_idx =
+                        static_cast<std::size_t>(static_cast<uint64_t>(ty) * static_cast<uint64_t>(lw) +
+                                                 static_cast<uint64_t>(tx));
+                    const uint32_t gid = tiles[tile_idx].as_u32().value_or(0U) & kTiledGidMask;
                     if (gid == 0U) {
                         ++tx;
                         continue;
@@ -584,8 +608,11 @@ std::expected<SceneDescriptor, std::string> load_tiled_tmj_text(
                     uint32_t run_end = tx + 1U;
                     if (opts.merge_tile_runs) {
                         while (run_end < lw) {
+                            const std::size_t next_idx =
+                                static_cast<std::size_t>(static_cast<uint64_t>(ty) * static_cast<uint64_t>(lw) +
+                                                         static_cast<uint64_t>(run_end));
                             const uint32_t next_gid =
-                                tiles[static_cast<std::size_t>(ty) * lw + run_end].as_u32().value_or(0U) & kTiledGidMask;
+                                tiles[next_idx].as_u32().value_or(0U) & kTiledGidMask;
                             if (next_gid == 0U) {
                                 break;
                             }
@@ -593,10 +620,10 @@ std::expected<SceneDescriptor, std::string> load_tiled_tmj_text(
                         }
                     }
 
-                    const float rx0 = ox + static_cast<float>(tx * tile_w);
-                    const float rx1 = ox + static_cast<float>(run_end * tile_w);
-                    const float ry0 = oy + static_cast<float>(ty * tile_h);
-                    const float ry1 = oy + static_cast<float>((ty + 1U) * tile_h);
+                    const float rx0 = ox + static_cast<float>(static_cast<uint64_t>(tx) * static_cast<uint64_t>(tile_w));
+                    const float rx1 = ox + static_cast<float>(static_cast<uint64_t>(run_end) * static_cast<uint64_t>(tile_w));
+                    const float ry0 = oy + static_cast<float>(static_cast<uint64_t>(ty) * static_cast<uint64_t>(tile_h));
+                    const float ry1 = oy + static_cast<float>((static_cast<uint64_t>(ty) + 1ULL) * static_cast<uint64_t>(tile_h));
                     const math::Vec2 top_left = px_to_world(rx0, ry0);
                     const math::Vec2 bot_right = px_to_world(rx1, ry1);
 
@@ -636,10 +663,14 @@ std::expected<SceneDescriptor, std::string> load_tiled_tmj_text(
                     kind = to_lower_ascii(*n->as_string());
                 }
 
-                const float x = ox + obj.find("x")->as_float().value_or(0.0f);
-                const float y = oy + obj.find("y")->as_float().value_or(0.0f);
-                const float w = (obj.find("width") && obj.find("width")->as_float()) ? *obj.find("width")->as_float() : 0.0f;
-                const float h = (obj.find("height") && obj.find("height")->as_float()) ? *obj.find("height")->as_float() : 0.0f;
+                const auto* x_val = obj.find("x");
+                const auto* y_val = obj.find("y");
+                const auto* obj_w_val = obj.find("width");
+                const auto* obj_h_val = obj.find("height");
+                const float x = ox + ((x_val && x_val->as_float()) ? *x_val->as_float() : 0.0f);
+                const float y = oy + ((y_val && y_val->as_float()) ? *y_val->as_float() : 0.0f);
+                const float w = (obj_w_val && obj_w_val->as_float()) ? *obj_w_val->as_float() : 0.0f;
+                const float h = (obj_h_val && obj_h_val->as_float()) ? *obj_h_val->as_float() : 0.0f;
                 const math::Vec2 center = px_to_world(x + w * 0.5f, y + h * 0.5f);
 
                 if (kind == "platform" || kind == "solid" || kind == "one_way" || kind == "oneway" || kind == "bridge") {
@@ -656,10 +687,17 @@ std::expected<SceneDescriptor, std::string> load_tiled_tmj_text(
                     if (const auto* poly = obj.find("polyline"); poly && poly->is_array() && poly->as_array()->size() >= 2U) {
                         const auto& pts = *poly->as_array();
                         for (std::size_t i = 0U; i + 1U < pts.size(); ++i) {
-                            const float px0 = x + (pts[i].find("x") ? pts[i].find("x")->as_float().value_or(0.0f) : 0.0f);
-                            const float py0 = y + (pts[i].find("y") ? pts[i].find("y")->as_float().value_or(0.0f) : 0.0f);
-                            const float px1 = x + (pts[i + 1U].find("x") ? pts[i + 1U].find("x")->as_float().value_or(0.0f) : 0.0f);
-                            const float py1 = y + (pts[i + 1U].find("y") ? pts[i + 1U].find("y")->as_float().value_or(0.0f) : 0.0f);
+                            if (!pts[i].is_object() || !pts[i + 1U].is_object()) {
+                                continue;
+                            }
+                            const auto* p0x = pts[i].find("x");
+                            const auto* p0y = pts[i].find("y");
+                            const auto* p1x = pts[i + 1U].find("x");
+                            const auto* p1y = pts[i + 1U].find("y");
+                            const float px0 = x + ((p0x && p0x->as_float()) ? *p0x->as_float() : 0.0f);
+                            const float py0 = y + ((p0y && p0y->as_float()) ? *p0y->as_float() : 0.0f);
+                            const float px1 = x + ((p1x && p1x->as_float()) ? *p1x->as_float() : 0.0f);
+                            const float py1 = y + ((p1y && p1y->as_float()) ? *p1y->as_float() : 0.0f);
                             scene.slopes.push_back(SceneSlopeDesc{px_to_world(px0, py0), px_to_world(px1, py1)});
                         }
                     } else if (w > 0.0f && h > 0.0f) {

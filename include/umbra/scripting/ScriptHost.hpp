@@ -94,9 +94,8 @@ private:
         const std::string& so_path,
         const UmbraScriptHostServices& host,
         bool is_reload);
-    [[nodiscard]] bool ensure_state_arena(std::uint32_t required_size, bool preserve_existing) noexcept;
     void free_state_arena() noexcept;
-    void cleanup_shadow_file(const std::string& path) noexcept;
+    void cleanup_shadow_file(const std::filesystem::path& path) noexcept;
 
     void* handle_ = nullptr;
     const UmbraGameModuleAPI* api_ = nullptr;
@@ -105,11 +104,12 @@ private:
     std::size_t state_capacity_ = 0u;
 
     std::string source_path_;
-    std::string shadow_path_;
+    std::filesystem::path shadow_path_;
     std::string module_name_;
     std::string last_error_;
     std::filesystem::file_time_type last_write_time_{};
     bool has_write_time_ = false;
+    bool initialized_ = false;
     std::uint32_t reload_count_ = 0u;
 };
 

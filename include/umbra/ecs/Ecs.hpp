@@ -6,6 +6,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <new>
@@ -44,9 +45,12 @@ inline std::atomic<std::size_t> g_next_component_type_id{0u};
 template <typename T>
 [[nodiscard]] std::size_t component_type_id() noexcept {
     using CleanT = std::remove_cv_t<T>;
-    static const std::size_t id = g_next_component_type_id.fetch_add(1u, std::memory_order_relaxed);
-    (void)sizeof(CleanT);
-    return id;
+    if constexpr (!std::is_same_v<T, CleanT>) {
+        return component_type_id<CleanT>();
+    } else {
+        static const std::size_t id = g_next_component_type_id.fetch_add(1u, std::memory_order_relaxed);
+        return id;
+    }
 }
 
 template <typename T, std::size_t Alignment = 64u>
@@ -63,6 +67,9 @@ public:
     [[nodiscard]] T* allocate(std::size_t count) {
         if (count == 0u) {
             return nullptr;
+        }
+        if (count > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
+            throw std::bad_array_new_length();
         }
         return static_cast<T*>(::operator new(count * sizeof(T), std::align_val_t{kAlign}));
     }
@@ -100,6 +107,7 @@ public:
     static constexpr std::uint32_t kPageShift = 12u;
     static constexpr std::size_t kPageSize = std::size_t{1u} << kPageShift;
     static constexpr std::uint32_t kPageMask = static_cast<std::uint32_t>(kPageSize - 1u);
+    static constexpr std::size_t kMaxPages = (static_cast<std::size_t>(kEntityIdMask) >> kPageShift) + 1u;
     static constexpr std::uint32_t kInvalidDense = std::numeric_limits<std::uint32_t>::max();
 
     template <typename... Args>
@@ -108,7 +116,10 @@ public:
         const std::uint32_t id = entity_id(entity);
 
         if (const std::uint32_t existing = sparse_lookup(id);
-            existing != kInvalidDense && dense_entities_[existing] == entity) {
+            existing != kInvalidDense &&
+            existing < dense_entities_.size() &&
+            existing < dense_data_.size() &&
+            dense_entities_[existing] == entity) {
             if constexpr (std::is_assignable_v<T&, T>) {
                 dense_data_[existing] = T(std::forward<Args>(args)...);
             } else {
@@ -118,10 +129,20 @@ public:
             return dense_data_[existing];
         }
 
-        const auto dense_idx = static_cast<std::uint32_t>(dense_entities_.size());
-        sparse_assign(id, dense_idx);
+        const std::size_t next_dense = dense_entities_.size();
+        assert(next_dense < static_cast<std::size_t>(kInvalidDense) && "SparseSet dense capacity overflow");
+        if (next_dense >= static_cast<std::size_t>(kInvalidDense)) {
+            throw std::bad_alloc();
+        }
+        const auto dense_idx = static_cast<std::uint32_t>(next_dense);
+
+        // Prepare sparse slot and entity vector capacity before constructing T so any exception leaves state intact.
+        std::uint32_t& sparse_slot = sparse_ensure_slot(id);
+        dense_entities_.reserve(next_dense + 1u);
+        T& inserted = dense_data_.emplace_back(std::forward<Args>(args)...);
         dense_entities_.push_back(entity);
-        return dense_data_.emplace_back(std::forward<Args>(args)...);
+        sparse_slot = dense_idx;
+        return inserted;
     }
 
     void remove(Entity entity) noexcept override {
@@ -130,7 +151,10 @@ public:
         }
         const std::uint32_t id = entity_id(entity);
         const std::uint32_t dense_idx = sparse_lookup(id);
-        if (dense_idx == kInvalidDense || dense_entities_[dense_idx] != entity) {
+        if (dense_idx == kInvalidDense ||
+            dense_idx >= dense_entities_.size() ||
+            dense_idx >= dense_data_.size() ||
+            dense_entities_[dense_idx] != entity) {
             return;
         }
 
@@ -152,17 +176,36 @@ public:
             return false;
         }
         const std::uint32_t dense_idx = sparse_lookup(entity_id(entity));
-        return dense_idx != kInvalidDense && dense_entities_[dense_idx] == entity;
+        return dense_idx != kInvalidDense &&
+               dense_idx < dense_entities_.size() &&
+               dense_idx < dense_data_.size() &&
+               dense_entities_[dense_idx] == entity;
     }
 
     [[nodiscard]] T& get(Entity entity) noexcept {
-        assert(contains(entity) && "Entity does not have requested component");
-        return dense_data_[sparse_lookup(entity_id(entity))];
+        const std::uint32_t dense_idx = (entity != kNullEntity) ? sparse_lookup(entity_id(entity)) : kInvalidDense;
+        const bool valid = dense_idx != kInvalidDense &&
+                           dense_idx < dense_entities_.size() &&
+                           dense_idx < dense_data_.size() &&
+                           dense_entities_[dense_idx] == entity;
+        assert(valid && "Entity does not have requested component");
+        if (!valid) {
+            std::abort();
+        }
+        return dense_data_[dense_idx];
     }
 
     [[nodiscard]] const T& get(Entity entity) const noexcept {
-        assert(contains(entity) && "Entity does not have requested component");
-        return dense_data_[sparse_lookup(entity_id(entity))];
+        const std::uint32_t dense_idx = (entity != kNullEntity) ? sparse_lookup(entity_id(entity)) : kInvalidDense;
+        const bool valid = dense_idx != kInvalidDense &&
+                           dense_idx < dense_entities_.size() &&
+                           dense_idx < dense_data_.size() &&
+                           dense_entities_[dense_idx] == entity;
+        assert(valid && "Entity does not have requested component");
+        if (!valid) {
+            std::abort();
+        }
+        return dense_data_[dense_idx];
     }
 
     [[nodiscard]] T* try_get(Entity entity) noexcept {
@@ -170,7 +213,10 @@ public:
             return nullptr;
         }
         const std::uint32_t dense_idx = sparse_lookup(entity_id(entity));
-        if (dense_idx == kInvalidDense || dense_entities_[dense_idx] != entity) {
+        if (dense_idx == kInvalidDense ||
+            dense_idx >= dense_entities_.size() ||
+            dense_idx >= dense_data_.size() ||
+            dense_entities_[dense_idx] != entity) {
             return nullptr;
         }
         return &dense_data_[dense_idx];
@@ -181,7 +227,10 @@ public:
             return nullptr;
         }
         const std::uint32_t dense_idx = sparse_lookup(entity_id(entity));
-        if (dense_idx == kInvalidDense || dense_entities_[dense_idx] != entity) {
+        if (dense_idx == kInvalidDense ||
+            dense_idx >= dense_entities_.size() ||
+            dense_idx >= dense_data_.size() ||
+            dense_entities_[dense_idx] != entity) {
             return nullptr;
         }
         return &dense_data_[dense_idx];
@@ -231,8 +280,12 @@ private:
         return (*sparse_pages_[page_idx])[id & kPageMask];
     }
 
-    void sparse_assign(std::uint32_t id, std::uint32_t dense_idx) {
+    [[nodiscard]] std::uint32_t& sparse_ensure_slot(std::uint32_t id) {
         const std::size_t page_idx = static_cast<std::size_t>(id >> kPageShift);
+        assert(page_idx < kMaxPages && "SparseSet page index exceeds entity ID bounds");
+        if (page_idx >= kMaxPages) {
+            throw std::bad_alloc();
+        }
         if (page_idx >= sparse_pages_.size()) {
             sparse_pages_.resize(page_idx + 1u);
         }
@@ -241,7 +294,14 @@ private:
             page->fill(kInvalidDense);
             sparse_pages_[page_idx] = std::move(page);
         }
-        (*sparse_pages_[page_idx])[id & kPageMask] = dense_idx;
+        return (*sparse_pages_[page_idx])[id & kPageMask];
+    }
+
+    void sparse_assign(std::uint32_t id, std::uint32_t dense_idx) noexcept {
+        const std::size_t page_idx = static_cast<std::size_t>(id >> kPageShift);
+        if (page_idx < sparse_pages_.size() && sparse_pages_[page_idx]) {
+            (*sparse_pages_[page_idx])[id & kPageMask] = dense_idx;
+        }
     }
 
     void sparse_clear_entry(std::uint32_t id) noexcept {
@@ -274,6 +334,9 @@ public:
         } else {
             assert(generations_.size() < static_cast<std::size_t>(kEntityIdMask) &&
                    "Maximum active entity IDs reached");
+            if (generations_.size() >= static_cast<std::size_t>(kEntityIdMask)) {
+                return kNullEntity;
+            }
             id = static_cast<std::uint32_t>(generations_.size());
             generations_.push_back(0u);
             alive_.push_back(0u);
@@ -364,14 +427,38 @@ public:
     }
 
     template <typename T>
+    [[nodiscard]] T* try_get(Entity entity) noexcept {
+        if (!alive(entity)) {
+            return nullptr;
+        }
+        auto* pool = try_storage_mut<std::remove_cv_t<T>>();
+        return pool != nullptr ? pool->try_get(entity) : nullptr;
+    }
+
+    template <typename T>
+    [[nodiscard]] const T* try_get(Entity entity) const noexcept {
+        if (!alive(entity)) {
+            return nullptr;
+        }
+        const auto* pool = try_storage<std::remove_cv_t<T>>();
+        return pool != nullptr ? pool->try_get(entity) : nullptr;
+    }
+
+    template <typename T>
     [[nodiscard]] T& get(Entity entity) {
         assert(alive(entity) && "Cannot get component on dead entity");
+        if (!alive(entity)) {
+            std::abort();
+        }
         return storage<T>().get(entity);
     }
 
     template <typename T>
     [[nodiscard]] const T& get(Entity entity) const {
         assert(alive(entity) && "Cannot get component on dead entity");
+        if (!alive(entity)) {
+            std::abort();
+        }
         return storage<T>().get(entity);
     }
 

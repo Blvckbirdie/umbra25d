@@ -181,12 +181,16 @@ void MultiLayerSprite25D::sample_nearest(
         return;
     }
 
-    const float cu = saturate(u);
-    const float cv = saturate(v);
+    const float cu = std::isfinite(u) ? saturate(u) : 0.0f;
+    const float cv = std::isfinite(v) ? saturate(v) : 0.0f;
     const float max_x = static_cast<float>(width - 1u);
     const float max_y = static_cast<float>(height - 1u);
-    const uint32_t px = static_cast<uint32_t>(std::lround(cu * max_x));
-    const uint32_t py = static_cast<uint32_t>(std::lround(cv * max_y));
+    const long long rx = std::llround(cu * max_x);
+    const long long ry = std::llround(cv * max_y);
+    const uint32_t px = static_cast<uint32_t>(
+        std::clamp<long long>(rx, 0LL, static_cast<long long>(width - 1u)));
+    const uint32_t py = static_cast<uint32_t>(
+        std::clamp<long long>(ry, 0LL, static_cast<long long>(height - 1u)));
     const std::size_t idx =
         static_cast<std::size_t>(py) * static_cast<std::size_t>(width) + static_cast<std::size_t>(px);
 

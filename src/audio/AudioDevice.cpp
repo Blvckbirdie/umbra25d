@@ -69,6 +69,20 @@ void convert_float_to_s16(
 }
 #endif
 
+[[nodiscard]] inline float soft_clip_c1(float x) noexcept {
+    if (!std::isfinite(x)) {
+        return 0.0f;
+    }
+    constexpr float kKnee = 0.85f;
+    constexpr float kHeadroom = 1.0f - kKnee;
+    const float ax = std::abs(x);
+    if (ax <= kKnee) {
+        return x;
+    }
+    const float shaped = kKnee + kHeadroom * std::tanh((ax - kKnee) / kHeadroom);
+    return x < 0.0f ? -shaped : shaped;
+}
+
 } // namespace
 
 AudioDevice::AudioDevice(PositionalMixer2D& mixer, AudioDeviceConfig config)
@@ -76,7 +90,8 @@ AudioDevice::AudioDevice(PositionalMixer2D& mixer, AudioDeviceConfig config)
       config_(config),
       sample_rate_(sanitize_sample_rate(config.sample_rate)),
       frames_per_buffer_(sanitize_frames_per_buffer(config.frames_per_buffer)) {
-    const std::size_t stereo_samples = static_cast<std::size_t>(frames_per_buffer_) * 2u;
+    const std::size_t stereo_samples =
+        static_cast<std::size_t>(frames_per_buffer_.load(std::memory_order_relaxed)) * 2u;
     mix_buffer_.resize(stereo_samples, 0.0f);
 #if defined(_WIN32)
     pcm_s16_buffer_.resize(stereo_samples * kWinMmRingCount, int16_t{0});
@@ -87,6 +102,17 @@ AudioDevice::AudioDevice(PositionalMixer2D& mixer, AudioDeviceConfig config)
 
 AudioDevice::~AudioDevice() {
     stop();
+}
+
+void AudioDevice::attach_bgm(BgmStreamer* bgm) noexcept {
+    bgm_.store(bgm, std::memory_order_seq_cst);
+    // Ensure any in-flight RT callback using the previous BgmStreamer* exits before returning.
+    if (running_.load(std::memory_order_acquire)) {
+        while (in_bgm_callback_.load(std::memory_order_seq_cst) != 0u &&
+               running_.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+    }
 }
 
 std::string_view AudioDevice::backend_name() const noexcept {
@@ -103,18 +129,20 @@ std::string_view AudioDevice::backend_name() const noexcept {
 }
 
 void AudioDevice::mix_block(std::span<float> interleaved_lr) noexcept {
-    // 1. Lock-free, zero-alloc positional SFX mix (drains SPSC queue)
-    mixer_.mix_stereo(interleaved_lr, sample_rate_);
+    const uint32_t sr = sample_rate_.load(std::memory_order_acquire);
 
-    // 2. Optional lock-free additive BGM streaming mix
-    if (BgmStreamer* bgm = bgm_.load(std::memory_order_acquire)) {
-        bgm->mix_additive_stereo(interleaved_lr, sample_rate_);
+    // 1. Lock-free, zero-alloc positional SFX mix (drains SPSC queue)
+    mixer_.mix_stereo(interleaved_lr, sr);
+
+    // 2. Optional lock-free additive BGM streaming mix (guarded against attach_bgm UAF)
+    in_bgm_callback_.fetch_add(1u, std::memory_order_seq_cst);
+    if (BgmStreamer* bgm = bgm_.load(std::memory_order_seq_cst)) {
+        bgm->mix_additive_stereo(interleaved_lr, sr);
         for (float& s : interleaved_lr) {
-            if (std::abs(s) > 0.92f) {
-                s = std::tanh(s);
-            }
+            s = soft_clip_c1(s);
         }
     }
+    in_bgm_callback_.fetch_sub(1u, std::memory_order_release);
 }
 
 bool AudioDevice::try_open_alsa() noexcept {
@@ -124,7 +152,7 @@ bool AudioDevice::try_open_alsa() noexcept {
     }
 
     snd_pcm_t* pcm = nullptr;
-    if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0 || pcm == nullptr) {
+    if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) < 0 || pcm == nullptr) {
         return false;
     }
 
@@ -151,10 +179,11 @@ bool AudioDevice::try_open_alsa() noexcept {
 
     ok = ok && (snd_pcm_hw_params_set_channels(pcm, hw_params, 2u) >= 0);
 
-    unsigned int actual_rate = sample_rate_;
+    unsigned int actual_rate = sample_rate_.load(std::memory_order_acquire);
     ok = ok && (snd_pcm_hw_params_set_rate_near(pcm, hw_params, &actual_rate, nullptr) >= 0);
 
-    snd_pcm_uframes_t period_frames = static_cast<snd_pcm_uframes_t>(frames_per_buffer_);
+    const uint32_t cur_frames = frames_per_buffer_.load(std::memory_order_acquire);
+    snd_pcm_uframes_t period_frames = static_cast<snd_pcm_uframes_t>(cur_frames);
     ok = ok && (snd_pcm_hw_params_set_period_size_near(pcm, hw_params, &period_frames, nullptr) >= 0);
 
     snd_pcm_uframes_t buffer_frames = period_frames * 4u;
@@ -170,15 +199,15 @@ bool AudioDevice::try_open_alsa() noexcept {
         return false;
     }
 
-    sample_rate_ = sanitize_sample_rate(static_cast<uint32_t>(actual_rate));
+    sample_rate_.store(sanitize_sample_rate(static_cast<uint32_t>(actual_rate)), std::memory_order_release);
     if (period_frames >= 64u && period_frames <= 4096u) {
         const auto negotiated = static_cast<uint32_t>(period_frames);
-        if (negotiated != frames_per_buffer_) {
+        if (negotiated != cur_frames) {
             try {
-                frames_per_buffer_ = negotiated;
-                const std::size_t stereo_samples = static_cast<std::size_t>(frames_per_buffer_) * 2u;
+                const std::size_t stereo_samples = static_cast<std::size_t>(negotiated) * 2u;
                 mix_buffer_.assign(stereo_samples, 0.0f);
                 pcm_s16_buffer_.assign(stereo_samples, int16_t{0});
+                frames_per_buffer_.store(negotiated, std::memory_order_release);
             } catch (...) {
                 snd_pcm_close(pcm);
                 return false;
@@ -222,7 +251,7 @@ bool AudioDevice::try_open_winmm() noexcept {
     WAVEFORMATEX wfx{};
     wfx.wFormatTag = WAVE_FORMAT_PCM;
     wfx.nChannels = 2u;
-    wfx.nSamplesPerSec = static_cast<DWORD>(sample_rate_);
+    wfx.nSamplesPerSec = static_cast<DWORD>(sample_rate_.load(std::memory_order_acquire));
     wfx.wBitsPerSample = 16u;
     wfx.nBlockAlign = static_cast<WORD>(wfx.nChannels * (wfx.wBitsPerSample / 8u));
     wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * static_cast<DWORD>(wfx.nBlockAlign);
@@ -241,7 +270,8 @@ bool AudioDevice::try_open_winmm() noexcept {
         return false;
     }
 
-    const std::size_t required_s16 = static_cast<std::size_t>(frames_per_buffer_) * 2u * kWinMmRingCount;
+    const std::size_t required_s16 =
+        static_cast<std::size_t>(frames_per_buffer_.load(std::memory_order_acquire)) * 2u * kWinMmRingCount;
     if (pcm_s16_buffer_.size() < required_s16) {
         try {
             pcm_s16_buffer_.assign(required_s16, int16_t{0});
@@ -287,8 +317,12 @@ void AudioDevice::close_winmm() noexcept {
 }
 
 bool AudioDevice::start() noexcept {
-    if (running_.load(std::memory_order_acquire) || worker_thread_.joinable()) {
+    if (running_.load(std::memory_order_acquire)) {
         return true;
+    }
+    if (worker_thread_.joinable()) {
+        // Reclaim previously exited worker thread and backend handles cleanly
+        stop();
     }
 
     stop_requested_.store(false, std::memory_order_release);
@@ -356,6 +390,8 @@ void AudioDevice::alsa_thread_main() noexcept {
 
     const std::span<float> mix_span{mix_buffer_};
     const std::span<int16_t> s16_span{pcm_s16_buffer_};
+    const std::size_t total_frames =
+        static_cast<std::size_t>(frames_per_buffer_.load(std::memory_order_acquire));
 
     while (!stop_requested_.load(std::memory_order_acquire)) {
         mix_block(mix_span);
@@ -365,7 +401,6 @@ void AudioDevice::alsa_thread_main() noexcept {
         }
 
         std::size_t frame_offset = 0u;
-        const std::size_t total_frames = static_cast<std::size_t>(frames_per_buffer_);
         while (frame_offset < total_frames && !stop_requested_.load(std::memory_order_acquire)) {
             const snd_pcm_uframes_t remaining = static_cast<snd_pcm_uframes_t>(total_frames - frame_offset);
             const void* data_ptr = alsa_uses_float_
@@ -373,7 +408,16 @@ void AudioDevice::alsa_thread_main() noexcept {
                 : static_cast<const void*>(s16_span.data() + frame_offset * 2u);
 
             const snd_pcm_sframes_t written = snd_pcm_writei(pcm, data_ptr, remaining);
-            if (written == -EAGAIN) {
+            if (written == -EAGAIN || written == 0) {
+                // Bounded 20ms wait avoids 100% CPU busy-spin and guarantees stop() never deadlocks
+                const int wait_res = snd_pcm_wait(pcm, 20);
+                if (wait_res < 0 && wait_res != -EINTR) {
+                    const int recovered = snd_pcm_recover(pcm, wait_res, 1);
+                    if (recovered < 0) {
+                        running_.store(false, std::memory_order_release);
+                        return;
+                    }
+                }
                 continue;
             }
             if (written < 0) {
@@ -382,9 +426,6 @@ void AudioDevice::alsa_thread_main() noexcept {
                     running_.store(false, std::memory_order_release);
                     return;
                 }
-                continue;
-            }
-            if (written == 0) {
                 continue;
             }
 
@@ -406,12 +447,14 @@ void AudioDevice::winmm_thread_main() noexcept {
         return;
     }
 
-    const std::size_t block_samples = static_cast<std::size_t>(frames_per_buffer_) * 2u;
+    const uint32_t fpb = frames_per_buffer_.load(std::memory_order_acquire);
+    const std::size_t block_samples = static_cast<std::size_t>(fpb) * 2u;
     const DWORD block_bytes = static_cast<DWORD>(block_samples * sizeof(int16_t));
     const std::span<float> mix_span{mix_buffer_};
 
     std::array<WAVEHDR, kWinMmRingCount> headers{};
     std::array<bool, kWinMmRingCount> prepared{};
+    std::size_t queued_buffers = 0u;
 
     for (std::size_t i = 0u; i < kWinMmRingCount; ++i) {
         int16_t* slot_ptr = pcm_s16_buffer_.data() + (i * block_samples);
@@ -425,12 +468,16 @@ void AudioDevice::winmm_thread_main() noexcept {
             mix_block(mix_span);
             convert_float_to_s16(mix_span, std::span<int16_t>{slot_ptr, block_samples});
             if (waveOutWrite(hwo, &headers[i], static_cast<UINT>(sizeof(WAVEHDR))) == MMSYSERR_NOERROR) {
-                frames_mixed_.fetch_add(static_cast<uint64_t>(frames_per_buffer_), std::memory_order_relaxed);
+                ++queued_buffers;
+                frames_mixed_.fetch_add(static_cast<uint64_t>(fpb), std::memory_order_relaxed);
+            } else {
+                headers[i].dwFlags |= WHDR_DONE;
             }
         }
     }
 
-    while (!stop_requested_.load(std::memory_order_acquire)) {
+    uint32_t consecutive_errors = 0u;
+    while (queued_buffers > 0u && !stop_requested_.load(std::memory_order_acquire)) {
         // Event-driven wait eliminates CPU busy-spin between WinMM buffer completions
         (void)WaitForSingleObject(ev, 50u);
         if (stop_requested_.load(std::memory_order_acquire)) {
@@ -449,7 +496,14 @@ void AudioDevice::winmm_thread_main() noexcept {
             mix_block(mix_span);
             convert_float_to_s16(mix_span, std::span<int16_t>{slot_ptr, block_samples});
             if (waveOutWrite(hwo, &headers[i], static_cast<UINT>(sizeof(WAVEHDR))) == MMSYSERR_NOERROR) {
-                frames_mixed_.fetch_add(static_cast<uint64_t>(frames_per_buffer_), std::memory_order_relaxed);
+                consecutive_errors = 0u;
+                frames_mixed_.fetch_add(static_cast<uint64_t>(fpb), std::memory_order_relaxed);
+            } else {
+                ++consecutive_errors;
+                if (consecutive_errors >= 16u) {
+                    stop_requested_.store(true, std::memory_order_release);
+                    break;
+                }
             }
         }
     }
@@ -467,8 +521,10 @@ void AudioDevice::winmm_thread_main() noexcept {
 
 void AudioDevice::null_thread_main() noexcept {
     const std::span<float> mix_span{mix_buffer_};
+    const uint32_t fpb = frames_per_buffer_.load(std::memory_order_acquire);
+    const uint32_t sr = sample_rate_.load(std::memory_order_acquire);
     const auto block_us = static_cast<int64_t>(
-        (static_cast<uint64_t>(frames_per_buffer_) * 1000000ull) / static_cast<uint64_t>(sample_rate_));
+        (static_cast<uint64_t>(fpb) * 1000000ull) / static_cast<uint64_t>(std::max<uint32_t>(sr, 1u)));
     const auto sleep_dur = std::chrono::microseconds(std::max<int64_t>(block_us, 500));
 
     while (!stop_requested_.load(std::memory_order_acquire)) {
@@ -480,7 +536,7 @@ void AudioDevice::null_thread_main() noexcept {
         }
 
         mix_block(mix_span);
-        frames_mixed_.fetch_add(static_cast<uint64_t>(frames_per_buffer_), std::memory_order_relaxed);
+        frames_mixed_.fetch_add(static_cast<uint64_t>(fpb), std::memory_order_relaxed);
 
         null_in_mixer_.store(false, std::memory_order_release);
         std::this_thread::sleep_for(sleep_dur);
@@ -516,9 +572,10 @@ uint32_t AudioDevice::pump_frames_deterministic(
         out_capture_lr->reserve(out_capture_lr->size() + static_cast<std::size_t>(num_frames) * 2u);
     }
 
+    const uint32_t fpb = frames_per_buffer_.load(std::memory_order_acquire);
     uint32_t remaining = num_frames;
     while (remaining > 0u) {
-        const uint32_t chunk = std::min(remaining, frames_per_buffer_);
+        const uint32_t chunk = std::min(remaining, fpb);
         const std::span<float> block{mix_buffer_.data(), static_cast<std::size_t>(chunk) * 2u};
         mix_block(block);
         if (out_capture_lr != nullptr) {

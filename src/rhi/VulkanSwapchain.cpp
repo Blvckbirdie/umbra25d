@@ -160,9 +160,14 @@ struct FrameSyncData {
     VkFence in_flight = VK_NULL_HANDLE;
     VkBufferResource ubo_buf{};
     VkDescriptorSet mesh_desc_set = VK_NULL_HANDLE;
+    VkDescriptorSet tonemap_desc_set = VK_NULL_HANDLE;
+    VkDescriptorSet hud_desc_set = VK_NULL_HANDLE;
     VkBufferResource mesh_vb{};
     VkBufferResource vfx_vb{};
     VkBufferResource hud_staging{};
+    VkImageResource hdr_img{};
+    VkImageResource depth_img{};
+    VkImageResource hud_img{};
 };
 
 [[nodiscard]] bool is_sprite_valid(const umbra::art::MultiLayerSprite25D* sprite) noexcept {
@@ -387,6 +392,37 @@ struct FrameSyncData {
     return "FIFO";
 }
 
+[[nodiscard]] bool is_unorm_surface_format(VkFormat fmt) noexcept {
+    switch (fmt) {
+        case VK_FORMAT_B8G8R8A8_UNORM:
+        case VK_FORMAT_R8G8B8A8_UNORM:
+        case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
+        case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+        case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
+        case VK_FORMAT_R8G8B8_UNORM:
+        case VK_FORMAT_B8G8R8_UNORM:
+        case VK_FORMAT_R5G6B5_UNORM_PACK16:
+        case VK_FORMAT_B5G6R5_UNORM_PACK16:
+            return true;
+        default:
+            return false;
+    }
+}
+
+[[nodiscard]] VkCompositeAlphaFlagBitsKHR choose_composite_alpha(
+    VkCompositeAlphaFlagsKHR supported) noexcept {
+    if ((supported & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0U) {
+        return VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    }
+    if ((supported & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0U) {
+        return VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+    }
+    if ((supported & VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR) != 0U) {
+        return VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
+    }
+    return VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+}
+
 [[nodiscard]] VkImageMemoryBarrier2 make_image_barrier(
     VkImage image,
     VkImageAspectFlags aspect_mask,
@@ -441,8 +477,6 @@ struct VulkanWindowRenderer::Impl {
     VkDescriptorSetLayout mesh_dsl = VK_NULL_HANDLE;
     VkDescriptorSetLayout tonemap_dsl = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool = VK_NULL_HANDLE;
-    VkDescriptorSet tonemap_desc_set = VK_NULL_HANDLE;
-    VkDescriptorSet hud_desc_set = VK_NULL_HANDLE;
 
     VkPipelineLayout layout_backdrop = VK_NULL_HANDLE;
     VkPipelineLayout layout_mesh = VK_NULL_HANDLE;
@@ -461,10 +495,7 @@ struct VulkanWindowRenderer::Impl {
     std::vector<VkImage> swapchain_images{};
     std::vector<VkImageView> swapchain_views{};
     std::vector<VkSemaphore> render_finished_sems{};
-
-    VkImageResource hdr_img{};
-    VkImageResource depth_img{};
-    VkImageResource hud_img{};
+    std::vector<VkFence> images_in_flight{};
 
     std::vector<FrameSyncData> frames{};
     uint32_t current_frame = 0U;
@@ -511,6 +542,7 @@ struct VulkanWindowRenderer::Impl {
 
         uint32_t mem_idx = 0U;
         if (!find_memory_type(req.memoryTypeBits, mem_props, mem_idx)) {
+            destroy_buffer(out);
             return false;
         }
 
@@ -519,13 +551,16 @@ struct VulkanWindowRenderer::Impl {
         mai.allocationSize = req.size;
         mai.memoryTypeIndex = mem_idx;
         if (vkAllocateMemory(device, &mai, nullptr, &out.memory) != VK_SUCCESS) {
+            destroy_buffer(out);
             return false;
         }
         if (vkBindBufferMemory(device, out.buffer, out.memory, 0U) != VK_SUCCESS) {
+            destroy_buffer(out);
             return false;
         }
         if (map_memory) {
             if (vkMapMemory(device, out.memory, 0U, bci.size, 0U, &out.mapped) != VK_SUCCESS) {
+                destroy_buffer(out);
                 return false;
             }
         }
@@ -598,6 +633,7 @@ struct VulkanWindowRenderer::Impl {
         uint32_t mem_idx = 0U;
         if (!find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem_idx) &&
             !find_memory_type(req.memoryTypeBits, 0U, mem_idx)) {
+            destroy_image(out);
             return false;
         }
 
@@ -606,9 +642,11 @@ struct VulkanWindowRenderer::Impl {
         mai.allocationSize = req.size;
         mai.memoryTypeIndex = mem_idx;
         if (vkAllocateMemory(device, &mai, nullptr, &out.memory) != VK_SUCCESS) {
+            destroy_image(out);
             return false;
         }
         if (vkBindImageMemory(device, out.image, out.memory, 0U) != VK_SUCCESS) {
+            destroy_image(out);
             return false;
         }
 
@@ -623,6 +661,7 @@ struct VulkanWindowRenderer::Impl {
         ivci.subresourceRange.baseArrayLayer = 0U;
         ivci.subresourceRange.layerCount = 1U;
         if (vkCreateImageView(device, &ivci, nullptr, &out.view) != VK_SUCCESS) {
+            destroy_image(out);
             return false;
         }
         out.format = format;
@@ -712,9 +751,13 @@ struct VulkanWindowRenderer::Impl {
         if (device == VK_NULL_HANDLE) {
             return;
         }
-        destroy_image(hud_img);
-        destroy_image(depth_img);
-        destroy_image(hdr_img);
+        for (FrameSyncData& f : frames) {
+            destroy_image(f.hud_img);
+            destroy_image(f.depth_img);
+            destroy_image(f.hdr_img);
+        }
+
+        images_in_flight.clear();
 
         for (VkSemaphore sem : render_finished_sems) {
             if (sem != VK_NULL_HANDLE) {
@@ -1103,8 +1146,10 @@ struct VulkanWindowRenderer::Impl {
                 gpci.pDynamicState = &dyn_info;
                 gpci.layout = layout_hud;
 
-                (void)vkCreateGraphicsPipelines(
-                    device, VK_NULL_HANDLE, 1U, &gpci, nullptr, &pipe_hud);
+                if (vkCreateGraphicsPipelines(
+                        device, VK_NULL_HANDLE, 1U, &gpci, nullptr, &pipe_hud) != VK_SUCCESS) {
+                    pipe_hud = VK_NULL_HANDLE;
+                }
             } else {
                 // Keep core 4-pass swapchain healthy even if optional vk_hud shaders are missing
                 last_error_str = saved_err;
@@ -1124,14 +1169,20 @@ struct VulkanWindowRenderer::Impl {
 
     [[nodiscard]] bool create_or_recreate_swapchain(uint32_t req_w, uint32_t req_h) {
         if (device == VK_NULL_HANDLE || surface == VK_NULL_HANDLE) {
+            initialized = false;
             return false;
         }
         vkDeviceWaitIdle(device);
 
+        auto fail_recreate = [&](std::string msg) noexcept {
+            last_error_str = std::move(msg);
+            initialized = false;
+            return false;
+        };
+
         VkSurfaceCapabilitiesKHR caps{};
         if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys_device, surface, &caps) != VK_SUCCESS) {
-            last_error_str = "vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed";
-            return false;
+            return fail_recreate("vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed");
         }
 
         VkExtent2D new_extent{};
@@ -1157,13 +1208,13 @@ struct VulkanWindowRenderer::Impl {
         uint32_t fmt_count = 0U;
         vkGetPhysicalDeviceSurfaceFormatsKHR(phys_device, surface, &fmt_count, nullptr);
         if (fmt_count == 0U) {
-            last_error_str = "No Vulkan surface formats available";
-            return false;
+            return fail_recreate("No Vulkan surface formats available");
         }
         std::vector<VkSurfaceFormatKHR> formats(fmt_count);
         vkGetPhysicalDeviceSurfaceFormatsKHR(phys_device, surface, &fmt_count, formats.data());
 
-        // Prefer B8G8R8A8_UNORM or R8G8B8A8_UNORM because vk_tonemap.frag already applies sRGB encoding
+        // Prefer UNORM formats because vk_tonemap.frag already applies sRGB encoding;
+        // avoid falling back to *_SRGB (double-gamma) whenever any UNORM surface format exists.
         VkSurfaceFormatKHR chosen_fmt = formats[0];
         bool found_preferred = false;
         for (const VkSurfaceFormatKHR& f : formats) {
@@ -1178,6 +1229,25 @@ struct VulkanWindowRenderer::Impl {
             for (const VkSurfaceFormatKHR& f : formats) {
                 if (f.format == VK_FORMAT_R8G8B8A8_UNORM &&
                     f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+                    chosen_fmt = f;
+                    found_preferred = true;
+                    break;
+                }
+            }
+        }
+        if (!found_preferred) {
+            for (const VkSurfaceFormatKHR& f : formats) {
+                if (is_unorm_surface_format(f.format) &&
+                    f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+                    chosen_fmt = f;
+                    found_preferred = true;
+                    break;
+                }
+            }
+        }
+        if (!found_preferred) {
+            for (const VkSurfaceFormatKHR& f : formats) {
+                if (is_unorm_surface_format(f.format)) {
                     chosen_fmt = f;
                     break;
                 }
@@ -1224,7 +1294,7 @@ struct VulkanWindowRenderer::Impl {
         sci.imageArrayLayers = 1U;
         sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         sci.preTransform = caps.currentTransform;
-        sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        sci.compositeAlpha = choose_composite_alpha(caps.supportedCompositeAlpha);
         sci.presentMode = vk_mode;
         sci.clipped = VK_TRUE;
         sci.oldSwapchain = old_swapchain;
@@ -1240,12 +1310,11 @@ struct VulkanWindowRenderer::Impl {
 
         VkSwapchainKHR new_swapchain = VK_NULL_HANDLE;
         if (vkCreateSwapchainKHR(device, &sci, nullptr, &new_swapchain) != VK_SUCCESS) {
-            last_error_str = "vkCreateSwapchainKHR failed";
             if (old_swapchain != VK_NULL_HANDLE) {
                 vkDestroySwapchainKHR(device, old_swapchain, nullptr);
                 swapchain = VK_NULL_HANDLE;
             }
-            return false;
+            return fail_recreate("vkCreateSwapchainKHR failed");
         }
         if (old_swapchain != VK_NULL_HANDLE) {
             vkDestroySwapchainKHR(device, old_swapchain, nullptr);
@@ -1262,6 +1331,7 @@ struct VulkanWindowRenderer::Impl {
 
         swapchain_views.resize(actual_count, VK_NULL_HANDLE);
         render_finished_sems.resize(actual_count, VK_NULL_HANDLE);
+        images_in_flight.assign(actual_count, VK_NULL_HANDLE);
 
         for (uint32_t i = 0U; i < actual_count; ++i) {
             VkImageViewCreateInfo ivci{};
@@ -1275,86 +1345,96 @@ struct VulkanWindowRenderer::Impl {
             ivci.subresourceRange.baseArrayLayer = 0U;
             ivci.subresourceRange.layerCount = 1U;
             if (vkCreateImageView(device, &ivci, nullptr, &swapchain_views[i]) != VK_SUCCESS) {
-                last_error_str = "vkCreateImageView failed for swapchain image";
-                return false;
+                return fail_recreate("vkCreateImageView failed for swapchain image");
             }
 
             VkSemaphoreCreateInfo sem_ci{};
             sem_ci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
             if (vkCreateSemaphore(device, &sem_ci, nullptr, &render_finished_sems[i]) != VK_SUCCESS) {
-                last_error_str = "vkCreateSemaphore failed for render_finished";
-                return false;
+                return fail_recreate("vkCreateSemaphore failed for render_finished");
             }
         }
 
-        // Create matching HDR RGBA16F + Depth D32_SFLOAT offscreen targets
-        if (!create_image(
-                swapchain_extent.width,
-                swapchain_extent.height,
-                VK_FORMAT_R16G16B16A16_SFLOAT,
-                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                VK_IMAGE_ASPECT_COLOR_BIT,
-                hdr_img)) {
-            last_error_str = "Failed to create HDR RGBA16F image for swapchain";
-            return false;
+        // Create per-frame-in-flight HDR RGBA16F, Depth D32_SFLOAT, and HUD RGBA8 targets
+        // so overlapping frames never race on shared offscreen images.
+        std::vector<VkDescriptorImageInfo> img_infos;
+        img_infos.reserve(frames.size() * 2U);
+        std::vector<VkWriteDescriptorSet> writes;
+        writes.reserve(frames.size() * 2U);
+
+        for (FrameSyncData& f : frames) {
+            if (!create_image(
+                    swapchain_extent.width,
+                    swapchain_extent.height,
+                    VK_FORMAT_R16G16B16A16_SFLOAT,
+                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT,
+                    f.hdr_img)) {
+                return fail_recreate("Failed to create per-frame HDR RGBA16F image for swapchain");
+            }
+            if (!create_image(
+                    swapchain_extent.width,
+                    swapchain_extent.height,
+                    VK_FORMAT_D32_SFLOAT,
+                    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                    VK_IMAGE_ASPECT_DEPTH_BIT,
+                    f.depth_img)) {
+                return fail_recreate("Failed to create per-frame Depth D32_SFLOAT image for swapchain");
+            }
+            if (!create_image(
+                    swapchain_extent.width,
+                    swapchain_extent.height,
+                    VK_FORMAT_R8G8B8A8_UNORM,
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT,
+                    f.hud_img)) {
+                return fail_recreate("Failed to create per-frame RGBA8 HUD overlay image for swapchain");
+            }
+
+            VkDescriptorImageInfo hdr_info{};
+            hdr_info.sampler = linear_sampler;
+            hdr_info.imageView = f.hdr_img.view;
+            hdr_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            img_infos.push_back(hdr_info);
+
+            VkWriteDescriptorSet hdr_write{};
+            hdr_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            hdr_write.dstSet = f.tonemap_desc_set;
+            hdr_write.dstBinding = 0U;
+            hdr_write.descriptorCount = 1U;
+            hdr_write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            hdr_write.pImageInfo = &img_infos.back();
+            writes.push_back(hdr_write);
+
+            VkDescriptorImageInfo hud_info{};
+            hud_info.sampler = linear_sampler;
+            hud_info.imageView = f.hud_img.view;
+            hud_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            img_infos.push_back(hud_info);
+
+            VkWriteDescriptorSet hud_write{};
+            hud_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            hud_write.dstSet = f.hud_desc_set;
+            hud_write.dstBinding = 0U;
+            hud_write.descriptorCount = 1U;
+            hud_write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            hud_write.pImageInfo = &img_infos.back();
+            writes.push_back(hud_write);
         }
-        if (!create_image(
-                swapchain_extent.width,
-                swapchain_extent.height,
-                VK_FORMAT_D32_SFLOAT,
-                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                VK_IMAGE_ASPECT_DEPTH_BIT,
-                depth_img)) {
-            last_error_str = "Failed to create Depth D32_SFLOAT image for swapchain";
-            return false;
+
+        if (!writes.empty()) {
+            vkUpdateDescriptorSets(
+                device,
+                static_cast<uint32_t>(writes.size()),
+                writes.data(),
+                0U,
+                nullptr);
         }
-        if (!create_image(
-                swapchain_extent.width,
-                swapchain_extent.height,
-                VK_FORMAT_R8G8B8A8_UNORM,
-                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                VK_IMAGE_ASPECT_COLOR_BIT,
-                hud_img)) {
-            last_error_str = "Failed to create RGBA8 HUD overlay image for swapchain";
-            return false;
-        }
-
-        // Point tonemap and HUD sampler descriptors to newly created image views
-        VkDescriptorImageInfo hdr_info{};
-        hdr_info.sampler = linear_sampler;
-        hdr_info.imageView = hdr_img.view;
-        hdr_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-        VkDescriptorImageInfo hud_info{};
-        hud_info.sampler = linear_sampler;
-        hud_info.imageView = hud_img.view;
-        hud_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-        std::array<VkWriteDescriptorSet, 2> writes{};
-        writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[0].dstSet = tonemap_desc_set;
-        writes[0].dstBinding = 0U;
-        writes[0].descriptorCount = 1U;
-        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[0].pImageInfo = &hdr_info;
-
-        writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[1].dstSet = hud_desc_set;
-        writes[1].dstBinding = 0U;
-        writes[1].descriptorCount = 1U;
-        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[1].pImageInfo = &hud_info;
-
-        vkUpdateDescriptorSets(
-            device,
-            static_cast<uint32_t>(writes.size()),
-            writes.data(),
-            0U,
-            nullptr);
 
         // Create (or recreate if format changed) the graphics pipelines
         if (pipe_tonemap == VK_NULL_HANDLE || prev_format != swapchain_format) {
             if (!create_pipelines()) {
+                initialized = false;
                 return false;
             }
         }
@@ -1574,34 +1654,20 @@ struct VulkanWindowRenderer::Impl {
             }
         }
 
-        // Pool sized for max_frames_in_flight UBO sets + tonemap sampler + hud sampler
+        // Pool sized for per-frame UBO sets + per-frame tonemap & HUD sampler sets
         std::array<VkDescriptorPoolSize, 2> pool_sizes{};
         pool_sizes[0] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, config.max_frames_in_flight};
-        pool_sizes[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2U};
+        pool_sizes[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, config.max_frames_in_flight * 2U};
 
         VkDescriptorPoolCreateInfo dpci{};
         dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        dpci.maxSets = config.max_frames_in_flight + 2U;
+        dpci.maxSets = config.max_frames_in_flight * 3U;
         dpci.poolSizeCount = static_cast<uint32_t>(pool_sizes.size());
         dpci.pPoolSizes = pool_sizes.data();
         if (vkCreateDescriptorPool(device, &dpci, nullptr, &desc_pool) != VK_SUCCESS) {
             last_error_str = "vkCreateDescriptorPool failed";
             return false;
         }
-
-        const std::array<VkDescriptorSetLayout, 2> sampler_layouts = {tonemap_dsl, tonemap_dsl};
-        std::array<VkDescriptorSet, 2> sampler_sets{};
-        VkDescriptorSetAllocateInfo dsai{};
-        dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        dsai.descriptorPool = desc_pool;
-        dsai.descriptorSetCount = static_cast<uint32_t>(sampler_layouts.size());
-        dsai.pSetLayouts = sampler_layouts.data();
-        if (vkAllocateDescriptorSets(device, &dsai, sampler_sets.data()) != VK_SUCCESS) {
-            last_error_str = "vkAllocateDescriptorSets(tonemap/hud) failed";
-            return false;
-        }
-        tonemap_desc_set = sampler_sets[0];
-        hud_desc_set = sampler_sets[1];
 
         // Pipeline Layouts
         {
@@ -1715,15 +1781,22 @@ struct VulkanWindowRenderer::Impl {
                 return false;
             }
 
+            const std::array<VkDescriptorSetLayout, 3> frame_layouts = {
+                mesh_dsl, tonemap_dsl, tonemap_dsl
+            };
+            std::array<VkDescriptorSet, 3> frame_sets{};
             VkDescriptorSetAllocateInfo dsai{};
             dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
             dsai.descriptorPool = desc_pool;
-            dsai.descriptorSetCount = 1U;
-            dsai.pSetLayouts = &mesh_dsl;
-            if (vkAllocateDescriptorSets(device, &dsai, &f.mesh_desc_set) != VK_SUCCESS) {
-                last_error_str = "vkAllocateDescriptorSets(mesh per-frame) failed";
+            dsai.descriptorSetCount = static_cast<uint32_t>(frame_layouts.size());
+            dsai.pSetLayouts = frame_layouts.data();
+            if (vkAllocateDescriptorSets(device, &dsai, frame_sets.data()) != VK_SUCCESS) {
+                last_error_str = "vkAllocateDescriptorSets(per-frame) failed";
                 return false;
             }
+            f.mesh_desc_set = frame_sets[0];
+            f.tonemap_desc_set = frame_sets[1];
+            f.hud_desc_set = frame_sets[2];
 
             VkDescriptorBufferInfo ubo_info{};
             ubo_info.buffer = f.ubo_buf.buffer;
@@ -2356,9 +2429,19 @@ struct VulkanWindowRenderer::Impl {
             }
         }
 
-        // Skip rendering cleanly while window is minimized (0x0 extent)
-        if (swapchain_extent.width == 0U || swapchain_extent.height == 0U) {
-            return true;
+        // Recover cleanly from minimized state (0x0 extent) once framebuffer becomes non-zero
+        if (swapchain == VK_NULL_HANDLE || swapchain_extent.width == 0U || swapchain_extent.height == 0U) {
+            const uint32_t cur_w = window->framebuffer_width();
+            const uint32_t cur_h = window->framebuffer_height();
+            if (cur_w == 0U || cur_h == 0U) {
+                return true;
+            }
+            if (!create_or_recreate_swapchain(cur_w, cur_h)) {
+                return false;
+            }
+            if (swapchain == VK_NULL_HANDLE || swapchain_extent.width == 0U || swapchain_extent.height == 0U) {
+                return true;
+            }
         }
 
         const auto start_tp = std::chrono::steady_clock::now();
@@ -2371,32 +2454,8 @@ struct VulkanWindowRenderer::Impl {
             return false;
         }
 
-        uint32_t image_index = 0U;
-        const VkResult acquire_res = vkAcquireNextImageKHR(
-            device,
-            swapchain,
-            UINT64_MAX,
-            frame.image_available,
-            VK_NULL_HANDLE,
-            &image_index);
-
-        if (acquire_res == VK_ERROR_OUT_OF_DATE_KHR) {
-            return create_or_recreate_swapchain(
-                window->framebuffer_width(),
-                window->framebuffer_height());
-        }
-        if (acquire_res != VK_SUCCESS && acquire_res != VK_SUBOPTIMAL_KHR) {
-            last_error_str = "vkAcquireNextImageKHR failed";
-            return false;
-        }
-
-        if (vkResetFences(device, 1U, &frame.in_flight) != VK_SUCCESS ||
-            vkResetCommandBuffer(frame.cmd_buf, 0U) != VK_SUCCESS) {
-            last_error_str = "Failed resetting frame fence or command buffer";
-            return false;
-        }
-
-        // Upload per-frame UBO & dynamic vertex buffers
+        // Upload per-frame UBO & dynamic vertex buffers (before acquiring swapchain image
+        // and before resetting frame.in_flight so allocation errors never leak sync state)
         const uint32_t w = swapchain_extent.width;
         const uint32_t h = swapchain_extent.height;
         const float aspect = static_cast<float>(w) / static_cast<float>(h);
@@ -2491,7 +2550,7 @@ struct VulkanWindowRenderer::Impl {
         const bool has_custom_overlay = custom_rgba8_overlay.size() >= overlay_bytes;
         const bool want_hud_pass =
             (pipe_hud != VK_NULL_HANDLE) &&
-            (hud_img.image != VK_NULL_HANDLE) &&
+            (frame.hud_img.image != VK_NULL_HANDLE) &&
             (hud != nullptr || has_custom_overlay);
 
         if (want_hud_pass) {
@@ -2544,6 +2603,41 @@ struct VulkanWindowRenderer::Impl {
             }
         }
 
+        // Acquire next swapchain image and wait if an earlier frame-in-flight still owns it
+        uint32_t image_index = 0U;
+        const VkResult acquire_res = vkAcquireNextImageKHR(
+            device,
+            swapchain,
+            UINT64_MAX,
+            frame.image_available,
+            VK_NULL_HANDLE,
+            &image_index);
+
+        if (acquire_res == VK_ERROR_OUT_OF_DATE_KHR) {
+            return create_or_recreate_swapchain(
+                window->framebuffer_width(),
+                window->framebuffer_height());
+        }
+        if (acquire_res != VK_SUCCESS && acquire_res != VK_SUBOPTIMAL_KHR) {
+            last_error_str = "vkAcquireNextImageKHR failed";
+            return false;
+        }
+
+        if (image_index < images_in_flight.size() &&
+            images_in_flight[image_index] != VK_NULL_HANDLE &&
+            images_in_flight[image_index] != frame.in_flight) {
+            if (vkWaitForFences(
+                    device, 1U, &images_in_flight[image_index], VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+                last_error_str = "vkWaitForFences(image_in_flight) failed";
+                return false;
+            }
+        }
+
+        if (vkResetCommandBuffer(frame.cmd_buf, 0U) != VK_SUCCESS) {
+            last_error_str = "Failed resetting command buffer";
+            return false;
+        }
+
         // Record 4 (+ optional 5th HUD) Dynamic Rendering passes into swapchain_views[image_index]
         VkCommandBufferBeginInfo begin_info{};
         begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -2560,11 +2654,12 @@ struct VulkanWindowRenderer::Impl {
         const VkImage sc_image = swapchain_images[image_index];
         const VkImageView sc_view = swapchain_views[image_index];
 
-        // Barrier 1: Transition HDR + Depth + Swapchain target -> ATTACHMENT_OPTIMAL
+        // Barrier 1: Transition per-frame HDR + Depth + acquired Swapchain target -> ATTACHMENT_OPTIMAL
+        // sc_image uses srcStageMask=COLOR_ATTACHMENT_OUTPUT_BIT to chain after wait_info semaphore.
         {
             std::array<VkImageMemoryBarrier2, 3> barriers{};
             barriers[0] = make_image_barrier(
-                hdr_img.image,
+                frame.hdr_img.image,
                 VK_IMAGE_ASPECT_COLOR_BIT,
                 VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
                 0U,
@@ -2573,7 +2668,7 @@ struct VulkanWindowRenderer::Impl {
                 VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             barriers[1] = make_image_barrier(
-                depth_img.image,
+                frame.depth_img.image,
                 VK_IMAGE_ASPECT_DEPTH_BIT,
                 VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
                 0U,
@@ -2586,7 +2681,7 @@ struct VulkanWindowRenderer::Impl {
             barriers[2] = make_image_barrier(
                 sc_image,
                 VK_IMAGE_ASPECT_COLOR_BIT,
-                VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 0U,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -2600,11 +2695,11 @@ struct VulkanWindowRenderer::Impl {
             vkCmdPipelineBarrier2(frame.cmd_buf, &dep);
         }
 
-        // Pass 1: Gothic Parallax Backdrop -> HDR RGBA16F
+        // Pass 1: Gothic Parallax Backdrop -> per-frame HDR RGBA16F
         {
             VkRenderingAttachmentInfo color_att{};
             color_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-            color_att.imageView = hdr_img.view;
+            color_att.imageView = frame.hdr_img.view;
             color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             color_att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
             color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -2639,18 +2734,37 @@ struct VulkanWindowRenderer::Impl {
             last_stats.draw_calls += 1U;
         }
 
-        // Pass 2: Unified 2.5D + 3D Skinned Geometry -> HDR + D32_SFLOAT
+        // Barrier 1b: Pass 1 write -> Pass 2 LOAD_OP_LOAD read/write on per-frame HDR attachment
+        {
+            const VkImageMemoryBarrier2 barrier = make_image_barrier(
+                frame.hdr_img.image,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+
+            VkDependencyInfo dep{};
+            dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            dep.imageMemoryBarrierCount = 1U;
+            dep.pImageMemoryBarriers = &barrier;
+            vkCmdPipelineBarrier2(frame.cmd_buf, &dep);
+        }
+
+        // Pass 2: Unified 2.5D + 3D Skinned Geometry -> per-frame HDR + D32_SFLOAT
         {
             VkRenderingAttachmentInfo color_att{};
             color_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-            color_att.imageView = hdr_img.view;
+            color_att.imageView = frame.hdr_img.view;
             color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             color_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 
             VkRenderingAttachmentInfo depth_att{};
             depth_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-            depth_att.imageView = depth_img.view;
+            depth_att.imageView = frame.depth_img.view;
             depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             depth_att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
             depth_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -2686,11 +2800,30 @@ struct VulkanWindowRenderer::Impl {
             vkCmdEndRendering(frame.cmd_buf);
         }
 
-        // Pass 3: Additive HDR VFX -> HDR RGBA16F
+        // Pass 3: Additive HDR VFX -> per-frame HDR RGBA16F
         if (!vfx_verts_cpu.empty()) {
+            // Barrier 1c: Pass 2 write -> Pass 3 LOAD_OP_LOAD + additive blend on HDR attachment
+            {
+                const VkImageMemoryBarrier2 barrier = make_image_barrier(
+                    frame.hdr_img.image,
+                    VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+
+                VkDependencyInfo dep{};
+                dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                dep.imageMemoryBarrierCount = 1U;
+                dep.pImageMemoryBarriers = &barrier;
+                vkCmdPipelineBarrier2(frame.cmd_buf, &dep);
+            }
+
             VkRenderingAttachmentInfo color_att{};
             color_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-            color_att.imageView = hdr_img.view;
+            color_att.imageView = frame.hdr_img.view;
             color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             color_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -2722,10 +2855,10 @@ struct VulkanWindowRenderer::Impl {
             last_stats.draw_calls += 1U;
         }
 
-        // Barrier 2: HDR image COLOR_ATTACHMENT_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL
+        // Barrier 2: Per-frame HDR image COLOR_ATTACHMENT_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL
         {
             const VkImageMemoryBarrier2 barrier = make_image_barrier(
-                hdr_img.image,
+                frame.hdr_img.image,
                 VK_IMAGE_ASPECT_COLOR_BIT,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -2767,7 +2900,7 @@ struct VulkanWindowRenderer::Impl {
                 layout_tonemap,
                 0U,
                 1U,
-                &tonemap_desc_set,
+                &frame.tonemap_desc_set,
                 0U,
                 nullptr);
 
@@ -2790,10 +2923,10 @@ struct VulkanWindowRenderer::Impl {
 
         // Pass 5 (Optional): Live RGBA8 HUD / Editor Overlay directly over Swapchain Image
         if (want_hud_pass) {
-            // Transition hud_img UNDEFINED -> TRANSFER_DST_OPTIMAL
+            // Transition per-frame hud_img UNDEFINED -> TRANSFER_DST_OPTIMAL
             {
                 const VkImageMemoryBarrier2 barrier = make_image_barrier(
-                    hud_img.image,
+                    frame.hud_img.image,
                     VK_IMAGE_ASPECT_COLOR_BIT,
                     VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
                     0U,
@@ -2809,7 +2942,7 @@ struct VulkanWindowRenderer::Impl {
                 vkCmdPipelineBarrier2(frame.cmd_buf, &dep);
             }
 
-            // Copy RGBA8 staging buffer -> hud_img
+            // Copy RGBA8 staging buffer -> per-frame hud_img
             {
                 VkBufferImageCopy region{};
                 region.bufferOffset = 0U;
@@ -2825,17 +2958,17 @@ struct VulkanWindowRenderer::Impl {
                 vkCmdCopyBufferToImage(
                     frame.cmd_buf,
                     frame.hud_staging.buffer,
-                    hud_img.image,
+                    frame.hud_img.image,
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                     1U,
                     &region);
             }
 
-            // Transition hud_img TRANSFER_DST -> SHADER_READ_ONLY + sync sc_image write -> read/write blend
+            // Transition per-frame hud_img TRANSFER_DST -> SHADER_READ_ONLY + sync sc_image write -> read/write blend
             {
                 std::array<VkImageMemoryBarrier2, 2> barriers{};
                 barriers[0] = make_image_barrier(
-                    hud_img.image,
+                    frame.hud_img.image,
                     VK_IMAGE_ASPECT_COLOR_BIT,
                     VK_PIPELINE_STAGE_2_COPY_BIT,
                     VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -2884,7 +3017,7 @@ struct VulkanWindowRenderer::Impl {
                 layout_hud,
                 0U,
                 1U,
-                &hud_desc_set,
+                &frame.hud_desc_set,
                 0U,
                 nullptr);
             vkCmdDraw(frame.cmd_buf, 3U, 1U, 0U, 0U);
@@ -2893,13 +3026,14 @@ struct VulkanWindowRenderer::Impl {
         }
 
         // Barrier 3: Swapchain Image COLOR_ATTACHMENT_OPTIMAL -> PRESENT_SRC_KHR
+        // dstStageMask=ALL_GRAPHICS_BIT aligns cleanly with signal_info.stageMask=ALL_GRAPHICS_BIT.
         {
             const VkImageMemoryBarrier2 barrier = make_image_barrier(
                 sc_image,
                 VK_IMAGE_ASPECT_COLOR_BIT,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
+                VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT,
                 0U,
                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -2913,6 +3047,12 @@ struct VulkanWindowRenderer::Impl {
 
         if (vkEndCommandBuffer(frame.cmd_buf) != VK_SUCCESS) {
             last_error_str = "vkEndCommandBuffer failed";
+            return false;
+        }
+
+        // Reset fence immediately before confirmed submission to avoid deadlock on any earlier failure
+        if (vkResetFences(device, 1U, &frame.in_flight) != VK_SUCCESS) {
+            last_error_str = "vkResetFences failed";
             return false;
         }
 
@@ -2945,6 +3085,9 @@ struct VulkanWindowRenderer::Impl {
         if (vkQueueSubmit2(graphics_queue, 1U, &submit2, frame.in_flight) != VK_SUCCESS) {
             last_error_str = "vkQueueSubmit2 failed";
             return false;
+        }
+        if (image_index < images_in_flight.size()) {
+            images_in_flight[image_index] = frame.in_flight;
         }
 
         // Present acquired image to Swapchain

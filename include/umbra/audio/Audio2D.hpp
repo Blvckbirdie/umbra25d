@@ -205,13 +205,27 @@ public:
 
     void mix_stereo(std::span<float> interleaved_lr, uint32_t sample_rate) noexcept;
 
-    void set_master_gain(float gain) noexcept { master_gain_ = umbra::math::clamp(gain, 0.0f, 2.0f); }
-    void set_rolloff(float rolloff) noexcept { rolloff_ = rolloff > 0.0f ? rolloff : 0.0f; }
-    void set_pan_radius(float radius) noexcept { pan_radius_ = radius > 1e-4f ? radius : 10.0f; }
+    void set_master_gain(float gain) noexcept {
+        const float safe = std::isfinite(gain) ? umbra::math::clamp(gain, 0.0f, 2.0f) : 1.0f;
+        master_gain_.store(safe, std::memory_order_relaxed);
+    }
+    void set_rolloff(float rolloff) noexcept {
+        const float safe = (std::isfinite(rolloff) && rolloff > 0.0f) ? rolloff : 0.0f;
+        rolloff_.store(safe, std::memory_order_relaxed);
+    }
+    void set_pan_radius(float radius) noexcept {
+        const float safe = (std::isfinite(radius) && radius > 1e-4f) ? radius : 10.0f;
+        pan_radius_.store(safe, std::memory_order_relaxed);
+    }
 
     [[nodiscard]] uint32_t active_voice_count() const noexcept;
-    [[nodiscard]] umbra::math::Vec2 listener_position() const noexcept { return listener_pos_; }
-    [[nodiscard]] float pan_radius() const noexcept { return pan_radius_; }
+    [[nodiscard]] umbra::math::Vec2 listener_position() const noexcept {
+        return {
+            listener_pos_x_.load(std::memory_order_relaxed),
+            listener_pos_y_.load(std::memory_order_relaxed)
+        };
+    }
+    [[nodiscard]] float pan_radius() const noexcept { return pan_radius_.load(std::memory_order_relaxed); }
     [[nodiscard]] AudioCommandQueue<256>& command_queue() noexcept { return queue_; }
 
     [[nodiscard]] static StereoGains compute_constant_power_pan(
@@ -226,6 +240,11 @@ public:
         float rolloff = 1.0f) noexcept;
 
 private:
+    struct AtomicPcmClip {
+        std::atomic<const float*> data{nullptr};
+        std::atomic<std::size_t> size{0u};
+    };
+
     struct VoicePool {
         std::array<uint8_t, kMaxVoices> active{};
         std::array<SynthWaveform, kMaxVoices> waveform{};
@@ -247,15 +266,19 @@ private:
     };
 
     [[nodiscard]] std::size_t allocate_voice_slot() noexcept;
+    [[nodiscard]] std::span<const float> load_pcm_clip(uint16_t clip_id) const noexcept;
+    void refresh_active_voice_count() noexcept;
 
     AudioCommandQueue<256> queue_{};
     VoicePool voices_{};
-    std::array<std::span<const float>, kMaxPcmClips> pcm_clips_{};
+    std::array<AtomicPcmClip, kMaxPcmClips> pcm_clips_{};
 
-    umbra::math::Vec2 listener_pos_{};
-    float pan_radius_ = 10.0f;
-    float rolloff_ = 1.0f;
-    float master_gain_ = 1.0f;
+    std::atomic<float> listener_pos_x_{0.0f};
+    std::atomic<float> listener_pos_y_{0.0f};
+    std::atomic<float> pan_radius_{10.0f};
+    std::atomic<float> rolloff_{1.0f};
+    std::atomic<float> master_gain_{1.0f};
+    std::atomic<uint32_t> active_voice_count_{0u};
     uint64_t next_birth_order_ = 1;
 };
 

@@ -29,9 +29,7 @@ public:
     AudioDevice(AudioDevice&&) = delete;
     AudioDevice& operator=(AudioDevice&&) = delete;
 
-    void attach_bgm(BgmStreamer* bgm) noexcept {
-        bgm_.store(bgm, std::memory_order_release);
-    }
+    void attach_bgm(BgmStreamer* bgm) noexcept;
 
     [[nodiscard]] BgmStreamer* attached_bgm() const noexcept {
         return bgm_.load(std::memory_order_acquire);
@@ -47,8 +45,8 @@ public:
     [[nodiscard]] std::string_view backend_name() const noexcept;
     [[nodiscard]] bool is_running() const noexcept { return running_.load(std::memory_order_acquire); }
     [[nodiscard]] uint64_t frames_mixed() const noexcept { return frames_mixed_.load(std::memory_order_relaxed); }
-    [[nodiscard]] uint32_t sample_rate() const noexcept { return sample_rate_; }
-    [[nodiscard]] uint32_t frames_per_buffer() const noexcept { return frames_per_buffer_; }
+    [[nodiscard]] uint32_t sample_rate() const noexcept { return sample_rate_.load(std::memory_order_acquire); }
+    [[nodiscard]] uint32_t frames_per_buffer() const noexcept { return frames_per_buffer_.load(std::memory_order_acquire); }
 
 private:
     enum class BackendKind : uint8_t {
@@ -71,9 +69,10 @@ private:
 
     PositionalMixer2D& mixer_;
     std::atomic<BgmStreamer*> bgm_{nullptr};
+    std::atomic<uint32_t> in_bgm_callback_{0u};
     AudioDeviceConfig config_{};
-    uint32_t sample_rate_ = 48000;
-    uint32_t frames_per_buffer_ = 256;
+    std::atomic<uint32_t> sample_rate_{48000u};
+    std::atomic<uint32_t> frames_per_buffer_{256u};
 
     std::vector<float> mix_buffer_{};
     std::vector<int16_t> pcm_s16_buffer_{};

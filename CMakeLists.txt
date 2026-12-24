@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.28)
 
 project(Umbra25D
-  VERSION 1.1.0
+  VERSION 1.1.1
   DESCRIPTION "High-performance 2.5D Game Engine in C++23"
   LANGUAGES CXX
 )

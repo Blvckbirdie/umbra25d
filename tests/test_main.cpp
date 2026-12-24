@@ -35,12 +35,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <string>
 #include <thread>
@@ -2529,6 +2531,478 @@ void test_hud_and_editor_rgba8() {
 #endif
 }
 
+void test_audit_v111_hardening() {
+    const float kNanF = std::numeric_limits<float>::quiet_NaN();
+    const float kInfF = std::numeric_limits<float>::infinity();
+    const double kNanD = std::numeric_limits<double>::quiet_NaN();
+    const double kInfD = std::numeric_limits<double>::infinity();
+
+    // 1) TiledLoader: objectgroup missing "x"/"y" (no SIGSEGV) + absurd dimensions rejected without overflow
+    {
+        using namespace umbra::scene;
+
+        const char* missing_xy_tmj = R"({
+            "width": 4,
+            "height": 4,
+            "tilewidth": 32,
+            "tileheight": 32,
+            "layers": [
+                {
+                    "type": "objectgroup",
+                    "name": "entities",
+                    "objects": [
+                        { "name": "spawn", "type": "player_spawn" },
+                        { "name": "plat", "type": "platform", "width": 64, "height": 16 },
+                        { "name": "torch", "type": "light" },
+                        { "name": "slope", "type": "slope", "polyline": [{}, {"x": 32}] }
+                    ]
+                }
+            ]
+        })";
+        const auto ok_res = load_tiled_tmj_text(missing_xy_tmj);
+        UMBRA_CHECK(ok_res.has_value());
+        if (ok_res.has_value()) {
+            UMBRA_CHECK(ok_res->platforms.size() == 1u);
+            UMBRA_CHECK(ok_res->lights.size() == 1u);
+            UMBRA_CHECK(ok_res->slopes.size() == 1u);
+            UMBRA_CHECK(std::isfinite(ok_res->player_spawn.x) && std::isfinite(ok_res->player_spawn.y));
+        }
+
+        const char* absurd_dim_tmj = R"({
+            "width": 1000000,
+            "height": 1000000,
+            "tilewidth": 1000000,
+            "tileheight": 1000000,
+            "layers": []
+        })";
+        const auto bad_dim_res = load_tiled_tmj_text(absurd_dim_tmj);
+        UMBRA_CHECK(!bad_dim_res.has_value());
+    }
+
+    // 2) GltfLoader: path traversal URIs & absurd accessor.count rejected safely without OOM
+    {
+        using namespace umbra::assets;
+
+        auto load_json_str = [](std::string_view json, std::string_view base_dir) {
+            const std::span<const uint8_t> bytes{
+                reinterpret_cast<const uint8_t*>(json.data()),
+                json.size()
+            };
+            return load_gltf_from_memory(bytes, base_dir);
+        };
+
+        const char* traversal_rel_gltf = R"({
+            "asset": { "version": "2.0" },
+            "buffers": [ { "uri": "../secret.bin", "byteLength": 16 } ]
+        })";
+        UMBRA_CHECK(!load_json_str(traversal_rel_gltf, "/tmp").has_value());
+
+        const char* traversal_abs_gltf = R"({
+            "asset": { "version": "2.0" },
+            "buffers": [ { "uri": "/etc/passwd", "byteLength": 16 } ]
+        })";
+        UMBRA_CHECK(!load_json_str(traversal_abs_gltf, "/tmp").has_value());
+
+        const char* oom_accessor_gltf = R"({
+            "asset": { "version": "2.0" },
+            "buffers": [ { "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAA", "byteLength": 12 } ],
+            "bufferViews": [ { "buffer": 0, "byteOffset": 0, "byteLength": 12 } ],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 100000000, "type": "VEC3" }
+            ],
+            "meshes": [
+                { "primitives": [ { "attributes": { "POSITION": 0 } } ] }
+            ]
+        })";
+        UMBRA_CHECK(!load_json_str(oom_accessor_gltf, {}).has_value());
+    }
+
+    // 3) PngCodec: synthetic 16384x16384 IHDR OOM bomb rejected cleanly with std::unexpected
+    {
+        using namespace umbra::assets;
+
+        auto append_be32 = [](std::vector<uint8_t>& dst, uint32_t v) {
+            dst.push_back(static_cast<uint8_t>((v >> 24u) & 0xFFu));
+            dst.push_back(static_cast<uint8_t>((v >> 16u) & 0xFFu));
+            dst.push_back(static_cast<uint8_t>((v >> 8u) & 0xFFu));
+            dst.push_back(static_cast<uint8_t>(v & 0xFFu));
+        };
+        auto append_chunk = [&](std::vector<uint8_t>& dst, const char type[4], std::span<const uint8_t> payload) {
+            append_be32(dst, static_cast<uint32_t>(payload.size()));
+            const std::size_t type_start = dst.size();
+            dst.insert(dst.end(), type, type + 4);
+            dst.insert(dst.end(), payload.begin(), payload.end());
+            const uint32_t crc = umbra::game::compute_crc32(
+                std::span<const uint8_t>(dst.data() + type_start, dst.size() - type_start));
+            append_be32(dst, crc);
+        };
+
+        std::vector<uint8_t> png_bomb = {0x89u, 0x50u, 0x4Eu, 0x47u, 0x0Du, 0x0Au, 0x1Au, 0x0Au};
+        std::vector<uint8_t> ihdr;
+        append_be32(ihdr, 16384u); // width
+        append_be32(ihdr, 16384u); // height
+        ihdr.push_back(8u);        // bit depth
+        ihdr.push_back(6u);        // RGBA
+        ihdr.push_back(0u);        // compression
+        ihdr.push_back(0u);        // filter
+        ihdr.push_back(0u);        // interlace
+        append_chunk(png_bomb, "IHDR", ihdr);
+        append_chunk(png_bomb, "IEND", {});
+
+        const auto png_res = load_png_from_memory(png_bomb);
+        UMBRA_CHECK(!png_res.has_value());
+    }
+
+    // 4) NaN/Inf sanitization across Core, Physics, Audio, Art, SkinnedAnimator & SceneSerializer
+    {
+        // 4a) FixedClock
+        umbra::core::FixedClock clock(umbra::core::kFixedDt, 4u);
+        clock.accumulate(0.004);
+        const double acc_before = clock.accumulator();
+        clock.accumulate(kNanD);
+        clock.accumulate(kInfD);
+        clock.accumulate(-kInfD);
+        UMBRA_CHECK(std::isfinite(clock.accumulator()));
+        UMBRA_CHECK_NEAR(clock.accumulator(), acc_before, 1e-12);
+        UMBRA_CHECK(std::isfinite(clock.alpha()) && clock.alpha() >= 0.0 && clock.alpha() <= 1.0);
+
+        umbra::core::FixedClock bad_clock(kNanD, 0u);
+        UMBRA_CHECK(std::isfinite(bad_clock.fixed_dt()) && bad_clock.fixed_dt() > 0.0);
+
+        // 4b) PhysicsWorld2D::step_character & SpatialHashGrid
+        umbra::physics::PhysicsWorld2D world(2.0f, 32u);
+        world.add_box({-10.0f, -2.0f, 10.0f, 0.0f}, false);
+        world.rebuild_broadphase();
+
+        umbra::physics::CharacterState2D ch{};
+        ch.pos = {1.0f, 1.5f};
+        ch.prev_pos = ch.pos;
+        umbra::physics::CharacterInput nan_in{};
+        nan_in.move_x = kNanF;
+        umbra::physics::SoTNTuning tuning{};
+        world.step_character(ch, nan_in, tuning, kNanF);
+        world.step_character(ch, nan_in, tuning, kInfF);
+        UMBRA_CHECK(std::isfinite(ch.pos.x) && std::isfinite(ch.pos.y));
+        UMBRA_CHECK(std::isfinite(ch.vel.x) && std::isfinite(ch.vel.y));
+
+        umbra::physics::SpatialHashGrid grid(2.0f, 64u, 16u);
+        const std::array<umbra::math::Aabb2D, 3> bodies = {{
+            {0.0f, 0.0f, 1.0f, 1.0f},
+            {kNanF, 0.0f, 1.0f, 1.0f},
+            {-kInfF, -kInfF, kInfF, kInfF}
+        }};
+        grid.clear_and_build(bodies);
+        std::vector<uint32_t> hits;
+        grid.query_aabb({kNanF, kNanF, 2.0f, 2.0f}, hits);
+        UMBRA_CHECK(hits.empty());
+        grid.query_aabb({-kInfF, 0.0f, kInfF, 1.0f}, hits);
+        UMBRA_CHECK(hits.empty());
+        grid.query_aabb({0.25f, 0.25f, 0.75f, 0.75f}, hits);
+        UMBRA_CHECK(hits.size() == 1u && hits[0] == 0u);
+
+        // 4c) Audio2D PositionalMixer2D with NaN/Inf pitch_hz & params
+        umbra::audio::PositionalMixer2D mixer;
+        const std::array<float, 32> pcm_clip = {
+            0.0f, 0.25f, 0.5f, 0.75f, 1.0f, 0.75f, 0.5f, 0.25f,
+            0.0f, -0.25f, -0.5f, -0.75f, -1.0f, -0.75f, -0.5f, -0.25f,
+            0.0f, 0.25f, 0.5f, 0.75f, 1.0f, 0.75f, 0.5f, 0.25f,
+            0.0f, -0.25f, -0.5f, -0.75f, -1.0f, -0.75f, -0.5f, -0.25f
+        };
+        UMBRA_CHECK(mixer.register_pcm_clip(0u, pcm_clip));
+        UMBRA_CHECK(mixer.submit(umbra::audio::AudioCmd::play_sfx(kInfF, kNanF, kNanF, kNanF, kNanF)));
+        UMBRA_CHECK(mixer.submit(umbra::audio::AudioCmd::play_pcm(0u, kNanF, 0.0f, 1.0f, kNanF)));
+        UMBRA_CHECK(mixer.submit(umbra::audio::AudioCmd::play_pcm(0u, 0.0f, 0.0f, 1.0f, kInfF)));
+        std::array<float, 512> mix_buf{};
+        mixer.mix_stereo(mix_buf, 48000u);
+        bool all_audio_finite = true;
+        for (float s : mix_buf) {
+            if (!std::isfinite(s)) {
+                all_audio_finite = false;
+                break;
+            }
+        }
+        UMBRA_CHECK(all_audio_finite);
+
+        // 4d) MultiLayerSprite25D::sample_nearest(NaN, Inf)
+        const auto spr = umbra::art::ProceduralArtFactory::create_shadow_hunter_sprite(16u, 16u, 0.0f, false);
+        const auto smp1 = spr.sample_nearest(kNanF, kInfF);
+        const auto smp2 = spr.sample_nearest(-kInfF, kNanF);
+        UMBRA_CHECK(std::isfinite(smp1.albedo_rgba.x) && std::isfinite(smp1.albedo_rgba.w));
+        UMBRA_CHECK(std::isfinite(smp1.normal_xyz.x) && std::isfinite(smp1.normal_xyz.z));
+        UMBRA_CHECK(std::isfinite(smp2.drmo.x) && std::isfinite(smp2.emissive_rgb.x));
+
+        // 4e) SkinnedAnimator with NaN time_sec and parent->child->parent cycle
+        auto check_pose_finite = [](const umbra::art::EvaluatedPose& pose) {
+            for (const auto& mat : pose.bone_palette) {
+                for (float v : mat.m) {
+                    if (!std::isfinite(v)) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        };
+
+        const auto valid_model = umbra::assets::ProceduralGltfFactory::create_articulated_shadow_hunter();
+        umbra::art::EvaluatedPose nan_pose{};
+        umbra::art::SkinnedAnimator::evaluate_clip(valid_model, 0u, kNanF, true, nan_pose);
+        UMBRA_CHECK(!nan_pose.bone_palette.empty());
+        UMBRA_CHECK(check_pose_finite(nan_pose));
+
+        umbra::assets::GltfModel cyclic_model{};
+        umbra::assets::SkeletonJoint ja{};
+        ja.name = "joint_a";
+        ja.parent = 1;
+        umbra::assets::SkeletonJoint jb{};
+        jb.name = "joint_b";
+        jb.parent = 0;
+        cyclic_model.joints.push_back(ja);
+        cyclic_model.joints.push_back(jb);
+        umbra::assets::AnimationClip clip{};
+        clip.name = "cycle_clip";
+        clip.duration = 1.0f;
+        cyclic_model.clips.push_back(clip);
+
+        umbra::art::EvaluatedPose cyclic_pose{};
+        umbra::art::SkinnedAnimator::evaluate_bind_pose(cyclic_model, cyclic_pose);
+        UMBRA_CHECK(cyclic_pose.bone_palette.size() == 2u && check_pose_finite(cyclic_pose));
+        umbra::art::SkinnedAnimator::evaluate_clip(cyclic_model, 0u, kNanF, true, cyclic_pose);
+        UMBRA_CHECK(cyclic_pose.bone_palette.size() == 2u && check_pose_finite(cyclic_pose));
+
+        // 4f) SceneSerializer with NaN/Inf produces valid JSON with no "nan"/"inf"
+        umbra::scene::SceneDescriptor nan_scene{};
+        nan_scene.name = "finite_guard_scene";
+        nan_scene.player_spawn = {kNanF, kInfF};
+        nan_scene.platforms.push_back({kNanF, -1.0f, 4.0f, kInfF, false});
+        nan_scene.lights.push_back({{kNanF, 1.0f, 0.5f}, {1.0f, kInfF, 0.5f}, kNanF, kInfF});
+        const std::string json = umbra::scene::serialize_scene_json(nan_scene);
+        std::string lower_json;
+        lower_json.reserve(json.size());
+        for (char c : json) {
+            lower_json.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+        UMBRA_CHECK(!json.empty() && json.front() == '{');
+        UMBRA_CHECK(lower_json.find("nan") == std::string::npos);
+        UMBRA_CHECK(lower_json.find("inf") == std::string::npos);
+    }
+
+    // 5) Real Concurrency Stress under TSan
+    {
+        // 5a) BgmStreamer + AudioDevice (NullCapture): rapid procedural swaps + attach/detach while RT thread mixes
+        umbra::audio::PositionalMixer2D mixer;
+        umbra::audio::BgmStreamer bgm(48000u);
+        bgm.load_procedural_cathedral_bgm(48000u, 0.0f);
+
+        umbra::audio::AudioDeviceConfig cfg{};
+        cfg.sample_rate = 48000u;
+        cfg.frames_per_buffer = 128u;
+        cfg.prefer_null_device = true;
+        umbra::audio::AudioDevice dev(mixer, cfg);
+        dev.attach_bgm(&bgm);
+        UMBRA_CHECK(dev.start());
+
+        for (int iter = 0; iter < 32; ++iter) {
+            if ((iter % 4) == 0) {
+                bgm.load_procedural_cathedral_bgm(48000u, 0.02f);
+            } else {
+                bgm.crossfade_to_procedural_cathedral(0.03f, 48000u);
+            }
+            bgm.set_volume(0.35f + 0.01f * static_cast<float>(iter % 10));
+            bgm.set_paused((iter % 7) == 0);
+            if ((iter % 5) == 0) {
+                dev.attach_bgm(nullptr);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                dev.attach_bgm(&bgm);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        bgm.set_paused(false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        dev.stop();
+        dev.attach_bgm(nullptr);
+        UMBRA_CHECK(dev.frames_mixed() > 0u);
+
+        // 5b) Profiler: 2 concurrent record() threads + 1 concurrent export_chrome_trace()/reset() thread
+        auto& prof = umbra::profiler::Profiler::instance();
+        const bool prev_enabled = prof.enabled();
+        prof.set_enabled(true);
+        prof.reset();
+
+        const std::filesystem::path trace_path =
+            std::filesystem::temp_directory_path() / "umbra_test_v111_profiler_tsan.json";
+        std::atomic<bool> stop_io{false};
+        std::atomic<uint32_t> exports_ok{0u};
+
+        auto producer_fn = [&](const char* label) {
+            const uint32_t tid = umbra::profiler::Profiler::current_thread_id();
+            for (int i = 0; i < 1500; ++i) {
+                const uint64_t t = prof.now_us();
+                prof.record(label, t, 5u, tid);
+            }
+        };
+
+        std::thread t_io([&]() {
+            int round = 0;
+            while (!stop_io.load(std::memory_order_acquire) && round < 12) {
+                if (prof.export_chrome_trace(trace_path.string())) {
+                    exports_ok.fetch_add(1u, std::memory_order_relaxed);
+                }
+                if ((round % 3) == 1) {
+                    prof.reset();
+                }
+                ++round;
+                std::this_thread::yield();
+            }
+        });
+
+        std::thread t_prod_a(producer_fn, "tsan_worker_a");
+        std::thread t_prod_b(producer_fn, "tsan_worker_b");
+        t_prod_a.join();
+        t_prod_b.join();
+        stop_io.store(true, std::memory_order_release);
+        t_io.join();
+
+        UMBRA_CHECK(exports_ok.load(std::memory_order_relaxed) >= 1u);
+        prof.reset();
+        prof.set_enabled(prev_enabled);
+        std::error_code rm_ec;
+        std::filesystem::remove(trace_path, rm_ec);
+    }
+
+    // 6) Combat multi-attacker dedup, BossState synchronized attack & RoomScriptEngine reentrancy
+    {
+        // 6a) 2 attackers hitting the same Hurtbox2D on the same tick -> 1 hit each, 0 multi-hits next tick
+        using namespace umbra::combat;
+
+        umbra::ecs::Registry reg;
+        const umbra::ecs::Entity e_a1 = reg.create();
+        const umbra::ecs::Entity e_a2 = reg.create();
+        const umbra::ecs::Entity e_def = reg.create();
+
+        CombatSystem combat;
+        const AttackFrameData& light1 = get_move_data(AttackMoveId::Light1);
+
+        umbra::physics::CharacterState2D st_a1{};
+        st_a1.pos = {0.0f, 0.0f};
+        st_a1.facing = 1;
+        CombatComponent cc_a1{};
+        Hurtbox2D hb_a1{};
+        hb_a1.team = 0u;
+        combat.start_attack(cc_a1, AttackMoveId::Light1, light1.startup_ticks);
+
+        umbra::physics::CharacterState2D st_a2{};
+        st_a2.pos = {0.1f, 0.0f};
+        st_a2.facing = 1;
+        CombatComponent cc_a2{};
+        Hurtbox2D hb_a2{};
+        hb_a2.team = 0u;
+        combat.start_attack(cc_a2, AttackMoveId::Light1, light1.startup_ticks);
+
+        umbra::physics::CharacterState2D st_def{};
+        st_def.pos = {0.9f, 0.0f};
+        CombatComponent cc_def{};
+        Hurtbox2D hb_def{};
+        hb_def.team = 1u;
+        hb_def.hp = 200.0f;
+        hb_def.max_hp = 200.0f;
+
+        const std::array<CombatActorRef, 3> actors = {{
+            {e_a1, &st_a1, &cc_a1, &hb_a1},
+            {e_a2, &st_a2, &cc_a2, &hb_a2},
+            {e_def, &st_def, &cc_def, &hb_def}
+        }};
+
+        std::vector<CombatHitEvent> events;
+        combat.resolve_hits(actors, events);
+        UMBRA_CHECK(events.size() == 2u);
+        UMBRA_CHECK_NEAR(hb_def.hp, 200.0f - 2.0f * light1.damage, 1e-3f);
+
+        // Next tick still in active frames: neither attacker may multi-hit the same swing
+        events.clear();
+        combat.resolve_hits(actors, events);
+        UMBRA_CHECK(events.empty());
+        UMBRA_CHECK_NEAR(hb_def.hp, 200.0f - 2.0f * light1.damage, 1e-3f);
+
+        // 6b) BossState synchronized attack right after telegraph completion
+        umbra::game::BossState boss{};
+        boss.cooldown_ticks = 0u;
+        umbra::physics::CharacterState2D boss_body{};
+        boss_body.pos = {2.0f, 0.0f};
+        Hurtbox2D boss_hb{};
+        boss_hb.hp = 240.0f;
+        boss_hb.max_hp = 240.0f;
+        boss_hb.team = 1u;
+        const umbra::math::Vec2 player_pos{0.5f, 0.0f};
+
+        // Tick 0: enters Telegraph
+        const auto step0 = umbra::game::update_boss_ai(boss, boss_body, boss_hb, player_pos);
+        UMBRA_CHECK(!step0.trigger_attack);
+
+        bool triggered = false;
+        float last_ratio = 0.0f;
+        umbra::game::BossStepOutput trigger_out{};
+        for (int t = 0; t < 44; ++t) {
+            const auto step = umbra::game::update_boss_ai(boss, boss_body, boss_hb, player_pos);
+            UMBRA_CHECK(step.telegraph_ratio >= last_ratio);
+            last_ratio = step.telegraph_ratio;
+            if (step.trigger_attack) {
+                triggered = true;
+                trigger_out = step;
+                UMBRA_CHECK(t == 43);
+                break;
+            }
+        }
+        UMBRA_CHECK(triggered);
+        UMBRA_CHECK(trigger_out.desired_move == AttackMoveId::WardenSlam);
+        UMBRA_CHECK(trigger_out.trigger_shockwave_vfx);
+
+        CombatComponent boss_combat{};
+        combat.start_attack(boss_combat, trigger_out.desired_move);
+        UMBRA_CHECK(boss_combat.is_attacking());
+        const AttackFrameData& slam_data = get_move_data(trigger_out.desired_move);
+        bool saw_active_hitbox = false;
+        for (uint16_t t = 0u; t < static_cast<uint16_t>(slam_data.startup_ticks + slam_data.active_ticks); ++t) {
+            if (boss_combat.active_hitbox()) {
+                saw_active_hitbox = true;
+                break;
+            }
+            combat.tick_combat(boss_combat, boss_hb, umbra::core::kFixedDtF);
+        }
+        UMBRA_CHECK(saw_active_hitbox);
+
+        // 6c) RoomScriptEngine::emit reentrancy: listener mutates/clears listeners mid-emit without UB
+        using namespace umbra::scripting;
+
+        RoomScriptEngine script_engine;
+        int l1_calls = 0;
+        int l2_calls = 0;
+        int l3_calls = 0;
+
+        script_engine.add_listener([&](const UmbraScriptEvent&, const UmbraScriptHostServices&) {
+            ++l1_calls;
+            script_engine.clear_listeners();
+            script_engine.add_listener([&](const UmbraScriptEvent&, const UmbraScriptHostServices&) {
+                ++l3_calls;
+            });
+        });
+        script_engine.add_listener([&](const UmbraScriptEvent&, const UmbraScriptHostServices&) {
+            ++l2_calls;
+        });
+
+        UmbraScriptEvent ev{};
+        ev.kind = UmbraScriptEventKind::OnEnterRoom;
+        ev.room_id = 1u;
+        UmbraScriptHostServices host{};
+
+        script_engine.emit(ev, host);
+        UMBRA_CHECK(l1_calls == 1 && l2_calls == 1 && l3_calls == 0);
+
+        // Second emit uses only the newly registered listener (l3)
+        script_engine.emit(ev, host);
+        UMBRA_CHECK(l1_calls == 1 && l2_calls == 1 && l3_calls == 1);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2571,6 +3045,7 @@ int main() {
     test_tiled_loader();
     test_bgm_streamer();
     test_hud_and_editor_rgba8();
+    test_audit_v111_hardening();
 
     if (g_failures == 0) {
         std::cout << "[PASS] Umbra25D test suite passed (" << g_checks << " checks, 0 failures)\n";

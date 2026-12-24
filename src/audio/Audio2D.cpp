@@ -57,14 +57,34 @@ namespace {
     return 1.0f;
 }
 
+[[nodiscard]] inline float sanitize_finite(float v, float fallback) noexcept {
+    return std::isfinite(v) ? v : fallback;
+}
+
+[[nodiscard]] inline float soft_clip_c1(float x) noexcept {
+    if (!std::isfinite(x)) {
+        return 0.0f;
+    }
+    constexpr float kKnee = 0.85f;
+    constexpr float kHeadroom = 1.0f - kKnee;
+    const float ax = std::abs(x);
+    if (ax <= kKnee) {
+        return x;
+    }
+    const float shaped = kKnee + kHeadroom * std::tanh((ax - kKnee) / kHeadroom);
+    return x < 0.0f ? -shaped : shaped;
+}
+
 } // namespace
 
 StereoGains PositionalMixer2D::compute_constant_power_pan(
     float emitter_x,
     float listener_x,
     float radius) noexcept {
-    const float safe_radius = radius > 1e-4f ? radius : 1e-4f;
-    const float pan = umbra::math::clamp((emitter_x - listener_x) / safe_radius, -1.0f, 1.0f);
+    const float ex = sanitize_finite(emitter_x, 0.0f);
+    const float lx = sanitize_finite(listener_x, 0.0f);
+    const float safe_radius = (std::isfinite(radius) && radius > 1e-4f) ? radius : 1e-4f;
+    const float pan = umbra::math::clamp((ex - lx) / safe_radius, -1.0f, 1.0f);
     const float angle = (pan + 1.0f) * (umbra::math::kPi * 0.25f);
     return {std::cos(angle), std::sin(angle)};
 }
@@ -74,13 +94,13 @@ float PositionalMixer2D::compute_distance_attenuation(
     float ref_dist,
     float max_dist,
     float rolloff) noexcept {
-    if (dist >= max_dist || max_dist <= 0.0f) {
+    if (!std::isfinite(dist) || !std::isfinite(max_dist) || dist >= max_dist || max_dist <= 0.0f) {
         return 0.0f;
     }
-    const float d_ref = std::max(ref_dist, 1e-4f);
+    const float d_ref = (std::isfinite(ref_dist) && ref_dist > 1e-4f) ? ref_dist : 1e-4f;
     const float d_clamped = std::max(dist, 0.0f);
     const float excess = std::max(0.0f, d_clamped - d_ref);
-    const float safe_rolloff = std::max(rolloff, 0.0f);
+    const float safe_rolloff = (std::isfinite(rolloff) && rolloff > 0.0f) ? rolloff : 0.0f;
     const float inv_gain = d_ref / (d_ref + safe_rolloff * excess);
 
     const float fade_start = umbra::math::lerp(d_ref, max_dist, 0.75f);
@@ -94,16 +114,36 @@ bool PositionalMixer2D::register_pcm_clip(
     if (clip_id >= kMaxPcmClips) {
         return false;
     }
-    pcm_clips_[clip_id] = mono_samples;
+    AtomicPcmClip& slot = pcm_clips_[clip_id];
+    slot.size.store(0u, std::memory_order_release);
+    slot.data.store(mono_samples.empty() ? nullptr : mono_samples.data(), std::memory_order_release);
+    slot.size.store(mono_samples.size(), std::memory_order_release);
     return true;
 }
 
-uint32_t PositionalMixer2D::active_voice_count() const noexcept {
+std::span<const float> PositionalMixer2D::load_pcm_clip(uint16_t clip_id) const noexcept {
+    if (clip_id >= kMaxPcmClips) {
+        return {};
+    }
+    const AtomicPcmClip& slot = pcm_clips_[clip_id];
+    const std::size_t sz = slot.size.load(std::memory_order_acquire);
+    const float* ptr = slot.data.load(std::memory_order_acquire);
+    if (ptr == nullptr || sz == 0u) {
+        return {};
+    }
+    return std::span<const float>{ptr, sz};
+}
+
+void PositionalMixer2D::refresh_active_voice_count() noexcept {
     uint32_t count = 0u;
     for (std::size_t i = 0; i < kMaxVoices; ++i) {
         count += static_cast<uint32_t>(voices_.active[i] != 0u);
     }
-    return count;
+    active_voice_count_.store(count, std::memory_order_relaxed);
+}
+
+uint32_t PositionalMixer2D::active_voice_count() const noexcept {
+    return active_voice_count_.load(std::memory_order_relaxed);
 }
 
 std::size_t PositionalMixer2D::allocate_voice_slot() noexcept {
@@ -126,50 +166,78 @@ void PositionalMixer2D::apply_command(const AudioCmd& cmd) noexcept {
     switch (cmd.type) {
         case AudioCmdType::StopAll: {
             voices_.active.fill(0u);
+            active_voice_count_.store(0u, std::memory_order_relaxed);
             return;
         }
         case AudioCmdType::SetListener: {
-            listener_pos_ = {cmd.x, cmd.y};
-            if (cmd.ref_dist > 1e-4f) {
-                pan_radius_ = cmd.ref_dist;
+            if (std::isfinite(cmd.x) && std::isfinite(cmd.y)) {
+                listener_pos_x_.store(cmd.x, std::memory_order_relaxed);
+                listener_pos_y_.store(cmd.y, std::memory_order_relaxed);
+            }
+            if (std::isfinite(cmd.ref_dist) && cmd.ref_dist > 1e-4f) {
+                pan_radius_.store(cmd.ref_dist, std::memory_order_relaxed);
             }
             return;
         }
         case AudioCmdType::PlaySfx: {
             const bool is_pcm = (cmd.waveform == SynthWaveform::PcmBuffer);
             if (is_pcm) {
-                if (cmd.clip_id >= kMaxPcmClips || pcm_clips_[cmd.clip_id].empty()) {
+                if (load_pcm_clip(cmd.clip_id).empty()) {
                     return;
                 }
-            } else if (cmd.duration_sec <= 0.0f) {
+            } else if (!std::isfinite(cmd.duration_sec) || cmd.duration_sec <= 0.0f) {
                 return;
             }
 
+            const float safe_x = sanitize_finite(cmd.x, 0.0f);
+            const float safe_y = sanitize_finite(cmd.y, 0.0f);
+            const float safe_gain = (std::isfinite(cmd.gain) && cmd.gain > 0.0f)
+                ? umbra::math::clamp(cmd.gain, 0.0f, 4.0f)
+                : 0.0f;
+            const float safe_ref_dist = (std::isfinite(cmd.ref_dist) && cmd.ref_dist > 1e-4f)
+                ? cmd.ref_dist
+                : 2.0f;
+            const float safe_max_dist = (std::isfinite(cmd.max_dist) && cmd.max_dist > 1e-4f)
+                ? cmd.max_dist
+                : 20.0f;
+            const float safe_pitch = is_pcm
+                ? ((std::isfinite(cmd.pitch_hz) && cmd.pitch_hz > 0.0f)
+                       ? umbra::math::clamp(cmd.pitch_hz, 0.05f, 8.0f)
+                       : 1.0f)
+                : ((std::isfinite(cmd.pitch_hz) && cmd.pitch_hz > 0.0f)
+                       ? umbra::math::clamp(cmd.pitch_hz, 20.0f, 20000.0f)
+                       : 440.0f);
+
+            const float lx = listener_pos_x_.load(std::memory_order_relaxed);
+            const float ly = listener_pos_y_.load(std::memory_order_relaxed);
+            const float pr = pan_radius_.load(std::memory_order_relaxed);
+            const float ro = rolloff_.load(std::memory_order_relaxed);
+
             const std::size_t slot = allocate_voice_slot();
-            const float dx = cmd.x - listener_pos_.x;
-            const float dy = cmd.y - listener_pos_.y;
+            const float dx = safe_x - lx;
+            const float dy = safe_y - ly;
             const float dist = std::sqrt(dx * dx + dy * dy);
-            const float atten = compute_distance_attenuation(dist, cmd.ref_dist, cmd.max_dist, rolloff_);
-            const StereoGains pan = compute_constant_power_pan(cmd.x, listener_pos_.x, pan_radius_);
-            const float safe_gain = std::max(cmd.gain, 0.0f);
+            const float atten = compute_distance_attenuation(dist, safe_ref_dist, safe_max_dist, ro);
+            const StereoGains pan = compute_constant_power_pan(safe_x, lx, pr);
 
             voices_.active[slot] = 1u;
             voices_.waveform[slot] = cmd.waveform;
             voices_.clip_id[slot] = cmd.clip_id;
-            voices_.pos_x[slot] = cmd.x;
-            voices_.pos_y[slot] = cmd.y;
+            voices_.pos_x[slot] = safe_x;
+            voices_.pos_y[slot] = safe_y;
             voices_.base_gain[slot] = safe_gain;
             voices_.cur_gain_l[slot] = safe_gain * atten * pan.left;
             voices_.cur_gain_r[slot] = safe_gain * atten * pan.right;
             voices_.phase[slot] = 0.0f;
-            voices_.pitch_hz[slot] = is_pcm ? std::max(cmd.pitch_hz, 0.05f) : std::max(cmd.pitch_hz, 20.0f);
+            voices_.pitch_hz[slot] = safe_pitch;
             voices_.elapsed_sec[slot] = 0.0f;
-            voices_.duration_sec[slot] = cmd.duration_sec;
-            voices_.ref_dist[slot] = cmd.ref_dist > 1e-4f ? cmd.ref_dist : 2.0f;
-            voices_.max_dist[slot] = cmd.max_dist > 1e-4f ? cmd.max_dist : 20.0f;
+            voices_.duration_sec[slot] = is_pcm ? 0.0f : std::min(cmd.duration_sec, 60.0f);
+            voices_.ref_dist[slot] = safe_ref_dist;
+            voices_.max_dist[slot] = safe_max_dist;
             voices_.lp_state[slot] = 0.0f;
             voices_.rng_state[slot] = static_cast<uint32_t>(next_birth_order_ * 2654435761u) | 1u;
             voices_.birth_order[slot] = next_birth_order_++;
+            refresh_active_voice_count();
             return;
         }
     }
@@ -189,18 +257,23 @@ void PositionalMixer2D::mix_stereo(std::span<float> interleaved_lr, uint32_t sam
     // ~4ms exponential gain smoothing constant for click-free panning/attenuation updates
     const float ramp_alpha = umbra::math::saturate(inv_sr / 0.004f);
 
+    const float lx = listener_pos_x_.load(std::memory_order_relaxed);
+    const float ly = listener_pos_y_.load(std::memory_order_relaxed);
+    const float pr = pan_radius_.load(std::memory_order_relaxed);
+    const float ro = rolloff_.load(std::memory_order_relaxed);
+
     for (std::size_t v = 0; v < kMaxVoices; ++v) {
         if (voices_.active[v] == 0u) {
             continue;
         }
 
-        const float dx = voices_.pos_x[v] - listener_pos_.x;
-        const float dy = voices_.pos_y[v] - listener_pos_.y;
+        const float dx = voices_.pos_x[v] - lx;
+        const float dy = voices_.pos_y[v] - ly;
         const float dist = std::sqrt(dx * dx + dy * dy);
         const float atten = compute_distance_attenuation(
-            dist, voices_.ref_dist[v], voices_.max_dist[v], rolloff_);
+            dist, voices_.ref_dist[v], voices_.max_dist[v], ro);
         const StereoGains pan = compute_constant_power_pan(
-            voices_.pos_x[v], listener_pos_.x, pan_radius_);
+            voices_.pos_x[v], lx, pr);
 
         const float target_l = voices_.base_gain[v] * atten * pan.left;
         const float target_r = voices_.base_gain[v] * atten * pan.right;
@@ -215,22 +288,24 @@ void PositionalMixer2D::mix_stereo(std::span<float> interleaved_lr, uint32_t sam
         float lp = voices_.lp_state[v];
 
         if (voices_.waveform[v] == SynthWaveform::PcmBuffer) {
-            const std::span<const float> clip = pcm_clips_[voices_.clip_id[v]];
+            const std::span<const float> clip = load_pcm_clip(voices_.clip_id[v]);
             if (clip.empty()) {
                 voices_.active[v] = 0u;
                 continue;
             }
-            const float step = voices_.pitch_hz[v];
+            const float step = (std::isfinite(voices_.pitch_hz[v]) && voices_.pitch_hz[v] > 0.0f)
+                ? umbra::math::clamp(voices_.pitch_hz[v], 0.05f, 8.0f)
+                : 1.0f;
             const float clip_end = static_cast<float>(clip.size());
 
             for (std::size_t f = 0; f < frame_count; ++f) {
-                if (phase >= clip_end) {
+                if (!std::isfinite(phase) || phase < 0.0f || phase >= clip_end) {
                     voices_.active[v] = 0u;
                     break;
                 }
-                const std::size_t idx0 = static_cast<std::size_t>(phase);
+                const std::size_t idx0 = std::min(static_cast<std::size_t>(phase), clip.size() - 1u);
                 const std::size_t idx1 = std::min(idx0 + 1u, clip.size() - 1u);
-                const float frac = phase - static_cast<float>(idx0);
+                const float frac = umbra::math::saturate(phase - static_cast<float>(idx0));
                 const float raw = umbra::math::lerp(clip[idx0], clip[idx1], frac);
 
                 lp += lp_alpha * (raw - lp);
@@ -249,7 +324,7 @@ void PositionalMixer2D::mix_stereo(std::span<float> interleaved_lr, uint32_t sam
             uint32_t rng = voices_.rng_state[v];
 
             for (std::size_t f = 0; f < frame_count; ++f) {
-                if (elapsed >= duration) {
+                if (!std::isfinite(elapsed) || !std::isfinite(phase) || elapsed >= duration) {
                     voices_.active[v] = 0u;
                     break;
                 }
@@ -280,11 +355,12 @@ void PositionalMixer2D::mix_stereo(std::span<float> interleaved_lr, uint32_t sam
         voices_.lp_state[v] = lp;
     }
 
-    // Apply master gain and soft-clip output to prevent harsh digital distortion
-    const float master = master_gain_;
+    refresh_active_voice_count();
+
+    // Apply master gain and C1-continuous soft-clip output to prevent distortion/clicks
+    const float master = master_gain_.load(std::memory_order_relaxed);
     for (std::size_t i = 0; i < frame_count * 2u; ++i) {
-        const float scaled = interleaved_lr[i] * master;
-        interleaved_lr[i] = std::abs(scaled) > 0.9f ? std::tanh(scaled) : scaled;
+        interleaved_lr[i] = soft_clip_c1(interleaved_lr[i] * master);
     }
 }
 

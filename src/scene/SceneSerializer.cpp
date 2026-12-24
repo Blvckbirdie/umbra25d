@@ -64,7 +64,7 @@ void append_number(std::string& out, T value) {
     if constexpr (std::same_as<Decayed, bool>) {
         out.append(value ? "true" : "false");
     } else if constexpr (std::is_floating_point_v<Decayed>) {
-        Decayed normalized = value;
+        Decayed normalized = std::isfinite(value) ? value : static_cast<Decayed>(0);
         if (normalized == static_cast<Decayed>(0)) {
             normalized = static_cast<Decayed>(0); // Evita -0 em diffs determinísticos
         }

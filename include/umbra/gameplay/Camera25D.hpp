@@ -20,7 +20,7 @@ struct CameraConfig25D {
 
 class Camera25D {
 public:
-    explicit Camera25D(CameraConfig25D config = {}) noexcept;
+    explicit Camera25D(const CameraConfig25D& config = {}) noexcept;
 
     void reset(umbra::math::Vec2 pos) noexcept;
     void add_trauma(float amount, umbra::math::Vec2 dir_bias = {}) noexcept;
@@ -36,7 +36,7 @@ public:
     [[nodiscard]] umbra::math::Vec2 base_position() const noexcept { return base_pos_; }
     [[nodiscard]] float trauma() const noexcept { return trauma_; }
     [[nodiscard]] const CameraConfig25D& config() const noexcept { return config_; }
-    void set_config(CameraConfig25D config) noexcept { config_ = config; }
+    void set_config(const CameraConfig25D& config) noexcept { config_ = config; }
 
 private:
     CameraConfig25D config_{};

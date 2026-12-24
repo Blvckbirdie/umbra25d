@@ -4,9 +4,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <limits>
+#include <thread>
 
 #if defined(UMBRA_HAS_OGG) && UMBRA_HAS_OGG
 #include <vorbis/vorbisfile.h>
@@ -15,6 +18,27 @@
 namespace umbra::audio {
 
 namespace {
+
+inline constexpr std::size_t kMaxBgmFrames = 30u * 60u * 48000u; // 30 minutes @ 48 kHz
+inline constexpr uint64_t kPendingValidBit = uint64_t{1} << 63u;
+
+[[nodiscard]] constexpr uint64_t pack_pending_cmd(uint8_t slot_idx, float fade_sec) noexcept {
+    const float safe_fade = (fade_sec > 0.0f && fade_sec < 1e6f) ? fade_sec : 0.0f;
+    const uint32_t fade_bits = std::bit_cast<uint32_t>(safe_fade);
+    return kPendingValidBit | (static_cast<uint64_t>(slot_idx) << 32u) | static_cast<uint64_t>(fade_bits);
+}
+
+[[nodiscard]] constexpr uint8_t unpack_pending_slot(uint64_t cmd) noexcept {
+    if ((cmd & kPendingValidBit) == 0u) {
+        return 0xFFu;
+    }
+    return static_cast<uint8_t>((cmd >> 32u) & 0xFFu);
+}
+
+[[nodiscard]] constexpr float unpack_pending_fade(uint64_t cmd) noexcept {
+    const uint32_t fade_bits = static_cast<uint32_t>(cmd & 0xFFFFFFFFu);
+    return std::bit_cast<float>(fade_bits);
+}
 
 [[nodiscard]] constexpr uint32_t sanitize_bgm_sr(uint32_t sr) noexcept {
     return (sr >= 8000u && sr <= 192000u) ? sr : 48000u;
@@ -110,16 +134,18 @@ void sample_looping_stereo(
     float& out_l,
     float& out_r) noexcept {
     const std::size_t frames = stereo_lr.size() / 2u;
-    if (frames == 0u) {
+    if (frames == 0u || !std::isfinite(frame_pos) || frame_pos < 0.0) {
         out_l = 0.0f;
         out_r = 0.0f;
         return;
     }
 
-    const double base = std::floor(frame_pos);
+    const double wrapped = std::fmod(frame_pos, static_cast<double>(frames));
+    const double safe_pos = wrapped >= 0.0 ? wrapped : 0.0;
+    const double base = std::floor(safe_pos);
     const std::size_t idx0 = static_cast<std::size_t>(base) % frames;
     const std::size_t idx1 = (idx0 + 1u) % frames;
-    const float frac = static_cast<float>(frame_pos - base);
+    const float frac = static_cast<float>(safe_pos - base);
 
     out_l = umbra::math::lerp(stereo_lr[idx0 * 2u], stereo_lr[idx1 * 2u], frac);
     out_r = umbra::math::lerp(stereo_lr[idx0 * 2u + 1u], stereo_lr[idx1 * 2u + 1u], frac);
@@ -319,27 +345,45 @@ int ogg_mem_seek(void* datasource, ogg_int64_t offset, int whence) noexcept {
     if (cursor == nullptr) {
         return -1;
     }
-    int64_t target = 0;
+    const uint64_t size_u64 = static_cast<uint64_t>(cursor->size);
+    uint64_t base_u64 = 0u;
     if (whence == SEEK_SET) {
-        target = static_cast<int64_t>(offset);
+        base_u64 = 0u;
     } else if (whence == SEEK_CUR) {
-        target = static_cast<int64_t>(cursor->offset) + static_cast<int64_t>(offset);
+        base_u64 = static_cast<uint64_t>(cursor->offset);
     } else if (whence == SEEK_END) {
-        target = static_cast<int64_t>(cursor->size) + static_cast<int64_t>(offset);
+        base_u64 = size_u64;
     } else {
         return -1;
     }
 
-    if (target < 0 || static_cast<uint64_t>(target) > static_cast<uint64_t>(cursor->size)) {
-        return -1;
+    const int64_t off_i64 = static_cast<int64_t>(offset);
+    uint64_t target_u64 = 0u;
+    if (off_i64 >= 0) {
+        const uint64_t add = static_cast<uint64_t>(off_i64);
+        if (add > size_u64 || base_u64 > size_u64 - add) {
+            return -1;
+        }
+        target_u64 = base_u64 + add;
+    } else {
+        const uint64_t sub = static_cast<uint64_t>(-(off_i64 + 1)) + 1u;
+        if (sub > base_u64) {
+            return -1;
+        }
+        target_u64 = base_u64 - sub;
     }
-    cursor->offset = static_cast<std::size_t>(target);
+
+    cursor->offset = static_cast<std::size_t>(target_u64);
     return 0;
 }
 
 long ogg_mem_tell(void* datasource) noexcept {
     auto* cursor = static_cast<MemoryOggCursor*>(datasource);
     if (cursor == nullptr) {
+        return -1L;
+    }
+    constexpr uint64_t kMaxLong = static_cast<uint64_t>(std::numeric_limits<long>::max());
+    if (static_cast<uint64_t>(cursor->offset) > kMaxLong) {
         return -1L;
     }
     return static_cast<long>(cursor->offset);
@@ -349,21 +393,34 @@ long ogg_mem_tell(void* datasource) noexcept {
     OggVorbis_File& vf,
     uint32_t target_sr) {
     vorbis_info* info = ov_info(&vf, -1);
-    if (info == nullptr || info->channels <= 0 || info->rate <= 0) {
+    if (info == nullptr || info->channels <= 0 || info->channels > 8 || info->rate <= 0) {
         return std::unexpected("Invalid OGG Vorbis stream metadata");
     }
 
     const auto src_channels = static_cast<uint16_t>(info->channels);
     const auto src_rate = static_cast<uint32_t>(info->rate);
+    const uint64_t max_src_frames = std::max<uint64_t>(
+        1u,
+        (static_cast<uint64_t>(kMaxBgmFrames) * static_cast<uint64_t>(src_rate)) /
+            static_cast<uint64_t>(std::max<uint32_t>(target_sr, 8000u)));
+    const uint64_t max_src_samples = max_src_frames * static_cast<uint64_t>(src_channels);
 
     std::vector<float> interleaved;
     const ogg_int64_t total_pcm = ov_pcm_total(&vf, -1);
     if (total_pcm > 0) {
-        interleaved.reserve(static_cast<std::size_t>(total_pcm) * static_cast<std::size_t>(src_channels));
+        const uint64_t pcm_u64 = static_cast<uint64_t>(total_pcm);
+        if (pcm_u64 > max_src_frames) {
+            return std::unexpected("OGG Vorbis stream exceeds maximum allowed BGM duration");
+        }
+        const uint64_t reserve_samples = std::min<uint64_t>(
+            pcm_u64 * static_cast<uint64_t>(src_channels),
+            4u * 1024u * 1024u);
+        interleaved.reserve(static_cast<std::size_t>(reserve_samples));
     }
 
     std::array<char, 4096> chunk{};
     int current_section = 0;
+    int last_section = -1;
     for (;;) {
         const long bytes_read = ov_read(
             &vf,
@@ -383,7 +440,20 @@ long ogg_mem_tell(void* datasource) noexcept {
             return std::unexpected("Corrupted OGG Vorbis bitstream during decode");
         }
 
+        if (last_section != current_section) {
+            vorbis_info* sec_info = ov_info(&vf, current_section);
+            if (sec_info == nullptr ||
+                static_cast<uint16_t>(sec_info->channels) != src_channels ||
+                static_cast<uint32_t>(sec_info->rate) != src_rate) {
+                return std::unexpected("Chained OGG Vorbis stream changed channels or sample rate");
+            }
+            last_section = current_section;
+        }
+
         const std::size_t sample_count = static_cast<std::size_t>(bytes_read) / 2u;
+        if (static_cast<uint64_t>(interleaved.size()) + static_cast<uint64_t>(sample_count) > max_src_samples) {
+            return std::unexpected("OGG Vorbis stream exceeds maximum allowed decoded sample limit");
+        }
         for (std::size_t i = 0; i < sample_count; ++i) {
             const uint8_t lo = static_cast<uint8_t>(chunk[i * 2u]);
             const uint8_t hi = static_cast<uint8_t>(chunk[i * 2u + 1u]);
@@ -402,6 +472,9 @@ long ogg_mem_tell(void* datasource) noexcept {
     if (src_rate != target_sr) {
         stereo = resample_stereo_linear(stereo, src_rate, target_sr);
     }
+    if ((stereo.size() / 2u) > kMaxBgmFrames) {
+        return std::unexpected("Decoded OGG Vorbis stereo buffer exceeds maximum allowed BGM frames");
+    }
     return stereo;
 }
 
@@ -413,21 +486,23 @@ BgmStreamer::BgmStreamer(uint32_t target_sample_rate)
     : target_sample_rate_(sanitize_bgm_sr(target_sample_rate)) {}
 
 uint8_t BgmStreamer::acquire_free_slot() const noexcept {
-    const uint8_t active = rt_active_slot_.load(std::memory_order_acquire);
-    const uint8_t fadeout = rt_fadeout_slot_.load(std::memory_order_acquire);
-    const uint8_t pending = pending_slot_.load(std::memory_order_acquire);
+    // Snapshot in reverse order of RT handoff transitions (pending -> claimed -> active -> fadeout)
+    // so a slot transitioning between states can never slip past all four observations.
+    for (int attempt = 0; attempt < 256; ++attempt) {
+        const uint8_t pending = unpack_pending_slot(pending_cmd_.load(std::memory_order_acquire));
+        const uint8_t claimed = rt_claimed_slot_.load(std::memory_order_seq_cst);
+        const uint8_t active = rt_active_slot_.load(std::memory_order_acquire);
+        const uint8_t fadeout = rt_fadeout_slot_.load(std::memory_order_acquire);
 
-    for (uint8_t i = 0u; i < kSlotCount; ++i) {
-        if (i != active && i != fadeout && i != pending) {
-            return i;
+        for (uint8_t i = 0u; i < kSlotCount; ++i) {
+            if (i != pending && i != claimed && i != active && i != fadeout) {
+                return i;
+            }
         }
+        // Only reachable during the brief nanosecond window while RT holds rt_claimed_slot_
+        std::this_thread::yield();
     }
-    for (uint8_t i = 0u; i < kSlotCount; ++i) {
-        if (i != active && i != fadeout) {
-            return i;
-        }
-    }
-    return 0u;
+    return kInvalidSlot;
 }
 
 void BgmStreamer::publish_slot(
@@ -436,15 +511,20 @@ void BgmStreamer::publish_slot(
     uint32_t sample_rate,
     std::string_view name,
     float crossfade_sec) {
+    if (slot_idx >= kSlotCount) {
+        return;
+    }
+
     slots_[slot_idx].stereo_lr = std::move(stereo_lr);
     slots_[slot_idx].sample_rate = sanitize_bgm_sr(sample_rate);
     current_track_name_ = std::string(name);
 
+    const float safe_fade = (std::isfinite(crossfade_sec) && crossfade_sec > 0.0f) ? crossfade_sec : 0.0f;
+    const uint64_t cmd = pack_pending_cmd(slot_idx, safe_fade);
+
     stop_requested_.store(false, std::memory_order_release);
-    pending_slot_.store(slot_idx, std::memory_order_relaxed);
-    pending_fade_sec_.store(std::max(crossfade_sec, 0.0f), std::memory_order_relaxed);
     has_loaded_track_.store(!slots_[slot_idx].stereo_lr.empty(), std::memory_order_release);
-    pending_ready_.store(true, std::memory_order_release);
+    pending_cmd_.store(cmd, std::memory_order_release);
 }
 
 std::expected<void, std::string> BgmStreamer::load_ogg_file(
@@ -463,6 +543,9 @@ std::expected<void, std::string> BgmStreamer::load_ogg_file(
     }
 
     const uint8_t slot = acquire_free_slot();
+    if (slot == kInvalidSlot) {
+        return std::unexpected("No free BGM slot available during active RT handoff");
+    }
     publish_slot(slot, std::move(*decoded), target_sample_rate_, path, crossfade_sec);
     return {};
 #else
@@ -500,6 +583,9 @@ std::expected<void, std::string> BgmStreamer::load_ogg_from_memory(
     }
 
     const uint8_t slot = acquire_free_slot();
+    if (slot == kInvalidSlot) {
+        return std::unexpected("No free BGM slot available during active RT handoff");
+    }
     publish_slot(slot, std::move(*decoded), target_sample_rate_, name, crossfade_sec);
     return {};
 #else
@@ -522,7 +608,13 @@ std::expected<void, std::string> BgmStreamer::load_wav_file(
     }
 
     std::vector<float> stereo = convert_interleaved_to_stereo(clip->samples, clip->channels);
+    if ((stereo.size() / 2u) > kMaxBgmFrames) {
+        return std::unexpected("WAV BGM file exceeds maximum allowed duration: " + path);
+    }
     const uint8_t slot = acquire_free_slot();
+    if (slot == kInvalidSlot) {
+        return std::unexpected("No free BGM slot available during active RT handoff");
+    }
     publish_slot(slot, std::move(stereo), clip->sample_rate, path, crossfade_sec);
     return {};
 }
@@ -549,6 +641,9 @@ void BgmStreamer::load_procedural_cathedral_bgm(
     }
 
     const uint8_t slot = acquire_free_slot();
+    if (slot == kInvalidSlot) {
+        return;
+    }
     publish_slot(
         slot,
         std::move(stereo),
@@ -570,7 +665,13 @@ void BgmStreamer::crossfade_to_track(
     float crossfade_sec) {
     const uint32_t sr = sanitize_bgm_sr(sample_rate);
     std::vector<float> stereo = resample_stereo_linear(stereo_lr, sr, target_sample_rate_);
+    if ((stereo.size() / 2u) > kMaxBgmFrames) {
+        return;
+    }
     const uint8_t slot = acquire_free_slot();
+    if (slot == kInvalidSlot) {
+        return;
+    }
     publish_slot(slot, std::move(stereo), target_sample_rate_, name, crossfade_sec);
 }
 
@@ -581,12 +682,13 @@ void BgmStreamer::crossfade_to_procedural_cathedral(
 }
 
 void BgmStreamer::set_volume(float volume) noexcept {
-    target_volume_.store(umbra::math::clamp(volume, 0.0f, 1.5f), std::memory_order_relaxed);
+    const float safe_vol = std::isfinite(volume) ? umbra::math::clamp(volume, 0.0f, 1.5f) : 0.55f;
+    target_volume_.store(safe_vol, std::memory_order_relaxed);
 }
 
 void BgmStreamer::stop() noexcept {
     stop_requested_.store(true, std::memory_order_release);
-    pending_ready_.store(false, std::memory_order_release);
+    pending_cmd_.store(kNoPendingCmd, std::memory_order_release);
     has_loaded_track_.store(false, std::memory_order_release);
 }
 
@@ -607,6 +709,7 @@ void BgmStreamer::mix_additive_stereo(
     }
 
     if (stop_requested_.load(std::memory_order_acquire)) {
+        rt_claimed_slot_.store(kInvalidSlot, std::memory_order_release);
         rt_active_slot_.store(kInvalidSlot, std::memory_order_release);
         rt_fadeout_slot_.store(kInvalidSlot, std::memory_order_release);
         rt_active_frame_ = 0.0;
@@ -616,28 +719,40 @@ void BgmStreamer::mix_additive_stereo(
         return;
     }
 
-    // Consume pending track swap / crossfade published by main thread (lock-free)
-    if (pending_ready_.load(std::memory_order_acquire)) {
-        const uint8_t next_slot = pending_slot_.load(std::memory_order_relaxed);
-        const float fade_sec = pending_fade_sec_.load(std::memory_order_relaxed);
-        pending_ready_.store(false, std::memory_order_release);
+    // Consume pending track swap / crossfade published by main thread (lock-free, UAF-safe):
+    // 1) Advertise candidate slot in rt_claimed_slot_ (seq_cst) before clearing pending_cmd_.
+    // 2) Atomically claim via CAS; only clear rt_claimed_slot_ AFTER promoting active/fadeout slots.
+    uint64_t cmd = pending_cmd_.load(std::memory_order_acquire);
+    if (cmd != kNoPendingCmd) {
+        const uint8_t next_slot = unpack_pending_slot(cmd);
+        const float fade_sec = unpack_pending_fade(cmd);
+        rt_claimed_slot_.store(next_slot, std::memory_order_seq_cst);
 
-        const uint8_t prev_active = rt_active_slot_.load(std::memory_order_relaxed);
-        if (next_slot < kSlotCount && !slots_[next_slot].stereo_lr.empty()) {
-            if (fade_sec > 1e-3f && prev_active < kSlotCount && prev_active != next_slot &&
-                !slots_[prev_active].stereo_lr.empty()) {
-                rt_fadeout_slot_.store(prev_active, std::memory_order_release);
-                rt_fadeout_frame_ = rt_active_frame_;
-                rt_fade_duration_ = fade_sec;
-                rt_fade_progress_ = 0.0f;
-            } else {
-                rt_fadeout_slot_.store(kInvalidSlot, std::memory_order_release);
-                rt_fade_duration_ = 0.0f;
-                rt_fade_progress_ = 1.0f;
+        if (pending_cmd_.compare_exchange_strong(
+                cmd,
+                kNoPendingCmd,
+                std::memory_order_acq_rel,
+                std::memory_order_acquire)) {
+            if (!stop_requested_.load(std::memory_order_acquire)) {
+                const uint8_t prev_active = rt_active_slot_.load(std::memory_order_relaxed);
+                if (next_slot < kSlotCount && !slots_[next_slot].stereo_lr.empty()) {
+                    if (fade_sec > 1e-3f && prev_active < kSlotCount && prev_active != next_slot &&
+                        !slots_[prev_active].stereo_lr.empty()) {
+                        rt_fadeout_slot_.store(prev_active, std::memory_order_release);
+                        rt_fadeout_frame_ = rt_active_frame_;
+                        rt_fade_duration_ = fade_sec;
+                        rt_fade_progress_ = 0.0f;
+                    } else {
+                        rt_fadeout_slot_.store(kInvalidSlot, std::memory_order_release);
+                        rt_fade_duration_ = 0.0f;
+                        rt_fade_progress_ = 1.0f;
+                    }
+                    rt_active_slot_.store(next_slot, std::memory_order_release);
+                    rt_active_frame_ = 0.0;
+                }
             }
-            rt_active_slot_.store(next_slot, std::memory_order_release);
-            rt_active_frame_ = 0.0;
         }
+        rt_claimed_slot_.store(kInvalidSlot, std::memory_order_release);
     }
 
     if (paused_.load(std::memory_order_acquire)) {
@@ -679,8 +794,8 @@ void BgmStreamer::mix_additive_stereo(
         sample_looping_stereo(active_slot.stereo_lr, rt_active_frame_, in_l, in_r);
 
         rt_active_frame_ += active_step;
-        if (rt_active_frame_ >= active_frames) {
-            rt_active_frame_ -= active_frames;
+        if (rt_active_frame_ >= active_frames && active_frames > 0.0) {
+            rt_active_frame_ = std::fmod(rt_active_frame_, active_frames);
         }
 
         float mix_l = in_l;
@@ -692,8 +807,8 @@ void BgmStreamer::mix_additive_stereo(
             sample_looping_stereo(slots_[fadeout_idx].stereo_lr, rt_fadeout_frame_, out_l, out_r);
 
             rt_fadeout_frame_ += fadeout_step;
-            if (rt_fadeout_frame_ >= fadeout_frames) {
-                rt_fadeout_frame_ -= fadeout_frames;
+            if (rt_fadeout_frame_ >= fadeout_frames && fadeout_frames > 0.0) {
+                rt_fadeout_frame_ = std::fmod(rt_fadeout_frame_, fadeout_frames);
             }
 
             // Equal-power crossfade curve

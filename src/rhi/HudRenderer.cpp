@@ -41,6 +41,17 @@ constexpr ColorRgba lerp_color(ColorRgba a, ColorRgba b, float t) noexcept {
     return {mix_u8(a.r, b.r), mix_u8(a.g, b.g), mix_u8(a.b, b.b), mix_u8(a.a, b.a)};
 }
 
+[[nodiscard]] std::string_view bounded_snprintf_view(
+    const char* buf,
+    std::size_t buf_size,
+    int written) noexcept {
+    if (written <= 0 || buf_size == 0U) {
+        return {};
+    }
+    const std::size_t max_len = buf_size - 1U;
+    return std::string_view(buf, std::min(static_cast<std::size_t>(written), max_len));
+}
+
 struct Canvas {
     std::span<uint8_t> pixels;
     int32_t width = 0;
@@ -112,8 +123,10 @@ struct Canvas {
         }
         const int32_t x0 = std::max(0, x);
         const int32_t y0 = std::max(0, y);
-        const int32_t x1 = std::min(width, x + w);
-        const int32_t y1 = std::min(height, y + h);
+        const int32_t x1 = static_cast<int32_t>(
+            std::min<int64_t>(width, static_cast<int64_t>(x) + static_cast<int64_t>(w)));
+        const int32_t y1 = static_cast<int32_t>(
+            std::min<int64_t>(height, static_cast<int64_t>(y) + static_cast<int64_t>(h)));
         for (int32_t py = y0; py < y1; ++py) {
             for (int32_t px = x0; px < x1; ++px) {
                 blend_pixel(px, py, col);
@@ -133,8 +146,10 @@ struct Canvas {
         }
         const int32_t x0 = std::max(0, x);
         const int32_t y0 = std::max(0, y);
-        const int32_t x1 = std::min(width, x + w);
-        const int32_t y1 = std::min(height, y + h);
+        const int32_t x1 = static_cast<int32_t>(
+            std::min<int64_t>(width, static_cast<int64_t>(x) + static_cast<int64_t>(w)));
+        const int32_t y1 = static_cast<int32_t>(
+            std::min<int64_t>(height, static_cast<int64_t>(y) + static_cast<int64_t>(h)));
         const float denom = static_cast<float>(std::max(w - 1, 1));
         for (int32_t px = x0; px < x1; ++px) {
             const float t = static_cast<float>(px - x) / denom;
@@ -157,9 +172,20 @@ struct Canvas {
         }
         const int32_t t = std::min({thickness, w, h});
         fill_rect(x, y, w, t, col);
-        fill_rect(x, y + h - t, w, t, col);
-        fill_rect(x, y + t, t, h - 2 * t, col);
-        fill_rect(x + w - t, y + t, t, h - 2 * t, col);
+        const int32_t bot_y = std::max(y + t, y + h - t);
+        const int32_t bot_h = (y + h) - bot_y;
+        if (bot_h > 0) {
+            fill_rect(x, bot_y, w, bot_h, col);
+        }
+        const int32_t mid_h = bot_y - (y + t);
+        if (mid_h > 0) {
+            fill_rect(x, y + t, t, mid_h, col);
+            const int32_t right_x = std::max(x + t, x + w - t);
+            const int32_t right_w = (x + w) - right_x;
+            if (right_w > 0) {
+                fill_rect(right_x, y + t, right_w, mid_h, col);
+            }
+        }
     }
 
     void draw_gothic_panel(
@@ -351,7 +377,8 @@ void draw_top_left_player_hud(
     int32_t scale) noexcept {
     const int32_t margin = 10 * scale;
     const int32_t pad = 6 * scale;
-    const int32_t bar_w = std::clamp(canvas.width / 4, 112 * scale, 220 * scale);
+    const int32_t max_avail_w = std::max(16 * scale, canvas.width - 2 * margin - 2 * pad);
+    const int32_t bar_w = std::min(std::clamp(canvas.width / 4, 112 * scale, 220 * scale), max_avail_w);
     const int32_t bar_h = 10 * scale;
     const int32_t panel_w = bar_w + pad * 2;
     const int32_t panel_h = pad * 2 + 9 * scale + bar_h + 2 * scale;
@@ -377,9 +404,7 @@ void draw_top_left_player_hud(
         "HP %d/%d",
         static_cast<int>(std::lround(cur_hp)),
         static_cast<int>(std::lround(max_hp)));
-    const std::string_view hp_label(
-        hp_buf.data(),
-        hp_len > 0 ? static_cast<std::size_t>(hp_len) : 0U);
+    const std::string_view hp_label = bounded_snprintf_view(hp_buf.data(), hp_buf.size(), hp_len);
 
     draw_text(canvas, margin + pad, margin + pad, hp_label, scale, {236, 238, 248, 255});
 
@@ -391,7 +416,10 @@ void draw_top_left_player_hud(
 
     const int32_t inner_w = std::max(0, bar_w - 2 * scale);
     const int32_t inner_h = std::max(0, bar_h - 2 * scale);
-    const int32_t fill_w = static_cast<int32_t>(std::lround(static_cast<float>(inner_w) * hp_ratio));
+    const int32_t fill_w = std::clamp(
+        static_cast<int32_t>(std::lround(static_cast<float>(inner_w) * hp_ratio)),
+        0,
+        inner_w);
 
     if (fill_w > 0 && inner_h > 0) {
         canvas.fill_gradient_h(
@@ -404,9 +432,11 @@ void draw_top_left_player_hud(
         // Specular gloss highlight along top edge of HP fill
         const int32_t spec_h = std::max(1, inner_h / 3);
         canvas.fill_rect(bx + scale, by + scale, fill_w, spec_h, {255, 190, 200, 95});
-        // Subtle bright ember edge at right end of health fill
+        // Subtle bright ember edge at right end of health fill (clamped inside inner bar)
         if (fill_w < inner_w) {
-            canvas.fill_rect(bx + scale + fill_w - scale, by + scale, scale, inner_h, {255, 224, 210, 220});
+            const int32_t ember_w = std::min(scale, fill_w);
+            const int32_t ember_x = bx + scale + fill_w - ember_w;
+            canvas.fill_rect(ember_x, by + scale, ember_w, inner_h, {255, 224, 210, 220});
         }
     }
 
@@ -422,9 +452,7 @@ void draw_top_left_player_hud(
             combo_buf.size(),
             "COMBO %uX",
             hud.combo_count);
-        const std::string_view label(
-            combo_buf.data(),
-            len > 0 ? static_cast<std::size_t>(len) : 0U);
+        const std::string_view label = bounded_snprintf_view(combo_buf.data(), combo_buf.size(), len);
         const int32_t text_w = measure_text_width(label, scale);
         const int32_t bw = text_w + 10 * scale;
 
@@ -454,9 +482,7 @@ void draw_top_left_player_hud(
             dodge_buf.size(),
             "DODGE %u",
             hud.perfect_dodges);
-        const std::string_view label(
-            dodge_buf.data(),
-            len > 0 ? static_cast<std::size_t>(len) : 0U);
+        const std::string_view label = bounded_snprintf_view(dodge_buf.data(), dodge_buf.size(), len);
         const int32_t text_w = measure_text_width(label, scale);
         const int32_t bw = text_w + 10 * scale;
 
@@ -633,7 +659,10 @@ void draw_bottom_boss_bar(
 
     const int32_t margin_bottom = 12 * scale;
     const int32_t pad = 6 * scale;
-    const int32_t bar_w = std::clamp((canvas.width * 56) / 100, 180 * scale, 560 * scale);
+    const int32_t max_avail_w = std::max(16 * scale, canvas.width - 2 * pad - 8 * scale);
+    const int32_t bar_w = std::min(
+        std::clamp((canvas.width * 56) / 100, 180 * scale, 560 * scale),
+        max_avail_w);
     const int32_t bar_h = 11 * scale;
     const int32_t panel_w = bar_w + pad * 2;
     const int32_t panel_h = pad * 2 + 10 * scale + bar_h + 2 * scale;
@@ -662,9 +691,7 @@ void draw_bottom_boss_bar(
         bname.data(),
         static_cast<int>(phase_roman.size()),
         phase_roman.data());
-    const std::string_view title(
-        title_buf.data(),
-        len > 0 ? static_cast<std::size_t>(len) : 0U);
+    const std::string_view title = bounded_snprintf_view(title_buf.data(), title_buf.size(), len);
 
     const int32_t title_w = measure_text_width(title, scale);
     const int32_t title_x = panel_x + (panel_w - title_w) / 2;
@@ -680,7 +707,10 @@ void draw_bottom_boss_bar(
     const float ratio = std::clamp(hud.boss_hp / max_hp, 0.0f, 1.0f);
     const int32_t inner_w = std::max(0, bar_w - 2 * scale);
     const int32_t inner_h = std::max(0, bar_h - 2 * scale);
-    const int32_t fill_w = static_cast<int32_t>(std::lround(static_cast<float>(inner_w) * ratio));
+    const int32_t fill_w = std::clamp(
+        static_cast<int32_t>(std::lround(static_cast<float>(inner_w) * ratio)),
+        0,
+        inner_w);
 
     if (fill_w > 0 && inner_h > 0) {
         canvas.fill_gradient_h(
@@ -693,7 +723,9 @@ void draw_bottom_boss_bar(
         const int32_t spec_h = std::max(1, inner_h / 3);
         canvas.fill_rect(bx + scale, by + scale, fill_w, spec_h, {255, 226, 168, 92});
         if (fill_w < inner_w) {
-            canvas.fill_rect(bx + scale + fill_w - scale, by + scale, scale, inner_h, {255, 240, 198, 235});
+            const int32_t ember_w = std::min(scale, fill_w);
+            const int32_t ember_x = bx + scale + fill_w - ember_w;
+            canvas.fill_rect(ember_x, by + scale, ember_w, inner_h, {255, 240, 198, 235});
         }
     }
 
@@ -743,13 +775,17 @@ void draw_center_top_banner(
     const int32_t text_w = measure_text_width(text, text_scale);
     const int32_t pad_x = 18 * scale;
     const int32_t pad_y = 7 * scale;
-    const int32_t ribbon_w = std::min(canvas.width - 16 * scale, text_w + pad_x * 2);
+    const int32_t max_ribbon_w = std::max(0, canvas.width - 16 * scale);
+    const int32_t ribbon_w = std::min(max_ribbon_w, text_w + pad_x * 2);
+    if (ribbon_w <= 0) {
+        return;
+    }
     const int32_t ribbon_h = 7 * text_scale + pad_y * 2;
     const int32_t rx = (canvas.width - ribbon_w) / 2;
     const int32_t ry = std::max(14 * scale, (canvas.height * 17) / 100);
 
     // Tapered gothic horizontal band (softly faded ends + gilded top/bottom filigree rules)
-    const int32_t fade_len = std::min(20 * scale, ribbon_w / 4);
+    const int32_t fade_len = std::max(0, std::min(20 * scale, ribbon_w / 4));
     for (int32_t px = rx; px < rx + ribbon_w; ++px) {
         float edge_t = 1.0f;
         if (px - rx < fade_len) {
@@ -761,8 +797,10 @@ void draw_center_top_banner(
         const ColorRgba col_bg = scale_alpha(bg, col_alpha);
         const ColorRgba col_rule = scale_alpha(border, col_alpha);
         canvas.fill_rect(px, ry, 1, ribbon_h, col_bg);
-        canvas.fill_rect(px, ry, 1, scale, col_rule);
-        canvas.fill_rect(px, ry + ribbon_h - scale, 1, scale, col_rule);
+        canvas.fill_rect(px, ry, 1, std::min(scale, ribbon_h), col_rule);
+        if (ribbon_h > scale) {
+            canvas.fill_rect(px, ry + ribbon_h - scale, 1, scale, col_rule);
+        }
     }
 
     const int32_t tx = rx + (ribbon_w - text_w) / 2;

@@ -12,7 +12,7 @@ inline constexpr float kSimHz = 120.0f;
 inline constexpr float kHitFlashDecayPerSec = 6.0f;
 inline constexpr uint16_t kPlayerMercyInvulnTicks = 36u; // 300 ms at 120 Hz
 
-inline constexpr std::array<AttackFrameData, 7> kMoveTable = {{
+inline constexpr std::array<AttackFrameData, 8> kMoveTable = {{
     // None
     {
         AttackMoveId::None,
@@ -73,14 +73,24 @@ inline constexpr std::array<AttackFrameData, 7> kMoveTable = {{
         {0.75f, 0.52f},
         false
     },
-    // WardenSlam: heavy boss overhead slam with 400ms telegraph
+    // WardenSlam: heavy overhead slam fired immediately after AI telegraph completes (3-tick crisp release)
     {
         AttackMoveId::WardenSlam,
-        48u, 14u, 36u, 0u, 9u,
+        3u, 14u, 36u, 0u, 9u,
         34.0f,
         {10.5f, 5.8f},
         {1.35f, -0.10f},
         {1.30f, 0.85f},
+        false
+    },
+    // BossLunge: boss Phase 2 lunge fired immediately after BossState telegraph completes (2-tick release)
+    {
+        AttackMoveId::BossLunge,
+        2u, 12u, 22u, 0u, 5u,
+        18.0f,
+        {6.0f, 2.8f},
+        {0.95f, 0.05f},
+        {0.75f, 0.52f},
         false
     }
 }};
@@ -89,11 +99,17 @@ inline constexpr std::array<AttackFrameData, 7> kMoveTable = {{
     return value > amount ? static_cast<uint16_t>(value - amount) : uint16_t{0};
 }
 
+[[nodiscard]] constexpr uint16_t add_sat(uint16_t value, uint16_t amount) noexcept {
+    const uint32_t sum = static_cast<uint32_t>(value) + static_cast<uint32_t>(amount);
+    return sum > 65535u ? uint16_t{65535u} : static_cast<uint16_t>(sum);
+}
+
 [[nodiscard]] uint16_t dt_to_ticks(float dt) noexcept {
-    if (dt <= 0.0f) {
+    if (!std::isfinite(dt) || dt <= 0.0f) {
         return 0u;
     }
-    const long ticks = std::lround(dt * kSimHz);
+    const double scaled = std::min(static_cast<double>(dt) * static_cast<double>(kSimHz), 600.0);
+    const long ticks = std::lround(scaled);
     return ticks > 1L ? static_cast<uint16_t>(ticks) : uint16_t{1};
 }
 
@@ -122,6 +138,7 @@ constexpr void reset_combat(CombatComponent& combat) noexcept {
             return audio::AudioCmd::play_sfx(
                 pos.x, pos.y, 0.78f, 390.0f, 0.10f, audio::SynthWaveform::Triangle, 2.0f, 20.0f);
         case AttackMoveId::StalkerLunge:
+        case AttackMoveId::BossLunge:
             return audio::AudioCmd::play_sfx(
                 pos.x, pos.y, 0.85f, 210.0f, 0.14f, audio::SynthWaveform::Sawtooth, 2.2f, 22.0f);
         case AttackMoveId::Light1:
@@ -162,14 +179,18 @@ float CombatComponent::swing_progress() const noexcept {
     return umbra::math::saturate(static_cast<float>(move_tick) / static_cast<float>(total));
 }
 
-void CombatSystem::start_attack(CombatComponent& combat, AttackMoveId move) noexcept {
+void CombatSystem::start_attack(
+    CombatComponent& combat,
+    AttackMoveId move,
+    uint16_t initial_move_tick) noexcept {
     if (move == AttackMoveId::None) {
         reset_combat(combat);
         return;
     }
 
+    const uint16_t total = get_move_data(move).total_ticks();
     combat.move = move;
-    combat.move_tick = 0u;
+    combat.move_tick = total > 0u ? std::min(initial_move_tick, total) : uint16_t{0};
     combat.attack_instance_id = next_attack_instance_id_++;
     if (next_attack_instance_id_ == 0u) {
         next_attack_instance_id_ = 1u;
@@ -245,7 +266,7 @@ void CombatSystem::update_player_combat(
         return;
     }
 
-    combat.move_tick = static_cast<uint16_t>(combat.move_tick + step_ticks);
+    combat.move_tick = add_sat(combat.move_tick, step_ticks);
 
     const uint16_t total = data.total_ticks();
     const uint16_t active_end = static_cast<uint16_t>(data.startup_ticks + data.active_ticks);
@@ -299,7 +320,8 @@ void CombatSystem::tick_hurtbox(Hurtbox2D& hurtbox, float dt) const noexcept {
 
     hurtbox.invuln_ticks = sub_sat(hurtbox.invuln_ticks, step_ticks);
     hurtbox.hitstun_ticks = sub_sat(hurtbox.hitstun_ticks, step_ticks);
-    hurtbox.hit_flash = std::max(0.0f, hurtbox.hit_flash - dt * kHitFlashDecayPerSec);
+    const float safe_dt = std::min(dt, 5.0f);
+    hurtbox.hit_flash = std::max(0.0f, hurtbox.hit_flash - safe_dt * kHitFlashDecayPerSec);
 }
 
 void CombatSystem::tick_combat(
@@ -314,7 +336,7 @@ void CombatSystem::tick_combat(
     tick_hurtbox(hurtbox, dt);
 
     if (combat.is_attacking()) {
-        combat.move_tick = static_cast<uint16_t>(combat.move_tick + step_ticks);
+        combat.move_tick = add_sat(combat.move_tick, step_ticks);
         if (combat.move_tick >= get_move_data(combat.move).total_ticks()) {
             reset_combat(combat);
         }
@@ -340,7 +362,7 @@ umbra::math::Aabb2D CombatSystem::compute_active_hitbox(
 void CombatSystem::resolve_hits(
     std::span<const CombatActorRef> actors,
     std::vector<CombatHitEvent>& out_events,
-    audio::AudioCommandQueue<256>* audio_queue) noexcept {
+    audio::AudioCommandQueue<256>* audio_queue) {
     out_events.clear();
 
     for (const CombatActorRef& attacker : actors) {
@@ -369,7 +391,7 @@ void CombatSystem::resolve_hits(
             if (defender.hurtbox->team == attacker.hurtbox->team) {
                 continue;
             }
-            if (instance_id != 0u && defender.hurtbox->last_hit_instance == instance_id) {
+            if (defender.hurtbox->has_recent_hit(instance_id)) {
                 continue;
             }
 
@@ -383,12 +405,13 @@ void CombatSystem::resolve_hits(
                 0.5f * (std::max(hitbox.min_y, hurtbox.min_y) + std::min(hitbox.max_y, hurtbox.max_y))
             };
 
-            // Mark swing instance so each swing interacts at most once per defender
-            defender.hurtbox->last_hit_instance = instance_id;
+            // Mark swing instance in fixed ring buffer so simultaneous attackers never reset deduplication
+            defender.hurtbox->record_hit_instance(instance_id);
 
             const bool invuln_iframes = defender.state->is_invulnerable();
             const bool invuln_mercy = defender.hurtbox->invuln_ticks > 0u;
             if (invuln_iframes || invuln_mercy) {
+                const bool perfect_dodge = invuln_iframes && !invuln_mercy;
                 out_events.push_back(CombatHitEvent{
                     attacker.entity,
                     defender.entity,
@@ -397,10 +420,10 @@ void CombatSystem::resolve_hits(
                     {0.0f, 0.0f},
                     0.0f,
                     0u,
-                    invuln_iframes
+                    perfect_dodge
                 });
 
-                if (invuln_iframes && audio_queue != nullptr) {
+                if (perfect_dodge && audio_queue != nullptr) {
                     [[maybe_unused]] const bool pushed = audio_queue->push(
                         audio::AudioCmd::play_sfx(
                             contact_pos.x,

@@ -28,7 +28,8 @@ public:
         uint32_t height,
         const EditorDocument& doc,
         umbra::math::Vec2 camera_pos,
-        const EditorOverlayConfig& cfg = {});
+        const EditorOverlayConfig& cfg = {},
+        float time_sec = 0.0f);
 
     /// Rasteriza o HUD e os gizmos do editor em um buffer RGBA8 transparente (alpha=0 onde não há UI/gizmo),
     /// pronto para upload direto como custom_rgba8_overlay no Passe 5 vk_hud do VulkanWindowRenderer.
@@ -38,7 +39,8 @@ public:
         uint32_t height,
         const EditorDocument& doc,
         umbra::math::Vec2 camera_pos,
-        const EditorOverlayConfig& cfg = {});
+        const EditorOverlayConfig& cfg = {},
+        float time_sec = 0.0f);
 
     /// Processa atalhos de teclado ASCII do editor:
     ///   'z' = Undo, 'y' = Redo, 'g' = Toggle grid snap,
