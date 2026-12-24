@@ -1,5 +1,0 @@
-fase_numero,ordem,arena,inimigo_id,quantidade,ponto_spawn,hp_override,nota
-1,1,clareira_tutorial,lobo_de_raizes,1,,24,primeiro Lobo com vida reduzida (03 fase 1)
-1,2,arena_das_raizes,lobo_de_raizes,2,,,onda 1
-1,3,arena_das_raizes,lobo_de_raizes,3,,,onda 2; maximo 3 ativos
-1,4,arena_das_raizes,ogro_de_lama,1,,,
