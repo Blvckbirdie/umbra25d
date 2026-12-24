@@ -1,8 +1,0 @@
-id,nome_exibicao,estagio,arquetipo,fase_introducao,status,hp_max,velocidade_ms,alcance_percepcao_m,cooldown_ataque_s,telegrafia_s,aura_recompensa,peso_pressao,cena,nota
-lobo_de_raizes,Lobo de Raízes,1,melee,1,completo,-5,3.4,,1.4,,4,1,res://scenes/enemies/estagio1/lobo_de_raizes.tscn,tutorial fase 1 usa hp_override 24
-corvo_do_pântano,Corvo do Pântano,1,ranged,2,completo,24,3.0,,2.2,,4,1,res://scenes/enemies/estagio1/corvo_do_pantano.tscn,voo curto
-vulto_da_floresta,Vulto da Floresta,1,fast,3,completo,28,7.0,,2.6,,5,1,res://scenes/enemies/estagio1/vulto_da_floresta.tscn,velocidade de rajada; vulneravel 1.2s apos passagem
-sapo_venenoso,Sapo Venenoso,1,explosive,4,completo,20,,,2.0,,4,1,res://scenes/enemies/estagio1/sapo_venenoso.tscn,fonte diz apenas saltos curtos; velocidade a definir
-espirito_da_nevoa,Espírito da Névoa,1,controller,5,completo,40,1.8,,3.5,,6,1,res://scenes/enemies/estagio1/espirito_da_nevoa.tscn,zona de nevoa 5s; lentidao maxima 35%
-druida_corrompido,Druida Corrompido,1,support,6,completo,56,2.2,,4.0,,8,1,res://scenes/enemies/estagio1/druida_corrompido.tscn,cooldown da raiz; cura tem cooldown proprio em ataques.csv
-ogro_de_lama,Ogro de Lama,1,tank,7,completo,110,1.6,,2.8,,8,2,res://scenes/enemies/estagio1/ogro_de_lama.tscn,conta como 2 vagas de pressao (03 fase 7)
