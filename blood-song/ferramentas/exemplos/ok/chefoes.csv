@@ -1,0 +1,3 @@
+id,nome_exibicao,fase,estagio,status,hp_max,limiares_fase,fraqueza,invocacao_inimigo_id,invocacao_max_simultaneos,invocacao_max_total,janela_pos_invocacao_s,cena,nota
+guardiao_da_floresta,Guardião da Floresta,10,1,completo,650,0.65|0.35,fogo,lobo_de_raizes,2,4,1.8,res://scenes/bosses/guardiao_da_floresta.tscn,limiares e invocacao do 03; 02 diz 0.67/0.33 e Vultos acima de 50% - divergencia
+lucifer,Lúcifer,151,,pendente,,0.5,,,,,,,forma humana e demonio; transicao aos 50%

@@ -1,0 +1,24 @@
+{
+  "registros": [
+    {
+      "cena": "bosses/guardiao_da_floresta",
+      "estagio": 1,
+      "fase": 10,
+      "fraqueza": "fogo",
+      "hp_max": 650.0,
+      "id": "guardiao_da_floresta",
+      "invocacao_inimigo_id": "lobo_de_raizes",
+      "invocacao_max_simultaneos": 2,
+      "invocacao_max_total": 4,
+      "janela_pos_invocacao_s": 1.8,
+      "limiares_fase": [
+        0.65,
+        0.35
+      ],
+      "nome_exibicao": "Guardião da Floresta",
+      "status": "completo"
+    }
+  ],
+  "schema_version": 1,
+  "tabela": "chefoes"
+}

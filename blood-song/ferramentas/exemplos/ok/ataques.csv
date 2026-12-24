@@ -1,0 +1,28 @@
+id,dono_tipo,dono_id,nome_exibicao,tipo,status,fase_desbloqueio,dano,tempo_total_s,inicio_janela_ativa_s,duracao_janela_ativa_s,knockback_x,knockback_y,atordoamento_s,custo_aura,cooldown_s,telegrafia_s,pesado,efeito_tipo,efeito_valor,efeito_duracao_s,vfx_cena,sfx,nota
+libras_neutro_1,heroi,libras,Neutro 1,neutro_1,completo,1,8,0.32,,,,,,0,0,,false,nenhum,,,,,
+libras_neutro_2,heroi,libras,Neutro 2,neutro_2,completo,1,8,0.32,,,,,,0,0,,false,nenhum,,,,,
+libras_neutro_3,heroi,libras,Neutro 3,neutro_3,completo,1,12,0.45,,,,,,0,0,,false,nenhum,,,,,empurrao leve; knockback numerico nao definido
+libras_cima_lancador,heroi,libras,Lançador,cima,completo,3,10,0.5,,,,,,0,0,,false,nenhum,,,,,
+libras_frente_investida,heroi,libras,Investida,frente,completo,2,12,0.45,,,,,,0,0,,false,nenhum,,,,,
+libras_baixo_esmagamento,heroi,libras,Esmagamento,baixo,completo,4,18,0.65,,,,,,0,0,,false,nenhum,,,,,quebra guarda leve e pisos marcados
+libras_slot_1_corte_giratorio,heroi,libras,Corte Giratório,slot_1,completo,5,16,0.6,,,,,,0,6,,false,nenhum,,,,,
+libras_slot_2_investida_aprimorada,heroi,libras,Investida Aprimorada,slot_2,completo,6,20,0.55,,,,,,0,8,,false,nenhum,,,,,
+libras_slot_3_projetil_vermelho,heroi,libras,Projétil Vermelho,slot_3,completo,7,22,0.55,,,,,,15,10,,false,nenhum,,,,,
+libras_slot_4_ultimate,heroi,libras,Ultimate de Aura Vermelha,slot_4,completo,8,60,1.6,,,,,,100,0,,false,nenhum,,,,,
+lobo_mordida,inimigo,lobo_de_raizes,Mordida,principal,completo,,8,,,,,,,0,1.4,,false,nenhum,,,,,
+lobo_investida,inimigo,lobo_de_raizes,Investida,secundario,completo,,10,,,,,,,0,1.4,,false,nenhum,,,,,rosna antes de investir
+corvo_projetil,inimigo,corvo_do_pantano,Projétil,principal,completo,,7,,,,,,,0,2.2,,false,nenhum,,,,,projetil a 6 m/s
+corvo_bicada,inimigo,corvo_do_pantano,Bicada,secundario,completo,,6,,,,,,,0,2.2,,false,nenhum,,,,,
+vulto_passagem,inimigo,vulto_da_floresta,Passagem,principal,completo,,9,,,,,,,0,2.6,,false,nenhum,,,,,marca a linha antes de atravessar
+ogro_pancada,inimigo,ogro_de_lama,Pancada,principal,completo,,16,,,,,,,0,2.8,,true,nenhum,,,,,janela de 1.5s apos a pancada
+ogro_onda_de_lama,inimigo,ogro_de_lama,Onda de Lama,secundario,completo,,12,,,,,,,0,2.8,,false,nenhum,,,,,
+espirito_pulso,inimigo,espirito_da_nevoa,Pulso de Névoa,principal,completo,,5,,,,,,,0,3.5,,false,lentidao,0.3,5,,,
+sapo_salto,inimigo,sapo_venenoso,Salto,principal,completo,,6,,,,,,,0,2.0,,false,nenhum,,,,,
+sapo_explosao,inimigo,sapo_venenoso,Explosão,secundario,completo,,12,,,,,,,0,2.0,,false,nenhum,,,,,infla e pisca antes
+sapo_veneno,inimigo,sapo_venenoso,Poça Venenosa,area,completo,,3,,,,,,,0,0,,false,veneno,3,4,,,dano 3 por segundo por 4s
+druida_raiz,inimigo,druida_corrompido,Raiz,principal,completo,,6,,,,,,,0,4,,false,prisao,,0.8,,,
+druida_cura,inimigo,druida_corrompido,Cura Aliada,suporte,completo,,0,,,,,,,0,6,,false,cura,18,,,,interrompivel; alcance e linha de visao
+guardiao_pancada_de_galho,chefao,guardiao_da_floresta,Pancada de Galho,principal,completo,,16,,,,,,,0,0,0.8,true,nenhum,,,,,janela de 1.4s apos
+guardiao_erupcao_de_raizes,chefao,guardiao_da_floresta,Erupção de Raízes,area,completo,,12,,,,,,,0,0,0.75,false,prisao,,0.7,,,
+guardiao_pisada,chefao,guardiao_da_floresta,Pisada com Onda,area,completo,,14,,,,,,,0,0,0.7,false,nenhum,,,,,
+guardiao_investida_de_cipos,chefao,guardiao_da_floresta,Investida de Cipós,secundario,completo,,12,,,,,,,0,0,0.6,false,nenhum,,,,,dano por cipo; fase B em diante

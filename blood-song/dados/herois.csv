@@ -1,0 +1,6 @@
+id,nome_exibicao,cor_aura,status,jogavel_fatia_vertical,hp_max,velocidade_corrida_ms,altura_pulo_m,tempo_apice_pulo_s,esquiva_distancia_m,esquiva_duracao_s,esquiva_invulneravel_s,esquiva_cooldown_s,aura_max,aura_por_golpe_basico,aura_por_golpe_direcional,aura_ao_receber_dano,aura_ao_morrer,pocao_cura_menor_hp,janela_combo_s,cena_visual,nota
+libras,Libras,vermelha,completo,true,100,5.2,2.4,0.38,3.2,0.28,0.22,0.65,100,3,4,2,50,35,1.6,,janela_combo 1.6 do 03; 02 sugere 1.2 - divergencia a decidir
+principe,Príncipe,azul,pendente,false,,,,,,,,,,,,,,,,,numeros nao definidos na fonte
+morgana,Morgana,roxa,pendente,false,,,,,,,,,,,,,,,,,numeros nao definidos na fonte
+elfa,Elfa,verde,pendente,false,,,,,,,,,,,,,,,,,numeros nao definidos na fonte
+anao_guerreiro,Anão Guerreiro,amarela,pendente,false,,,,,,,,,,,,,,,,,numeros nao definidos na fonte

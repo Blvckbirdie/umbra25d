@@ -1,0 +1,19 @@
+{
+  "arquivos": {
+    "ataques.json": "a2829b335c5ed3d804c1f53ee1a11564e30dc4da83c99cc75f38cecebd70c382",
+    "chefoes.json": "0429ee4f8ece223da137fc3641c4d0fde36b4e923d0ac77f586321ed39e22273",
+    "fases.json": "21ed0853e2f673f314302f5fab5221750db3cb7af5708ce8393c88d7ff154a29",
+    "herois.json": "e5a291aa0a118354cfa4730b5d12ceb64344b326fac97582ccafec9ddaaad398",
+    "inimigos.json": "d47cdb720c879bc046ce904e672a907fd97a273b2a3cdb85571b6f1547deadb9"
+  },
+  "gerador": "csv_para_umbra.py",
+  "origem_sha256": {
+    "ataques.csv": "c0eb4e77f540509220f108eec7f15fa39755f14381d93e1b8699a76d0b929d05",
+    "chefoes.csv": "0796d52f85669fc76ea63750c6ded18c0c7d2ed6e393e3221325d2be90d4c314",
+    "fase_ondas.csv": "3e2c16dcceaa2b77066ceefec4f268496b4929153ea003a30b372d3467abc8de",
+    "fases.csv": "e595e85d1d23186955d1abea9d6260a6531358f83cdaaba9c5776db501a30eb6",
+    "herois.csv": "c42955ca0f0667fa0b25be8cf78159b0d37628d155413cf3927c57b93a361649",
+    "inimigos.csv": "14e6b5e9f6f6239c841f9c52ac19deb50b81445f716016d1bc2fe28ba05d7794"
+  },
+  "schema_version": 1
+}
