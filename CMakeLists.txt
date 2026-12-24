@@ -89,15 +89,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/modules/sample_game_module/SampleModule.c
   add_library(umbra_sample_module SHARED
     modules/sample_game_module/SampleModule.cpp
   )
-  set_target_properties(umbra_sample_module PROPERTIES
-    WINDOWS_EXPORT_ALL_SYMBOLS ON
-  )
-  if(MSVC)
-    # Avoid LTCG/IPO conflict with WINDOWS_EXPORT_ALL_SYMBOLS on MSVC DLLs
-    set_target_properties(umbra_sample_module PROPERTIES
-      INTERPROCEDURAL_OPTIMIZATION OFF
-    )
-  endif()
+  # SampleModule.cpp explicitly exports umbra_get_module_api via UMBRA_MODULE_EXPORT (__declspec(dllexport)).
   target_include_directories(umbra_sample_module
     PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/include
