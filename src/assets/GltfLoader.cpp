@@ -41,6 +41,8 @@ constexpr uint32_t kTargetArrayBuffer = 34962U;
 constexpr uint32_t kTargetElementArrayBuffer = 34963U;
 
 constexpr std::size_t kMaxJsonDepth = 64U;
+constexpr std::size_t kMaxExternalBufferBytes = 128U * 1024U * 1024U; // 128 MiB
+constexpr std::size_t kMaxAccessorCount = 4'000'000U;
 
 // ============================================================================
 // Little-endian binary helpers (strict-aliasing safe)
@@ -98,7 +100,10 @@ struct JsonValue {
 
     [[nodiscard]] std::optional<float> as_float() const noexcept {
         if (const auto* d = std::get_if<double>(&data)) {
-            return static_cast<float>(*d);
+            const float f = static_cast<float>(*d);
+            if (std::isfinite(f)) {
+                return f;
+            }
         }
         return std::nullopt;
     }
@@ -541,19 +546,124 @@ private:
 
 struct GltfBufferView {
     uint32_t buffer = 0U;
-    std::size_t byte_offset = 0U;
-    std::size_t byte_length = 0U;
-    std::size_t byte_stride = 0U;
+    uint64_t byte_offset = 0ULL;
+    uint64_t byte_length = 0ULL;
+    uint64_t byte_stride = 0ULL;
 };
 
 struct GltfAccessor {
-    int32_t buffer_view = -1;
-    std::size_t byte_offset = 0U;
+    std::optional<uint32_t> buffer_view{};
+    uint64_t byte_offset = 0ULL;
     uint32_t component_type = 0U;
-    std::size_t count = 0U;
+    uint64_t count = 0ULL;
     std::size_t num_components = 0U;
     bool normalized = false;
 };
+
+[[nodiscard]] std::expected<std::vector<uint8_t>, std::string> read_bounded_file(
+    const std::filesystem::path& file_path,
+    std::size_t max_bytes,
+    std::string_view context) {
+    std::error_code ec;
+    const auto fsize = std::filesystem::file_size(file_path, ec);
+    if (!ec && fsize > static_cast<std::uintmax_t>(max_bytes)) {
+        return std::unexpected(std::string{context} + ": file exceeds maximum allowed size");
+    }
+
+    std::ifstream ifs(file_path, std::ios::binary);
+    if (!ifs.is_open()) {
+        return std::unexpected(std::string{context} + ": failed to open '" + file_path.string() + "'");
+    }
+
+    std::vector<uint8_t> out;
+    if (!ec && fsize > 0U) {
+        out.reserve(static_cast<std::size_t>(fsize));
+    }
+
+    std::array<char, 65536> chunk{};
+    while (ifs) {
+        ifs.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        const std::streamsize got = ifs.gcount();
+        if (got > 0) {
+            const auto got_u = static_cast<std::size_t>(got);
+            if (got_u > max_bytes || out.size() > max_bytes - got_u) {
+                return std::unexpected(std::string{context} + ": file exceeds maximum allowed size");
+            }
+            const auto* raw = reinterpret_cast<const uint8_t*>(chunk.data());
+            out.insert(out.end(), raw, raw + got_u);
+        }
+    }
+    if (ifs.bad()) {
+        return std::unexpected(std::string{context} + ": read error on '" + file_path.string() + "'");
+    }
+    return out;
+}
+
+[[nodiscard]] std::expected<std::filesystem::path, std::string> resolve_safe_external_uri(
+    std::string_view uri,
+    std::string_view base_dir) {
+    if (uri.empty()) {
+        return std::unexpected("glTF error: external buffer URI is empty");
+    }
+    for (const char ch : uri) {
+        if (ch == '\0' || ch == ':' || ch == '\\') {
+            return std::unexpected("glTF error: unsupported scheme or forbidden character in external buffer URI");
+        }
+    }
+    if (uri.front() == '/') {
+        return std::unexpected("glTF error: absolute path not allowed in external buffer URI");
+    }
+
+    const std::filesystem::path rel_path{uri};
+    if (rel_path.is_absolute() || rel_path.has_root_name() || rel_path.has_root_directory()) {
+        return std::unexpected("glTF error: absolute path not allowed in external buffer URI");
+    }
+    for (const auto& part : rel_path) {
+        if (part == "..") {
+            return std::unexpected("glTF error: path traversal ('..') not allowed in external buffer URI");
+        }
+    }
+
+    const std::filesystem::path norm_rel = rel_path.lexically_normal();
+    if (norm_rel.empty() || norm_rel == "." || norm_rel.is_absolute()) {
+        return std::unexpected("glTF error: invalid external buffer URI");
+    }
+    for (const auto& part : norm_rel) {
+        if (part == "..") {
+            return std::unexpected("glTF error: normalized external buffer URI escapes base directory");
+        }
+    }
+
+    std::error_code ec;
+    const std::filesystem::path base_root = base_dir.empty()
+        ? std::filesystem::current_path(ec)
+        : std::filesystem::path{base_dir};
+    if (ec) {
+        return std::unexpected("glTF error: failed to resolve base directory");
+    }
+
+    const std::filesystem::path candidate = base_root / norm_rel;
+    const std::filesystem::path canon_base = std::filesystem::weakly_canonical(base_root, ec);
+    if (ec) {
+        return std::unexpected("glTF error: failed to canonicalize base directory");
+    }
+    const std::filesystem::path canon_target = std::filesystem::weakly_canonical(candidate, ec);
+    if (ec) {
+        return std::unexpected("glTF error: failed to canonicalize external buffer path");
+    }
+
+    const std::filesystem::path rel_check = canon_target.lexically_relative(canon_base);
+    if (rel_check.empty() || rel_check == "." || rel_check.is_absolute()) {
+        return std::unexpected("glTF error: external buffer path escapes base directory");
+    }
+    for (const auto& part : rel_check) {
+        if (part == "..") {
+            return std::unexpected("glTF error: external buffer path escapes base directory");
+        }
+    }
+
+    return canon_target;
+}
 
 [[nodiscard]] std::size_t component_byte_size(uint32_t comp_type) noexcept {
     switch (comp_type) {
@@ -578,8 +688,10 @@ struct GltfAccessor {
 
 [[nodiscard]] float read_component_as_float(const uint8_t* ptr, uint32_t comp_type, bool normalized) noexcept {
     switch (comp_type) {
-        case kCompFloat:
-            return read_le<float>(ptr);
+        case kCompFloat: {
+            const float v = read_le<float>(ptr);
+            return std::isfinite(v) ? v : 0.0f;
+        }
         case kCompUByte: {
             const float v = static_cast<float>(read_le<uint8_t>(ptr));
             return normalized ? (v / 255.0f) : v;
@@ -637,10 +749,13 @@ struct AccessorView {
     if (csize == 0U || acc.num_components == 0U) {
         return std::unexpected("glTF error: unsupported accessor componentType or type");
     }
-    if (acc.buffer_view < 0) {
-        return AccessorView{nullptr, 0U, csize, acc.count, acc.num_components, acc.component_type, acc.normalized};
+    if (acc.count > static_cast<uint64_t>(kMaxAccessorCount)) {
+        return std::unexpected("glTF error: accessor count exceeds safety limit");
     }
-    const auto bv_idx = static_cast<std::size_t>(acc.buffer_view);
+    if (!acc.buffer_view.has_value()) {
+        return std::unexpected("glTF error: accessor missing required bufferView");
+    }
+    const std::size_t bv_idx = static_cast<std::size_t>(*acc.buffer_view);
     if (bv_idx >= buffer_views.size()) {
         return std::unexpected("glTF error: bufferView index out of range");
     }
@@ -649,31 +764,39 @@ struct AccessorView {
         return std::unexpected("glTF error: buffer index out of range");
     }
     const auto& buf = buffers[bv.buffer];
-    const std::size_t elem_size = csize * acc.num_components;
-    const std::size_t stride = (bv.byte_stride != 0U) ? bv.byte_stride : elem_size;
-    if (stride < elem_size) {
+    const uint64_t buf_size = static_cast<uint64_t>(buf.size());
+    if (bv.byte_offset > buf_size || bv.byte_length > buf_size - bv.byte_offset) {
+        return std::unexpected("glTF error: bufferView exceeds buffer bounds");
+    }
+    if (acc.byte_offset > bv.byte_length) {
+        return std::unexpected("glTF error: accessor byteOffset exceeds bufferView length");
+    }
+
+    const uint64_t elem_size = static_cast<uint64_t>(csize) * static_cast<uint64_t>(acc.num_components);
+    const uint64_t stride = (bv.byte_stride != 0ULL) ? bv.byte_stride : elem_size;
+    if (stride < elem_size || stride > static_cast<uint64_t>(std::numeric_limits<std::size_t>::max())) {
         return std::unexpected("glTF error: bufferView byteStride smaller than element size");
     }
 
-    if (bv.byte_offset > buf.size() || acc.byte_offset > buf.size() - bv.byte_offset) {
-        return std::unexpected("glTF error: accessor byteOffset exceeds buffer size");
-    }
-    const std::size_t start_offset = bv.byte_offset + acc.byte_offset;
-    if (acc.count > 0U) {
-        if (acc.count - 1U > (std::numeric_limits<std::size_t>::max() - elem_size) / stride) {
+    const uint64_t start_offset = bv.byte_offset + acc.byte_offset;
+    if (acc.count > 0ULL) {
+        if (acc.count - 1ULL > (std::numeric_limits<uint64_t>::max() - elem_size) / stride) {
             return std::unexpected("glTF error: accessor span overflow");
         }
-        const std::size_t needed = (acc.count - 1U) * stride + elem_size;
-        if (needed > buf.size() - start_offset) {
+        const uint64_t needed = (acc.count - 1ULL) * stride + elem_size;
+        if (needed > bv.byte_length - acc.byte_offset) {
+            return std::unexpected("glTF error: accessor data exceeds bufferView bounds");
+        }
+        if (needed > buf_size - start_offset) {
             return std::unexpected("glTF error: accessor data exceeds buffer bounds");
         }
     }
 
     return AccessorView{
-        buf.data() + start_offset,
-        stride,
+        buf.data() + static_cast<std::size_t>(start_offset),
+        static_cast<std::size_t>(stride),
         csize,
-        acc.count,
+        static_cast<std::size_t>(acc.count),
         acc.num_components,
         acc.component_type,
         acc.normalized
@@ -1559,21 +1682,15 @@ std::expected<GltfModel, std::string> load_gltf_from_memory(
                     }
                     buffers.push_back(std::move(*decoded));
                 } else {
-                    const std::filesystem::path bin_path = base_dir.empty()
-                        ? std::filesystem::path{uri}
-                        : (std::filesystem::path{base_dir} / std::filesystem::path{uri});
-                    std::ifstream ifs(bin_path, std::ios::binary);
-                    if (!ifs.is_open()) {
-                        return std::unexpected("glTF error: failed to open external buffer '" + bin_path.string() + "'");
+                    auto safe_path = resolve_safe_external_uri(uri, base_dir);
+                    if (!safe_path) {
+                        return std::unexpected(std::move(safe_path.error()));
                     }
-                    std::vector<uint8_t> data{
-                        std::istreambuf_iterator<char>(ifs),
-                        std::istreambuf_iterator<char>()
-                    };
-                    if (ifs.bad()) {
-                        return std::unexpected("glTF error: failed reading external buffer '" + bin_path.string() + "'");
+                    auto data = read_bounded_file(*safe_path, kMaxExternalBufferBytes, "glTF error (external buffer)");
+                    if (!data) {
+                        return std::unexpected(std::move(data.error()));
                     }
-                    buffers.push_back(std::move(data));
+                    buffers.push_back(std::move(*data));
                 }
             }
         }
@@ -1595,12 +1712,18 @@ std::expected<GltfModel, std::string> load_gltf_from_memory(
                 return std::unexpected("glTF error: bufferView missing 'buffer' or 'byteLength'");
             }
             bv.buffer = *b_idx->as_u32();
-            bv.byte_length = static_cast<std::size_t>(*b_len->as_u32());
-            if (const auto* bo = item.find("byteOffset"); bo && bo->as_u32()) {
-                bv.byte_offset = static_cast<std::size_t>(*bo->as_u32());
+            bv.byte_length = static_cast<uint64_t>(*b_len->as_u32());
+            if (const auto* bo = item.find("byteOffset")) {
+                if (!bo->as_u32()) {
+                    return std::unexpected("glTF error: invalid bufferView byteOffset");
+                }
+                bv.byte_offset = static_cast<uint64_t>(*bo->as_u32());
             }
-            if (const auto* bs = item.find("byteStride"); bs && bs->as_u32()) {
-                bv.byte_stride = static_cast<std::size_t>(*bs->as_u32());
+            if (const auto* bs = item.find("byteStride")) {
+                if (!bs->as_u32()) {
+                    return std::unexpected("glTF error: invalid bufferView byteStride");
+                }
+                bv.byte_stride = static_cast<uint64_t>(*bs->as_u32());
             }
             buffer_views.push_back(bv);
         }
@@ -1623,16 +1746,26 @@ std::expected<GltfModel, std::string> load_gltf_from_memory(
                 return std::unexpected("glTF error: accessor missing required fields");
             }
             acc.component_type = *ct->as_u32();
-            acc.count = static_cast<std::size_t>(*cnt->as_u32());
+            acc.count = static_cast<uint64_t>(*cnt->as_u32());
+            if (acc.count > static_cast<uint64_t>(kMaxAccessorCount)) {
+                return std::unexpected("glTF error: accessor count exceeds safety limit");
+            }
             acc.num_components = accessor_type_components(*tp->as_string());
             if (acc.num_components == 0U) {
                 return std::unexpected("glTF error: unsupported accessor type '" + *tp->as_string() + "'");
             }
-            if (const auto* bv = item.find("bufferView"); bv && bv->as_u32()) {
-                acc.buffer_view = static_cast<int32_t>(*bv->as_u32());
+            if (const auto* bv_field = item.find("bufferView")) {
+                const auto bv_u32 = bv_field->as_u32();
+                if (!bv_u32) {
+                    return std::unexpected("glTF error: invalid accessor bufferView index");
+                }
+                acc.buffer_view = *bv_u32;
             }
-            if (const auto* bo = item.find("byteOffset"); bo && bo->as_u32()) {
-                acc.byte_offset = static_cast<std::size_t>(*bo->as_u32());
+            if (const auto* bo = item.find("byteOffset")) {
+                if (!bo->as_u32()) {
+                    return std::unexpected("glTF error: invalid accessor byteOffset");
+                }
+                acc.byte_offset = static_cast<uint64_t>(*bo->as_u32());
             }
             if (const auto* norm = item.find("normalized"); norm && norm->as_bool()) {
                 acc.normalized = *norm->as_bool();
@@ -1756,8 +1889,12 @@ std::expected<GltfModel, std::string> load_gltf_from_memory(
 
                 MeshPrimitive prim{};
                 prim.vertices.resize(pos_view->count);
-                if (const auto* mat_idx = pobj.find("material"); mat_idx && mat_idx->as_u32()) {
-                    prim.material_index = static_cast<int32_t>(*mat_idx->as_u32());
+                if (const auto* mat_idx = pobj.find("material")) {
+                    const auto mi = mat_idx->as_u32();
+                    if (!mi || static_cast<std::size_t>(*mi) >= model.materials.size()) {
+                        return std::unexpected("glTF error: primitive material index out of range");
+                    }
+                    prim.material_index = static_cast<int32_t>(*mi);
                 } else {
                     prim.material_index = 0;
                 }
@@ -2140,8 +2277,10 @@ std::expected<GltfModel, std::string> load_gltf_from_memory(
                 if (in_view->num_components != 1U || out_view->num_components != expected_comps) {
                     return std::unexpected("glTF error: animation sampler accessor component mismatch");
                 }
-                const std::size_t required_out = is_cubic ? (in_view->count * 3U) : in_view->count;
-                if (out_view->count < required_out) {
+                const uint64_t required_out = is_cubic
+                    ? (static_cast<uint64_t>(in_view->count) * 3ULL)
+                    : static_cast<uint64_t>(in_view->count);
+                if (static_cast<uint64_t>(out_view->count) < required_out) {
                     return std::unexpected("glTF error: animation output accessor too short");
                 }
 
@@ -2190,22 +2329,14 @@ std::expected<GltfModel, std::string> load_gltf_file(const std::string& path) {
         return std::unexpected("load_gltf_file: empty path");
     }
 
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs.is_open()) {
-        return std::unexpected("load_gltf_file: failed to open '" + path + "'");
-    }
-
-    std::vector<uint8_t> bytes{
-        std::istreambuf_iterator<char>(ifs),
-        std::istreambuf_iterator<char>()
-    };
-    if (ifs.bad()) {
-        return std::unexpected("load_gltf_file: read error on '" + path + "'");
+    auto bytes = read_bounded_file(std::filesystem::path{path}, kMaxExternalBufferBytes, "load_gltf_file");
+    if (!bytes) {
+        return std::unexpected(std::move(bytes.error()));
     }
 
     const std::filesystem::path p{path};
     const std::string base_dir = p.parent_path().string();
-    return load_gltf_from_memory(bytes, base_dir);
+    return load_gltf_from_memory(*bytes, base_dir);
 }
 
 // ============================================================================

@@ -63,12 +63,19 @@ void JobSystem::dispatch(JobFn fn, JobCounter* counter) {
     const std::size_t target = static_cast<std::size_t>(
         next_queue_.fetch_add(1u, std::memory_order_relaxed) % static_cast<std::uint32_t>(q_count));
 
-    {
+    // Increment pending_jobs_ BEFORE enqueuing so consumers can never underflow pending_jobs_ < 0.
+    pending_jobs_.fetch_add(1, std::memory_order_release);
+    try {
         std::lock_guard<std::mutex> lock(queues_[target]->mutex);
         queues_[target]->jobs.push_back(Job{std::move(fn), counter});
+    } catch (...) {
+        pending_jobs_.fetch_sub(1, std::memory_order_acq_rel);
+        if (counter != nullptr) {
+            counter->value.fetch_sub(1, std::memory_order_release);
+        }
+        throw;
     }
 
-    pending_jobs_.fetch_add(1, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(wake_mutex_);
     }
@@ -94,7 +101,7 @@ void JobSystem::worker_loop(std::uint32_t worker_index) {
         wake_cv_.wait(lock, [this]() {
             return stop_ || pending_jobs_.load(std::memory_order_acquire) > 0;
         });
-        if (stop_ && pending_jobs_.load(std::memory_order_acquire) == 0) {
+        if (stop_ && pending_jobs_.load(std::memory_order_acquire) <= 0) {
             return;
         }
     }
@@ -105,11 +112,21 @@ bool JobSystem::try_execute_one(std::uint32_t preferred_queue) {
     if (!pop_job(preferred_queue, job)) {
         return false;
     }
+    struct CounterGuard {
+        JobCounter* counter;
+        ~CounterGuard() noexcept {
+            if (counter != nullptr) {
+                counter->value.fetch_sub(1, std::memory_order_release);
+            }
+        }
+    } guard{job.counter};
+
     if (job.fn) {
-        job.fn();
-    }
-    if (job.counter != nullptr) {
-        job.counter->value.fetch_sub(1, std::memory_order_release);
+        try {
+            job.fn();
+        } catch (...) {
+            // Keep worker threads alive and ensure CounterGuard always releases waiters.
+        }
     }
     return true;
 }
@@ -136,7 +153,7 @@ bool JobSystem::pop_job(std::uint32_t preferred_queue, Job& out_job) {
             out_job = std::move(queues_[idx]->jobs.front());
             queues_[idx]->jobs.pop_front();
         }
-        pending_jobs_.fetch_sub(1, std::memory_order_relaxed);
+        pending_jobs_.fetch_sub(1, std::memory_order_acq_rel);
         return true;
     }
 
@@ -150,7 +167,7 @@ bool JobSystem::pop_job(std::uint32_t preferred_queue, Job& out_job) {
             }
             out_job = std::move(queues_[idx]->jobs.front());
             queues_[idx]->jobs.pop_front();
-            pending_jobs_.fetch_sub(1, std::memory_order_relaxed);
+            pending_jobs_.fetch_sub(1, std::memory_order_acq_rel);
             return true;
         }
     }

@@ -24,6 +24,7 @@ void main() {
     vAgeNorm = aAgeNorm;
     vec3 ndc = clipPos.xyz / max(clipPos.w, 1e-5);
     vScreenUv = ndc.xy * 0.5 + 0.5;
-    vFragDepth = ndc.z * 0.5 + 0.5;
+    // Vulkan clip-space depth is already in [0, 1] (unlike OpenGL [-1, 1])
+    vFragDepth = clamp(ndc.z, 0.0, 1.0);
     gl_Position = clipPos;
 }

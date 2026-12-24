@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -68,6 +69,9 @@ bool write_ppm_rgb8(
 }
 
 #if defined(UMBRA_HAS_GLFW) && UMBRA_HAS_GLFW
+constexpr uint32_t kEditorTopBarHeight = 24U;
+constexpr uint32_t kEditorInspectorWidth = 236U;
+
 umbra::math::Vec2 screen_to_world_2d(
     double mouse_x,
     double mouse_y,
@@ -85,6 +89,56 @@ umbra::math::Vec2 screen_to_world_2d(
         cam_pos.x + (u - 0.5f) * world_w,
         cam_pos.y + (0.5f - v) * world_h
     };
+}
+
+umbra::math::Vec2 selection_world_pos(const umbra::editor::EditorDocument& doc) noexcept {
+    const auto sel = doc.selection();
+    const auto& sc = doc.scene();
+    switch (sel.kind) {
+        case umbra::editor::SelectionKind::None:
+            return {};
+        case umbra::editor::SelectionKind::PlayerSpawn:
+            return sc.player_spawn;
+        case umbra::editor::SelectionKind::Platform:
+            if (sel.index < sc.platforms.size()) {
+                const auto& p = sc.platforms[sel.index];
+                return {(p.min_x + p.max_x) * 0.5f, (p.min_y + p.max_y) * 0.5f};
+            }
+            return {};
+        case umbra::editor::SelectionKind::Slope:
+            if (sel.index < sc.slopes.size()) {
+                const auto& s = sc.slopes[sel.index];
+                return (s.a + s.b) * 0.5f;
+            }
+            return {};
+        case umbra::editor::SelectionKind::Pillar:
+            if (sel.index < sc.pillars.size()) {
+                return {sc.pillars[sel.index].x, 0.45f};
+            }
+            return {};
+        case umbra::editor::SelectionKind::Light:
+            if (sel.index < sc.lights.size()) {
+                return {sc.lights[sel.index].pos.x, sc.lights[sel.index].pos.y};
+            }
+            return {};
+        case umbra::editor::SelectionKind::Enemy:
+            if (sel.index < sc.enemies.size()) {
+                return sc.enemies[sel.index].pos;
+            }
+            return {};
+    }
+    return {};
+}
+
+bool selection_pos_changed(
+    umbra::editor::SelectionKind kind,
+    umbra::math::Vec2 a,
+    umbra::math::Vec2 b) noexcept {
+    constexpr float kEps = 1e-4f;
+    if (kind == umbra::editor::SelectionKind::Pillar) {
+        return std::fabs(a.x - b.x) > kEps;
+    }
+    return std::fabs(a.x - b.x) > kEps || std::fabs(a.y - b.y) > kEps;
 }
 #endif
 
@@ -139,6 +193,15 @@ int run_interactive_editor(umbra::editor::EditorDocument& doc, const std::string
     std::array<bool, 12> prev_keys{};
     bool prev_mouse_left = false;
     bool dragging_selection = false;
+    bool drag_preview_pushed = false;
+    umbra::math::Vec2 drag_start_pos{};
+    umbra::math::Vec2 drag_last_target{};
+    umbra::math::Vec2 drag_camera_pos{};
+    umbra::math::Vec2 last_camera_pos{
+        doc.scene().player_spawn.x * 0.35f,
+        doc.scene().player_spawn.y + 1.85f
+    };
+    float last_viewport_world_height = overlay_cfg.viewport_world_height;
     auto edge_key = [&](GLFWwindow* gw, int glfw_key, std::size_t slot) -> bool {
         const bool down = (glfwGetKey(gw, glfw_key) == GLFW_PRESS);
         const bool pressed = down && !prev_keys[slot];
@@ -176,17 +239,6 @@ int run_interactive_editor(umbra::editor::EditorDocument& doc, const std::string
             overlay_cfg.show_grid = !overlay_cfg.show_grid;
         }
 
-        const uint32_t clip_idx = (hero_model.clips.size() > 1U) ? 1U : 0U;
-        umbra::art::SkinnedAnimator::evaluate_clip(hero_model, clip_idx, elapsed_sec, true, hero_pose);
-
-        umbra::rhi::RenderScene25D preview_scene = doc.build_preview_scene(
-            &hero_model,
-            hero_pose.bone_palette,
-            pillar_sprite,
-            stalker_sprite,
-            warden_sprite,
-            elapsed_sec);
-
         auto save_current_scene = [&]() {
             ensure_parent_dir(target_save);
             if (const auto res = umbra::scene::save_scene_file(target_save, doc.scene()); res.has_value()) {
@@ -203,8 +255,16 @@ int run_interactive_editor(umbra::editor::EditorDocument& doc, const std::string
                 (glfwGetKey(gw, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS) ||
                 (glfwGetKey(gw, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS);
 
-            if (edge_key(gw, GLFW_KEY_Z, 0U)) { (void)umbra::editor::EditorOverlay::handle_shortcut(doc, 'z'); }
-            if (edge_key(gw, GLFW_KEY_Y, 1U)) { (void)umbra::editor::EditorOverlay::handle_shortcut(doc, 'y'); }
+            if (edge_key(gw, GLFW_KEY_Z, 0U)) {
+                dragging_selection = false;
+                drag_preview_pushed = false;
+                (void)umbra::editor::EditorOverlay::handle_shortcut(doc, 'z');
+            }
+            if (edge_key(gw, GLFW_KEY_Y, 1U)) {
+                dragging_selection = false;
+                drag_preview_pushed = false;
+                (void)umbra::editor::EditorOverlay::handle_shortcut(doc, 'y');
+            }
             if (edge_key(gw, GLFW_KEY_G, 2U)) { (void)umbra::editor::EditorOverlay::handle_shortcut(doc, 'g'); }
             if (edge_key(gw, GLFW_KEY_LEFT_BRACKET, 3U))  { (void)umbra::editor::EditorOverlay::handle_shortcut(doc, '['); }
             if (edge_key(gw, GLFW_KEY_RIGHT_BRACKET, 4U)) { (void)umbra::editor::EditorOverlay::handle_shortcut(doc, ']'); }
@@ -222,25 +282,79 @@ int run_interactive_editor(umbra::editor::EditorDocument& doc, const std::string
                 doc.lookdev().enabled = !doc.lookdev().enabled;
             }
             if (edge_key(gw, GLFW_KEY_DELETE, 10U) || edge_key(gw, GLFW_KEY_BACKSPACE, 11U)) {
+                dragging_selection = false;
+                drag_preview_pushed = false;
                 (void)doc.delete_selected();
             }
 
-            // Mouse picking & drag-move in viewport
+            // HiDPI-adjusted mouse picking & single-Undo drag-move in viewport
             const bool mouse_left = (glfwGetMouseButton(gw, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS);
             double mx = 0.0;
             double my = 0.0;
             glfwGetCursorPos(gw, &mx, &my);
-            const umbra::math::Vec2 world_mouse = screen_to_world_2d(
-                mx, my, fb_w, fb_h, preview_scene.camera_pos, preview_scene.viewport_world_height);
+            int win_w = 0;
+            int win_h = 0;
+            glfwGetWindowSize(gw, &win_w, &win_h);
+            const double scale_x = (win_w > 0) ? (static_cast<double>(fb_w) / static_cast<double>(win_w)) : 1.0;
+            const double scale_y = (win_h > 0) ? (static_cast<double>(fb_h) / static_cast<double>(win_h)) : 1.0;
+            const double fb_mx = mx * scale_x;
+            const double fb_my = my * scale_y;
+
+            const bool inspector_visible = overlay_cfg.show_inspector && fb_w >= 360U && fb_h >= 180U;
+            const double viewport_right = inspector_visible
+                ? static_cast<double>(fb_w - kEditorInspectorWidth)
+                : static_cast<double>(fb_w);
+            const double viewport_top = (fb_h > kEditorTopBarHeight * 2U)
+                ? static_cast<double>(kEditorTopBarHeight)
+                : 0.0;
+            const bool in_viewport =
+                (fb_mx >= 0.0 && fb_mx < viewport_right &&
+                 fb_my >= viewport_top && fb_my < static_cast<double>(fb_h));
 
             if (mouse_left && !prev_mouse_left) {
-                const auto picked = doc.pick_at(world_mouse, 0.55f);
-                doc.select(picked);
-                dragging_selection = picked.valid();
+                if (in_viewport) {
+                    const umbra::math::Vec2 world_mouse = screen_to_world_2d(
+                        fb_mx, fb_my, fb_w, fb_h, last_camera_pos, last_viewport_world_height);
+                    const auto picked = doc.pick_at(world_mouse, 0.55f);
+                    doc.select(picked);
+                    dragging_selection = picked.valid();
+                    drag_preview_pushed = false;
+                    drag_start_pos = selection_world_pos(doc);
+                    drag_last_target = drag_start_pos;
+                    drag_camera_pos = last_camera_pos;
+                } else {
+                    dragging_selection = false;
+                    drag_preview_pushed = false;
+                }
             } else if (mouse_left && dragging_selection) {
-                (void)doc.move_selected(world_mouse);
+                const umbra::math::Vec2 world_mouse = screen_to_world_2d(
+                    fb_mx, fb_my, fb_w, fb_h, drag_camera_pos, last_viewport_world_height);
+                const umbra::math::Vec2 target = doc.snap_point(world_mouse);
+                const auto sel_kind = doc.selection().kind;
+                if (selection_pos_changed(sel_kind, target, drag_last_target)) {
+                    if (!selection_pos_changed(sel_kind, target, drag_start_pos)) {
+                        // Returned to original position: discard temporary preview move cleanly
+                        if (drag_preview_pushed) {
+                            (void)doc.undo();
+                            drag_preview_pushed = false;
+                        }
+                        drag_last_target = drag_start_pos;
+                    } else {
+                        // Replace previous preview snapshot so entire drag produces 1 single Undo entry
+                        if (drag_preview_pushed) {
+                            (void)doc.undo();
+                        }
+                        if (doc.move_selected(target)) {
+                            drag_preview_pushed = true;
+                            drag_last_target = target;
+                        } else {
+                            drag_preview_pushed = false;
+                        }
+                    }
+                }
             } else if (!mouse_left) {
                 dragging_selection = false;
+                drag_preview_pushed = false;
             }
             prev_mouse_left = mouse_left;
         }
@@ -248,6 +362,22 @@ int run_interactive_editor(umbra::editor::EditorDocument& doc, const std::string
         if (win_input.respawn_pressed) {
             save_current_scene();
         }
+#endif
+
+        const uint32_t clip_idx = (hero_model.clips.size() > 1U) ? 1U : 0U;
+        umbra::art::SkinnedAnimator::evaluate_clip(hero_model, clip_idx, elapsed_sec, true, hero_pose);
+
+        umbra::rhi::RenderScene25D preview_scene = doc.build_preview_scene(
+            &hero_model,
+            hero_pose.bone_palette,
+            pillar_sprite,
+            stalker_sprite,
+            warden_sprite,
+            elapsed_sec);
+
+#if defined(UMBRA_HAS_GLFW) && UMBRA_HAS_GLFW
+        last_camera_pos = preview_scene.camera_pos;
+        last_viewport_world_height = preview_scene.viewport_world_height;
 #endif
 
         overlay_cfg.viewport_world_height = preview_scene.viewport_world_height;
@@ -261,7 +391,8 @@ int run_interactive_editor(umbra::editor::EditorDocument& doc, const std::string
             fb_h,
             doc,
             preview_scene.camera_pos,
-            overlay_cfg);
+            overlay_cfg,
+            elapsed_sec);
 
         if (!renderer.render_and_present(preview_scene, nullptr, overlay_rgba8)) {
             std::cerr << "[ERROR] Interactive present failed: " << renderer.last_error() << '\n';
@@ -471,7 +602,8 @@ int main(int argc, char** argv) {
                     backend->height(),
                     doc,
                     preview_scene.camera_pos,
-                    overlay_cfg);
+                    overlay_cfg,
+                    0.30f);
                 if (!write_ppm_rgb8(render_preview_path, composited, backend->width(), backend->height())) {
                     std::cerr << "[ERROR] Failed to write overlaid preview PPM: " << render_preview_path << '\n';
                     return 1;

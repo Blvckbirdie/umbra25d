@@ -78,7 +78,7 @@ vec3 eval_cel_pbr(
 
     // Wrapped + smoothstep stylized diffuse ramp preserving dense dark-fantasy shadows
     float wrap = uDirLightDir.w;
-    float wrapped = clamp((rawNdotL + wrap) / (1.0 + wrap), 0.0, 1.0);
+    float wrapped = clamp((rawNdotL + wrap) / max(1.0 + wrap, 1e-4), 0.0, 1.0);
     float stylizedDiffuse = mix(NdotL, smoothstep(0.08, 0.08 + max(celSoftness, 0.15), wrapped), 0.45);
 
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
@@ -94,7 +94,8 @@ vec3 eval_cel_pbr(
 }
 
 vec3 reconstruct_world_pos(vec2 uv, float depth) {
-    vec4 ndc = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    // Vulkan depth buffer stores NDC Z directly in [0, 1] (unlike OpenGL [-1, 1])
+    vec4 ndc = vec4(uv * 2.0 - 1.0, depth, 1.0);
     vec4 world = uInvViewProj * ndc;
     return world.xyz / max(world.w, 1e-5);
 }

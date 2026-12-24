@@ -180,14 +180,14 @@ void main() {
     col += vec3(0.72, 0.84, 1.00) * (exp(-dist_m * 14.0) * 0.55);
 
     if (dist_m < moon_radius * 1.05) {
-        float disc = smoothstep(moon_radius * 1.03, moon_radius * 0.94, dist_m);
+        float disc = 1.0 - smoothstep(moon_radius * 0.94, moon_radius * 1.03, dist_m);
         float maria = fbm3(d_moon * 28.0 + vec2(4.1, 1.7));
         vec3 moon_core = vec3(1.48, 1.56, 1.80) * mix(0.74, 1.06, maria);
         col = mix(col, moon_core, disc);
     }
 
     // Drifting nocturnal clouds backlit by moonlight
-    float cloud_fade = smoothstep(0.66, 0.22, v);
+    float cloud_fade = 1.0 - smoothstep(0.22, 0.66, v);
     if (cloud_fade > 0.001) {
         vec2 cloud_p = vec2(u * 4.5 + pc.camera_pos.x * 0.018 + pc.time_sec * 0.014, v * 6.5);
         float c_noise = 0.65 * value_noise(cloud_p) + 0.35 * value_noise(cloud_p * 2.13 + vec2(1.7, -0.9));

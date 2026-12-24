@@ -39,6 +39,12 @@ inline constexpr std::size_t kCacheLineSize = 64u;
     }
     const std::size_t eff_align = alignment < alignof(void*) ? alignof(void*) : alignment;
     assert(is_power_of_two(eff_align) && "aligned_alloc_bytes alignment must be a power of two");
+    if (!is_power_of_two(eff_align)) {
+        return nullptr;
+    }
+    if (size > std::numeric_limits<std::size_t>::max() - (eff_align - 1u)) {
+        return nullptr;
+    }
     const std::size_t aligned_size = align_up(size, eff_align);
 #if defined(_WIN32)
     return ::_aligned_malloc(aligned_size, eff_align);
@@ -60,8 +66,10 @@ inline void aligned_free_bytes(void* ptr) noexcept {
 
 class FrameArena {
 public:
-    explicit FrameArena(std::size_t capacity_bytes = 4u * 1024u * 1024u) noexcept
-        : capacity_(align_up(std::max<std::size_t>(capacity_bytes, kCacheLineSize), kCacheLineSize)) {
+    explicit FrameArena(std::size_t capacity_bytes = 4u * 1024u * 1024u) noexcept {
+        constexpr std::size_t kMaxCapacity = std::numeric_limits<std::size_t>::max() - (kCacheLineSize - 1u);
+        const std::size_t clamped = std::clamp(capacity_bytes, kCacheLineSize, kMaxCapacity);
+        capacity_ = align_up(clamped, kCacheLineSize);
         for (std::size_t i = 0u; i < buffers_.size(); ++i) {
             buffers_[i] = static_cast<std::byte*>(aligned_alloc_bytes(kCacheLineSize, capacity_));
             offsets_[i] = 0u;
@@ -116,11 +124,17 @@ public:
         }
         const std::size_t eff_align = alignment == 0u ? 1u : alignment;
         assert(is_power_of_two(eff_align) && "FrameArena alignment must be a power of two");
+        if (!is_power_of_two(eff_align)) {
+            return nullptr;
+        }
 
         const auto base_addr = reinterpret_cast<std::uintptr_t>(base);
         const std::uintptr_t current_addr = base_addr + offsets_[active_buffer_];
-        const std::uintptr_t aligned_addr =
-            (current_addr + (eff_align - 1u)) & ~static_cast<std::uintptr_t>(eff_align - 1u);
+        const auto align_mask = static_cast<std::uintptr_t>(eff_align - 1u);
+        if (current_addr > std::numeric_limits<std::uintptr_t>::max() - align_mask) {
+            return nullptr;
+        }
+        const std::uintptr_t aligned_addr = (current_addr + align_mask) & ~align_mask;
         const std::size_t aligned_offset = static_cast<std::size_t>(aligned_addr - base_addr);
 
         if (size > capacity_ || aligned_offset > capacity_ - size) {
@@ -136,6 +150,9 @@ public:
 
     template <typename T>
     [[nodiscard]] T* alloc_array(std::size_t count) noexcept(std::is_nothrow_default_constructible_v<T>) {
+        static_assert(
+            std::is_trivially_destructible_v<T>,
+            "FrameArena::alloc_array requires trivially destructible T because reset/swap_buffers do not invoke destructors");
         if (count == 0u) {
             return nullptr;
         }
@@ -198,6 +215,11 @@ public:
             return;
         }
         assert(capacity_ <= static_cast<std::size_t>(kInvalidIndex) && "PoolAllocator capacity exceeds 32-bit index range");
+        if (capacity_ > static_cast<std::size_t>(kInvalidIndex) ||
+            capacity_ > (std::numeric_limits<std::size_t>::max() - (kBufferAlign - 1u)) / kBlockStride) {
+            capacity_ = 0u;
+            return;
+        }
         const std::size_t total_bytes = align_up(capacity_ * kBlockStride, kBufferAlign);
         buffer_ = static_cast<std::byte*>(aligned_alloc_bytes(kBufferAlign, total_bytes));
         if (buffer_ == nullptr) {
@@ -208,6 +230,7 @@ public:
     }
 
     ~PoolAllocator() noexcept {
+        assert(active_count_ == 0u && "PoolAllocator destroyed with live allocations");
         aligned_free_bytes(buffer_);
     }
 
@@ -247,9 +270,23 @@ public:
         }
         const std::uint32_t slot = free_head_;
         std::byte* slot_ptr = slot_address(slot);
-        free_head_ = read_next_free(slot_ptr);
+        const std::uint32_t next_free = read_next_free(slot_ptr);
+
+        T* constructed = nullptr;
+        if constexpr (std::is_nothrow_constructible_v<T, Args...>) {
+            constructed = std::construct_at(reinterpret_cast<T*>(slot_ptr), std::forward<Args>(args)...);
+        } else {
+            try {
+                constructed = std::construct_at(reinterpret_cast<T*>(slot_ptr), std::forward<Args>(args)...);
+            } catch (...) {
+                // Restore intrusive free-list link so slot remains reusable if construction throws.
+                write_next_free(slot_ptr, next_free);
+                throw;
+            }
+        }
+        free_head_ = next_free;
         ++active_count_;
-        return std::construct_at(reinterpret_cast<T*>(slot_ptr), std::forward<Args>(args)...);
+        return constructed;
     }
 
     void deallocate(T* ptr) noexcept {

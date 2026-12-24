@@ -36,14 +36,14 @@ std::atomic<std::uint64_t> g_shadow_copy_seq{1u};
 #endif
 }
 
-[[nodiscard]] std::string make_shadow_copy_path(const std::string& source_path) {
+[[nodiscard]] std::filesystem::path make_shadow_copy_path(const std::string& source_path) {
     std::error_code ec;
     std::filesystem::path temp_dir = std::filesystem::temp_directory_path(ec);
     if (ec || temp_dir.empty()) {
         temp_dir = std::filesystem::path(".");
     }
 
-    std::string ext = std::filesystem::path(source_path).extension().string();
+    std::filesystem::path ext = std::filesystem::path(source_path).extension();
     if (ext.empty()) {
 #if defined(_WIN32)
         ext = ".dll";
@@ -54,15 +54,16 @@ std::atomic<std::uint64_t> g_shadow_copy_seq{1u};
 
     const std::uint64_t pid = current_process_id();
     const std::uint64_t seq = g_shadow_copy_seq.fetch_add(1u, std::memory_order_relaxed);
-    const std::string filename = "umbra_hot_" + std::to_string(pid) + "_" + std::to_string(seq) + ext;
-    return (temp_dir / filename).string();
+    std::filesystem::path filename("umbra_hot_" + std::to_string(pid) + "_" + std::to_string(seq));
+    filename += ext;
+    return temp_dir / filename;
 }
 
-[[nodiscard]] void* open_dynamic_library(const std::string& path, std::string& out_error) {
+[[nodiscard]] void* open_dynamic_library(const std::filesystem::path& path, std::string& out_error) {
 #if defined(_WIN32)
-    HMODULE mod = ::LoadLibraryA(path.c_str());
+    HMODULE mod = ::LoadLibraryW(path.c_str());
     if (mod == nullptr) {
-        out_error = "LoadLibraryA failed (Win32 error " + std::to_string(::GetLastError()) + ")";
+        out_error = "LoadLibraryW failed (Win32 error " + std::to_string(::GetLastError()) + ")";
         return nullptr;
     }
     return static_cast<void*>(mod);
@@ -133,6 +134,7 @@ HotReloadModule::HotReloadModule(HotReloadModule&& other) noexcept
       last_error_(std::move(other.last_error_)),
       last_write_time_(other.last_write_time_),
       has_write_time_(other.has_write_time_),
+      initialized_(other.initialized_),
       reload_count_(other.reload_count_) {
     other.handle_ = nullptr;
     other.api_ = nullptr;
@@ -140,6 +142,7 @@ HotReloadModule::HotReloadModule(HotReloadModule&& other) noexcept
     other.state_size_ = 0u;
     other.state_capacity_ = 0u;
     other.has_write_time_ = false;
+    other.initialized_ = false;
     other.reload_count_ = 0u;
 }
 
@@ -157,6 +160,7 @@ HotReloadModule& HotReloadModule::operator=(HotReloadModule&& other) noexcept {
         last_error_ = std::move(other.last_error_);
         last_write_time_ = other.last_write_time_;
         has_write_time_ = other.has_write_time_;
+        initialized_ = other.initialized_;
         reload_count_ = other.reload_count_;
 
         other.handle_ = nullptr;
@@ -165,6 +169,7 @@ HotReloadModule& HotReloadModule::operator=(HotReloadModule&& other) noexcept {
         other.state_size_ = 0u;
         other.state_capacity_ = 0u;
         other.has_write_time_ = false;
+        other.initialized_ = false;
         other.reload_count_ = 0u;
     }
     return *this;
@@ -215,9 +220,10 @@ void HotReloadModule::dispatch_event(
 }
 
 void HotReloadModule::unload() {
-    if (api_ != nullptr && api_->on_shutdown != nullptr && state_arena_ != nullptr) {
+    if (initialized_ && api_ != nullptr && api_->on_shutdown != nullptr) {
         api_->on_shutdown(state_arena_);
     }
+    initialized_ = false;
     if (handle_ != nullptr) {
         close_dynamic_library(handle_);
         handle_ = nullptr;
@@ -239,24 +245,25 @@ bool HotReloadModule::load_internal(
     bool is_reload) {
     last_error_.clear();
 
+    const std::filesystem::path src_fs_path(so_path);
     std::error_code ec;
-    if (!std::filesystem::exists(so_path, ec) || ec) {
+    if (!std::filesystem::exists(src_fs_path, ec) || ec) {
         last_error_ = "Shared library not found: " + so_path;
         return false;
     }
 
-    const auto src_mtime = std::filesystem::last_write_time(so_path, ec);
+    const auto src_mtime = std::filesystem::last_write_time(src_fs_path, ec);
     const bool valid_mtime = !ec;
 
-    const std::string new_shadow = make_shadow_copy_path(so_path);
+    const std::filesystem::path new_shadow = make_shadow_copy_path(so_path);
     ec.clear();
     if (!std::filesystem::copy_file(
-            so_path,
+            src_fs_path,
             new_shadow,
             std::filesystem::copy_options::overwrite_existing,
             ec) ||
         ec) {
-        last_error_ = "Failed to shadow-copy module to " + new_shadow;
+        last_error_ = "Failed to shadow-copy module (" + ec.message() + ")";
         cleanup_shadow_file(new_shadow);
         return false;
     }
@@ -290,14 +297,56 @@ bool HotReloadModule::load_internal(
         return false;
     }
 
-    if (!ensure_state_arena(new_api->state_size, is_reload)) {
-        last_error_ = "Failed to allocate 64B-aligned persistent state arena";
-        close_dynamic_library(new_handle);
-        cleanup_shadow_file(new_shadow);
-        return false;
+    // Stage arena allocation before shutting down the previous module so failures leave it untouched.
+    const std::size_t req = static_cast<std::size_t>(new_api->state_size);
+    std::byte* staged_arena = nullptr;
+    std::size_t staged_capacity = 0u;
+    bool need_swap_arena = false;
+    if (req > 0u) {
+        const bool can_reuse = is_reload && state_arena_ != nullptr && req <= state_capacity_;
+        if (!can_reuse) {
+            staged_capacity = umbra::mem::align_up(std::max<std::size_t>(req, kStateAlign), kStateAlign);
+            staged_arena = static_cast<std::byte*>(umbra::mem::aligned_alloc_bytes(kStateAlign, staged_capacity));
+            if (staged_arena == nullptr) {
+                last_error_ = "Failed to allocate 64B-aligned persistent state arena";
+                close_dynamic_library(new_handle);
+                cleanup_shadow_file(new_shadow);
+                return false;
+            }
+            std::memset(staged_arena, 0, staged_capacity);
+            need_swap_arena = true;
+        }
     }
 
-    // Commit swap: close old handle BEFORE deleting previous shadow copy (required on Windows).
+    // Commit swap: invoke old module's on_shutdown (even when state_size == 0) before closing library.
+    if (initialized_ && api_ != nullptr && api_->on_shutdown != nullptr) {
+        api_->on_shutdown(state_arena_);
+    }
+    initialized_ = false;
+
+    if (req == 0u) {
+        if (!is_reload) {
+            free_state_arena();
+        } else {
+            state_size_ = 0u;
+        }
+    } else if (need_swap_arena) {
+        if (is_reload && state_arena_ != nullptr && state_size_ > 0u) {
+            const std::size_t copy_bytes = std::min(state_size_, req);
+            std::memcpy(staged_arena, state_arena_, copy_bytes);
+        }
+        umbra::mem::aligned_free_bytes(state_arena_);
+        state_arena_ = staged_arena;
+        state_size_ = req;
+        state_capacity_ = staged_capacity;
+    } else {
+        if (req > state_size_) {
+            std::memset(state_arena_ + state_size_, 0, req - state_size_);
+        }
+        state_size_ = req;
+    }
+
+    // Close old handle BEFORE deleting previous shadow copy (required on Windows).
     if (handle_ != nullptr) {
         close_dynamic_library(handle_);
     }
@@ -313,6 +362,7 @@ bool HotReloadModule::load_internal(
         has_write_time_ = true;
     }
 
+    initialized_ = true;
     if (is_reload) {
         ++reload_count_;
         if (api_->on_reload != nullptr) {
@@ -328,44 +378,6 @@ bool HotReloadModule::load_internal(
     return true;
 }
 
-bool HotReloadModule::ensure_state_arena(std::uint32_t required_size, bool preserve_existing) noexcept {
-    const std::size_t req = static_cast<std::size_t>(required_size);
-    if (req == 0u) {
-        if (!preserve_existing) {
-            free_state_arena();
-        } else {
-            state_size_ = 0u;
-        }
-        return true;
-    }
-
-    if (preserve_existing && state_arena_ != nullptr && req <= state_capacity_) {
-        if (req > state_size_) {
-            std::memset(state_arena_ + state_size_, 0, req - state_size_);
-        }
-        state_size_ = req;
-        return true;
-    }
-
-    const std::size_t new_cap = umbra::mem::align_up(std::max<std::size_t>(req, kStateAlign), kStateAlign);
-    auto* new_arena = static_cast<std::byte*>(umbra::mem::aligned_alloc_bytes(kStateAlign, new_cap));
-    if (new_arena == nullptr) {
-        return false;
-    }
-    std::memset(new_arena, 0, new_cap);
-
-    if (preserve_existing && state_arena_ != nullptr && state_size_ > 0u) {
-        const std::size_t copy_bytes = std::min(state_size_, req);
-        std::memcpy(new_arena, state_arena_, copy_bytes);
-    }
-
-    umbra::mem::aligned_free_bytes(state_arena_);
-    state_arena_ = new_arena;
-    state_size_ = req;
-    state_capacity_ = new_cap;
-    return true;
-}
-
 void HotReloadModule::free_state_arena() noexcept {
     umbra::mem::aligned_free_bytes(state_arena_);
     state_arena_ = nullptr;
@@ -373,7 +385,7 @@ void HotReloadModule::free_state_arena() noexcept {
     state_capacity_ = 0u;
 }
 
-void HotReloadModule::cleanup_shadow_file(const std::string& path) noexcept {
+void HotReloadModule::cleanup_shadow_file(const std::filesystem::path& path) noexcept {
     if (path.empty()) {
         return;
     }
@@ -423,9 +435,12 @@ void RoomScriptEngine::tick(const UmbraScriptHostServices& host) {
 }
 
 void RoomScriptEngine::emit(const UmbraScriptEvent& ev, const UmbraScriptHostServices& host) {
-    for (const EventCallback& listener : listeners_) {
-        if (listener) {
-            listener(ev, host);
+    if (!listeners_.empty()) {
+        const std::vector<EventCallback> listeners_snapshot = listeners_;
+        for (const EventCallback& listener : listeners_snapshot) {
+            if (listener) {
+                listener(ev, host);
+            }
         }
     }
     if (module_ != nullptr && module_->is_loaded()) {

@@ -168,7 +168,6 @@ private:
     }
 
     [[nodiscard]] int32_t world_to_cell(float coord) const noexcept;
-    void advance_epoch() const noexcept;
 
     float cell_size_ = 2.0f;
     float inv_cell_size_ = 0.5f;
@@ -186,9 +185,6 @@ private:
     std::vector<float> min_y_;
     std::vector<float> max_x_;
     std::vector<float> max_y_;
-
-    mutable std::vector<uint32_t> seen_epoch_;
-    mutable uint32_t query_epoch_ = 0;
 };
 
 class PhysicsWorld2D {
@@ -231,7 +227,8 @@ private:
 
     [[nodiscard]] const SlopeCollider2D* find_supporting_slope(
         const CharacterState2D& state,
-        float tolerance) const noexcept;
+        float tolerance,
+        float min_normal_y) const noexcept;
 
     std::vector<StaticCollider2D> boxes_;
     std::vector<umbra::math::Aabb2D> box_bounds_;
@@ -239,7 +236,7 @@ private:
     SpatialHashGrid grid_;
     bool grid_dirty_ = true;
 
-    mutable std::vector<uint32_t> query_scratch_;
+    std::vector<uint32_t> query_scratch_;
 };
 
 } // namespace umbra::physics

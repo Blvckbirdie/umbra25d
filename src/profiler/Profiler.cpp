@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 
 namespace umbra::profiler {
@@ -9,6 +10,11 @@ namespace umbra::profiler {
 namespace {
 
 std::atomic<std::uint32_t> g_next_thread_id{1u};
+
+[[nodiscard]] std::int64_t steady_now_ns() noexcept {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+}
 
 void write_json_escaped(std::ostream& out, const char* text) {
     if (text == nullptr) {
@@ -41,7 +47,7 @@ void write_json_escaped(std::ostream& out, const char* text) {
 } // namespace
 
 Profiler::Profiler(std::size_t capacity_events)
-    : origin_(std::chrono::steady_clock::now()),
+    : origin_ns_(steady_now_ns()),
       events_(capacity_events) {}
 
 Profiler& Profiler::instance() noexcept {
@@ -63,15 +69,16 @@ bool Profiler::enabled() const noexcept {
 }
 
 void Profiler::reset() noexcept {
-    std::lock_guard<std::mutex> lock(io_mutex_);
+    std::unique_lock<std::shared_mutex> lock(state_mutex_);
     write_index_.store(0u, std::memory_order_release);
-    origin_ = std::chrono::steady_clock::now();
+    origin_ns_.store(steady_now_ns(), std::memory_order_release);
 }
 
 std::uint64_t Profiler::now_us() const noexcept {
-    const auto now = std::chrono::steady_clock::now();
-    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(now - origin_).count();
-    return elapsed > 0 ? static_cast<std::uint64_t>(elapsed) : 0u;
+    const std::int64_t now_ns = steady_now_ns();
+    const std::int64_t origin = origin_ns_.load(std::memory_order_acquire);
+    const std::int64_t elapsed_ns = now_ns - origin;
+    return elapsed_ns > 0 ? static_cast<std::uint64_t>(elapsed_ns / 1000) : 0u;
 }
 
 void Profiler::record(
@@ -79,17 +86,30 @@ void Profiler::record(
     std::uint64_t start_us,
     std::uint64_t duration_us,
     std::uint32_t thread_id) noexcept {
-    if (!enabled_.load(std::memory_order_relaxed)) {
+    record(name != nullptr ? std::string_view(name) : std::string_view{}, start_us, duration_us, thread_id);
+}
+
+void Profiler::record(
+    std::string_view name,
+    std::uint64_t start_us,
+    std::uint64_t duration_us,
+    std::uint32_t thread_id) noexcept {
+    if (!enabled_.load(std::memory_order_acquire)) {
         return;
     }
+    std::shared_lock<std::shared_mutex> lock(state_mutex_);
     const std::size_t idx = write_index_.fetch_add(1u, std::memory_order_relaxed);
     if (idx < events_.size()) {
-        events_[idx] = ProfileEvent{
-            name != nullptr ? name : "",
-            start_us,
-            duration_us,
-            thread_id
-        };
+        ProfileEvent ev{};
+        const std::size_t copy_len = std::min(name.size(), ProfileEvent::kMaxNameLen - 1u);
+        if (copy_len > 0u) {
+            std::memcpy(ev.name.data(), name.data(), copy_len);
+        }
+        ev.name[copy_len] = '\0';
+        ev.start_us = start_us;
+        ev.duration_us = duration_us;
+        ev.thread_id = thread_id;
+        events_[idx] = ev;
     }
 }
 
@@ -103,18 +123,26 @@ std::size_t Profiler::capacity() const noexcept {
 }
 
 bool Profiler::export_chrome_trace(const std::string& path) const {
+    std::vector<ProfileEvent> snapshot;
+    {
+        std::unique_lock<std::shared_mutex> lock(state_mutex_);
+        const std::size_t written = write_index_.load(std::memory_order_acquire);
+        const std::size_t count = written < events_.size() ? written : events_.size();
+        snapshot.assign(events_.begin(), events_.begin() + static_cast<std::ptrdiff_t>(count));
+    }
+
     std::lock_guard<std::mutex> lock(io_mutex_);
     std::ofstream out(path, std::ios::out | std::ios::trunc);
     if (!out.is_open()) {
         return false;
     }
 
-    const std::size_t count = event_count();
+    const std::size_t count = snapshot.size();
     out << "{\"traceEvents\":[\n";
     for (std::size_t i = 0u; i < count; ++i) {
-        const ProfileEvent& ev = events_[i];
+        const ProfileEvent& ev = snapshot[i];
         out << "  {\"name\":\"";
-        write_json_escaped(out, ev.name);
+        write_json_escaped(out, ev.name.data());
         out << "\",\"cat\":\"umbra\",\"ph\":\"X\",\"ts\":" << ev.start_us
             << ",\"dur\":" << ev.duration_us
             << ",\"pid\":1,\"tid\":" << ev.thread_id << "}";

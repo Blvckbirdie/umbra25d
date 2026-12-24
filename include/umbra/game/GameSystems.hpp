@@ -27,6 +27,7 @@ struct RoomPortal {
     uint32_t target_room_id = 0;
     umbra::math::Vec2 target_spawn{};
     bool locked_until_clear = false;
+    bool initially_locked = false;
 };
 
 struct CheckpointAltar {
@@ -122,6 +123,7 @@ struct BossState {
     uint16_t state_ticks = 0;
     uint16_t cooldown_ticks = 30;
     float telegraph_ratio = 0.0f;
+    float locked_facing = -1.0f;
     uint8_t ai_stage = 0;
     uint8_t attack_counter = 0;
     combat::AttackMoveId pending_move = combat::AttackMoveId::WardenSlam;

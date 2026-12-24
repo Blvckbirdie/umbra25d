@@ -83,6 +83,7 @@ public:
 private:
     static constexpr uint8_t kSlotCount = 4u;
     static constexpr uint8_t kInvalidSlot = 0xFFu;
+    static constexpr uint64_t kNoPendingCmd = 0u;
 
     struct TrackSlot {
         std::vector<float> stereo_lr{};
@@ -101,14 +102,13 @@ private:
     std::array<TrackSlot, kSlotCount> slots_{};
     std::string current_track_name_{};
 
-    // Main-thread -> RT-thread lock-free handoff
-    std::atomic<uint8_t> pending_slot_{kInvalidSlot};
-    std::atomic<float> pending_fade_sec_{0.0f};
-    std::atomic<bool> pending_ready_{false};
+    // Main-thread -> RT-thread lock-free handoff (bit 63 = valid, bits 32..39 = slot, bits 0..31 = fade float bits)
+    std::atomic<uint64_t> pending_cmd_{kNoPendingCmd};
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> has_loaded_track_{false};
 
     // RT-thread owned playback state (read by main thread via atomics for slot safety)
+    std::atomic<uint8_t> rt_claimed_slot_{kInvalidSlot};
     std::atomic<uint8_t> rt_active_slot_{kInvalidSlot};
     std::atomic<uint8_t> rt_fadeout_slot_{kInvalidSlot};
     double rt_active_frame_ = 0.0;

@@ -101,8 +101,16 @@ constexpr uint8_t kMaskSprite = 2;
         }
         return lut;
     }();
-    const float c = saturate(linear);
-    const std::size_t idx = static_cast<std::size_t>(c * static_cast<float>(kLut.size() - 1U) + 0.5f);
+    if (!std::isfinite(linear) || linear <= 0.0f) {
+        return 0U;
+    }
+    if (linear >= 1.0f) {
+        return 255U;
+    }
+    const std::size_t max_idx = kLut.size() - 1U;
+    const std::size_t idx = std::min(
+        static_cast<std::size_t>(linear * static_cast<float>(max_idx) + 0.5f),
+        max_idx);
     return kLut[idx];
 }
 
@@ -162,10 +170,8 @@ struct SampledSpriteTexel {
     const float w11 = tx * ty;
 
     SampledSpriteTexel out{};
-    out.albedo = sprite.albedo_rgba[i00] * w00 + sprite.albedo_rgba[i10] * w10 +
-                 sprite.albedo_rgba[i01] * w01 + sprite.albedo_rgba[i11] * w11;
 
-    // Weight normal & material attributes by alpha to avoid bleeding transparent texels at edges.
+    // Weight albedo RGB, normal & material attributes by alpha to avoid dark bleeding at edges.
     const float a00 = sprite.albedo_rgba[i00].w * w00;
     const float a10 = sprite.albedo_rgba[i10].w * w10;
     const float a01 = sprite.albedo_rgba[i01].w * w01;
@@ -174,6 +180,15 @@ struct SampledSpriteTexel {
 
     if (a_sum > 1e-4f) {
         const float inv_a = 1.0f / a_sum;
+        out.albedo = {
+            (sprite.albedo_rgba[i00].x * a00 + sprite.albedo_rgba[i10].x * a10 +
+             sprite.albedo_rgba[i01].x * a01 + sprite.albedo_rgba[i11].x * a11) * inv_a,
+            (sprite.albedo_rgba[i00].y * a00 + sprite.albedo_rgba[i10].y * a10 +
+             sprite.albedo_rgba[i01].y * a01 + sprite.albedo_rgba[i11].y * a11) * inv_a,
+            (sprite.albedo_rgba[i00].z * a00 + sprite.albedo_rgba[i10].z * a10 +
+             sprite.albedo_rgba[i01].z * a01 + sprite.albedo_rgba[i11].z * a11) * inv_a,
+            a_sum
+        };
         const Vec3 n_sum = sprite.normal_xyz[i00] * a00 + sprite.normal_xyz[i10] * a10 +
                            sprite.normal_xyz[i01] * a01 + sprite.normal_xyz[i11] * a11;
         out.normal = normalize(n_sum * inv_a);
@@ -182,6 +197,7 @@ struct SampledSpriteTexel {
         out.emissive = (sprite.emissive_rgb[i00] * a00 + sprite.emissive_rgb[i10] * a10 +
                         sprite.emissive_rgb[i01] * a01 + sprite.emissive_rgb[i11] * a11) * inv_a;
     } else {
+        out.albedo = {0.0f, 0.0f, 0.0f, a_sum};
         out.normal = {0.0f, 0.0f, 1.0f};
         out.drmo = {0.5f, 0.5f, 0.0f, 1.0f};
         out.emissive = {0.0f, 0.0f, 0.0f};
@@ -1230,14 +1246,26 @@ private:
             const Vec2 tl = cam.world_to_screen({l_aabb.min_x, l_aabb.max_y});
             const Vec2 br = cam.world_to_screen({l_aabb.max_x, l_aabb.min_y});
 
+            const int32_t max_w_i = static_cast<int32_t>(width_) - 1;
+            const int32_t max_h_i = static_cast<int32_t>(height_) - 1;
+            const int32_t min_px_i = static_cast<int32_t>(
+                std::clamp(std::floor(tl.x), 0.0f, static_cast<float>(max_w_i)));
+            const int32_t min_py_i = static_cast<int32_t>(
+                std::clamp(std::floor(tl.y), 0.0f, static_cast<float>(max_h_i)));
+            const int32_t max_px_i = static_cast<int32_t>(
+                std::clamp(std::ceil(br.x), -1.0f, static_cast<float>(max_w_i)));
+            const int32_t max_py_i = static_cast<int32_t>(
+                std::clamp(std::ceil(br.y), -1.0f, static_cast<float>(max_h_i)));
+            if (max_px_i < min_px_i || max_py_i < min_py_i) {
+                continue;
+            }
+
             CulledPointLight cl{};
             cl.light = light;
-            cl.min_px = static_cast<uint32_t>(std::max(0, static_cast<int32_t>(std::floor(tl.x))));
-            cl.min_py = static_cast<uint32_t>(std::max(0, static_cast<int32_t>(std::floor(tl.y))));
-            cl.max_px = static_cast<uint32_t>(
-                std::min(static_cast<int32_t>(width_) - 1, static_cast<int32_t>(std::ceil(br.x))));
-            cl.max_py = static_cast<uint32_t>(
-                std::min(static_cast<int32_t>(height_) - 1, static_cast<int32_t>(std::ceil(br.y))));
+            cl.min_px = static_cast<uint32_t>(min_px_i);
+            cl.min_py = static_cast<uint32_t>(min_py_i);
+            cl.max_px = static_cast<uint32_t>(max_px_i);
+            cl.max_py = static_cast<uint32_t>(max_py_i);
             culled_lights_.push_back(cl);
         }
 

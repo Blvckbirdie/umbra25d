@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <locale>
+#include <sstream>
 #include <system_error>
 
 namespace umbra::game {
@@ -70,10 +72,19 @@ inline constexpr std::array<uint32_t, 256> kCrc32Table = make_crc32_table();
     if (sv.empty()) {
         return false;
     }
-    std::string buf(sv);
-    char* end_ptr = nullptr;
-    const float val = std::strtof(buf.c_str(), &end_ptr);
-    if (end_ptr != (buf.c_str() + buf.size()) || !std::isfinite(val)) {
+    for (char ch : sv) {
+        const bool ok = (ch >= '0' && ch <= '9') ||
+                        ch == '-' || ch == '+' || ch == '.' ||
+                        ch == 'e' || ch == 'E';
+        if (!ok) {
+            return false;
+        }
+    }
+    std::istringstream iss{std::string(sv)};
+    iss.imbue(std::locale::classic());
+    float val = 0.0f;
+    iss >> val;
+    if (iss.fail() || !iss.eof() || !std::isfinite(val)) {
         return false;
     }
     out = val;
@@ -151,6 +162,7 @@ WorldMap WorldMap::create_default_castle_campaign() {
         umbra::math::Aabb2D{8.2f, -3.0f, 9.6f, 2.5f},
         1u,
         umbra::math::Vec2{-7.4f, -1.7f},
+        false,
         false
     });
 
@@ -168,12 +180,14 @@ WorldMap WorldMap::create_default_castle_campaign() {
         umbra::math::Aabb2D{-9.6f, -3.0f, -8.2f, 2.5f},
         0u,
         umbra::math::Vec2{7.4f, -1.7f},
+        false,
         false
     });
     tower.portals.push_back(RoomPortal{
         umbra::math::Aabb2D{8.2f, -3.0f, 9.6f, 2.5f},
         2u,
         umbra::math::Vec2{-7.4f, -1.7f},
+        true,
         true
     });
 
@@ -191,6 +205,7 @@ WorldMap WorldMap::create_default_castle_campaign() {
         umbra::math::Aabb2D{-9.6f, -3.0f, -8.2f, 2.5f},
         1u,
         umbra::math::Vec2{7.4f, -1.7f},
+        true,
         true
     });
 
@@ -247,6 +262,9 @@ void WorldMap::mark_room_cleared(uint32_t room_id) noexcept {
     }
     room->cleared = true;
     for (RoomPortal& portal : room->portals) {
+        if (portal.locked_until_clear) {
+            portal.initially_locked = true;
+        }
         portal.locked_until_clear = false;
     }
 }
@@ -276,6 +294,9 @@ bool WorldMap::try_activate_checkpoint(umbra::math::Vec2 player_pos) noexcept {
     }
 
     CheckpointAltar& altar = *room->checkpoint;
+    if (altar.activated) {
+        return false;
+    }
     const float dist = umbra::math::length(player_pos - altar.pos);
     if (dist <= altar.interact_radius) {
         altar.activated = true;
@@ -461,6 +482,12 @@ std::expected<void, std::string> save_game_file(
         return std::unexpected("Save file path cannot be empty");
     }
 
+    const std::filesystem::path save_path(path);
+    if (save_path.has_parent_path()) {
+        std::error_code dir_ec;
+        std::filesystem::create_directories(save_path.parent_path(), dir_ec);
+    }
+
     const std::string serialized = serialize_save_text(data);
     const std::string tmp_path = path + ".tmp";
 
@@ -491,6 +518,8 @@ std::expected<void, std::string> save_game_file(
 }
 
 std::expected<SaveData, std::string> load_game_file(const std::string& path) {
+    constexpr uint64_t kMaxSaveFileBytes = 4u * 1024u * 1024u; // 4 MiB hard cap
+
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in.is_open()) {
         return std::unexpected("Failed to open save file: " + path);
@@ -501,7 +530,12 @@ std::expected<SaveData, std::string> load_game_file(const std::string& path) {
         return std::unexpected("Failed to determine save file size: " + path);
     }
 
-    const auto size = static_cast<std::size_t>(end_pos);
+    const auto size_u64 = static_cast<uint64_t>(end_pos);
+    if (size_u64 > kMaxSaveFileBytes) {
+        return std::unexpected("Save file exceeds maximum allowed size (4 MiB): " + path);
+    }
+
+    const auto size = static_cast<std::size_t>(size_u64);
     in.seekg(0, std::ios::beg);
 
     std::string content(size, '\0');
@@ -526,9 +560,14 @@ SaveData capture_save(
     SaveData save{};
     save.version = 1u;
     save.current_room_id = map.current_room_id();
-    save.checkpoint_pos = spawn;
-    save.player_max_hp = max_hp > 0.0f ? max_hp : 100.0f;
-    save.player_hp = umbra::math::clamp(hp, 0.0f, save.player_max_hp);
+    save.checkpoint_pos = {
+        std::isfinite(spawn.x) ? spawn.x : 0.0f,
+        std::isfinite(spawn.y) ? spawn.y : 0.0f
+    };
+    save.player_max_hp = (std::isfinite(max_hp) && max_hp > 0.0f) ? max_hp : 100.0f;
+    save.player_hp = std::isfinite(hp)
+        ? umbra::math::clamp(hp, 0.0f, save.player_max_hp)
+        : save.player_max_hp;
     save.rooms_visited_mask = 0u;
     save.rooms_cleared_mask = 0u;
     save.enemies_defeated = enemies_defeated;
@@ -561,12 +600,21 @@ void apply_save(WorldMap& map, const SaveData& save) noexcept {
             room->cleared = (save.rooms_cleared_mask & bit) != 0u;
             if (room->cleared) {
                 for (RoomPortal& portal : room->portals) {
+                    if (portal.locked_until_clear) {
+                        portal.initially_locked = true;
+                    }
                     portal.locked_until_clear = false;
+                }
+            } else {
+                for (RoomPortal& portal : room->portals) {
+                    if (portal.initially_locked) {
+                        portal.locked_until_clear = true;
+                    }
                 }
             }
         }
-        if (room->checkpoint.has_value() && room->id == save.current_room_id) {
-            room->checkpoint->activated = true;
+        if (room->checkpoint.has_value()) {
+            room->checkpoint->activated = (room->id == save.current_room_id);
         }
     }
 
@@ -584,6 +632,7 @@ BossStepOutput update_boss_ai(
     boss.phase_just_changed = false;
 
     const float dx = player_pos.x - body.pos.x;
+    const float dy = player_pos.y - body.pos.y;
     const float dist = std::abs(dx);
     const float facing = dx >= 0.0f ? 1.0f : -1.0f;
     out.desired_facing = facing;
@@ -602,7 +651,8 @@ BossStepOutput update_boss_ai(
         boss.state_ticks = 0u;
         boss.cooldown_ticks = 12u;
         boss.telegraph_ratio = 0.0f;
-        boss.pending_move = combat::AttackMoveId::StalkerLunge;
+        boss.locked_facing = facing;
+        boss.pending_move = combat::AttackMoveId::BossLunge;
 
         out.entered_phase_2 = true;
         out.trigger_shockwave_vfx = true;
@@ -615,20 +665,23 @@ BossStepOutput update_boss_ai(
     if (body.hitstop_timer > 0u) {
         out.desired_move = boss.pending_move;
         out.telegraph_ratio = boss.telegraph_ratio;
+        out.desired_facing = boss.locked_facing;
         return out;
     }
 
     const bool p2 = boss.enraged();
     const uint16_t telegraph_ticks = p2 ? uint16_t{28} : uint16_t{44};
-    const uint16_t recover_ticks = p2 ? uint16_t{22} : uint16_t{36};
+    const uint16_t base_recover_ticks = p2 ? uint16_t{22} : uint16_t{36};
     const uint16_t post_cooldown = p2 ? uint16_t{20} : uint16_t{42};
     const float approach_speed = p2 ? 0.85f : 0.55f;
     const float attack_range = p2 ? 3.25f : 2.65f;
+    const float vertical_attack_range = 2.6f;
 
     const auto stage = static_cast<BossStage>(boss.ai_stage);
     switch (stage) {
         case BossStage::Approach: {
             boss.telegraph_ratio = 0.0f;
+            boss.locked_facing = facing;
             if (boss.cooldown_ticks > 0u) {
                 boss.cooldown_ticks = static_cast<uint16_t>(boss.cooldown_ticks - 1u);
             }
@@ -637,17 +690,22 @@ BossStepOutput update_boss_ai(
                 out.move_x = facing * approach_speed;
             }
 
-            if (dist <= attack_range && boss.cooldown_ticks == 0u) {
+            if (dist <= attack_range &&
+                std::abs(dy) <= vertical_attack_range &&
+                boss.cooldown_ticks == 0u &&
+                hurtbox.hitstun_ticks == 0u) {
                 if (p2) {
                     boss.pending_move = ((boss.attack_counter & 1u) == 0u)
                         ? combat::AttackMoveId::WardenSlam
-                        : combat::AttackMoveId::StalkerLunge;
+                        : combat::AttackMoveId::BossLunge;
                 } else {
                     boss.pending_move = combat::AttackMoveId::WardenSlam;
                 }
+                boss.locked_facing = facing;
                 boss.ai_stage = static_cast<uint8_t>(BossStage::Telegraph);
                 boss.state_ticks = 0u;
                 out.desired_move = boss.pending_move;
+                out.desired_facing = boss.locked_facing;
             }
             break;
         }
@@ -658,14 +716,16 @@ BossStepOutput update_boss_ai(
                 static_cast<float>(boss.state_ticks) / static_cast<float>(telegraph_ticks));
             out.telegraph_ratio = boss.telegraph_ratio;
             out.desired_move = boss.pending_move;
+            out.desired_facing = boss.locked_facing;
 
             if (boss.state_ticks >= telegraph_ticks) {
                 out.trigger_attack = true;
                 out.desired_move = boss.pending_move;
                 if (boss.pending_move == combat::AttackMoveId::WardenSlam) {
                     out.trigger_shockwave_vfx = true;
-                } else if (boss.pending_move == combat::AttackMoveId::StalkerLunge) {
-                    out.move_x = facing;
+                } else if (boss.pending_move == combat::AttackMoveId::BossLunge ||
+                           boss.pending_move == combat::AttackMoveId::StalkerLunge) {
+                    out.move_x = boss.locked_facing;
                 }
                 boss.attack_counter = static_cast<uint8_t>(boss.attack_counter + 1u);
                 boss.ai_stage = static_cast<uint8_t>(BossStage::Attack);
@@ -679,15 +739,18 @@ BossStepOutput update_boss_ai(
             boss.state_ticks = static_cast<uint16_t>(boss.state_ticks + 1u);
             boss.telegraph_ratio = 0.0f;
             out.desired_move = boss.pending_move;
+            out.desired_facing = boss.locked_facing;
 
-            if (boss.pending_move == combat::AttackMoveId::StalkerLunge) {
-                out.move_x = facing * (p2 ? 1.0f : 0.75f);
+            if (boss.pending_move == combat::AttackMoveId::BossLunge ||
+                boss.pending_move == combat::AttackMoveId::StalkerLunge) {
+                out.move_x = boss.locked_facing * (p2 ? 1.0f : 0.75f);
             }
 
-            const uint16_t active_ticks = std::max<uint16_t>(
-                12u,
-                combat::get_move_data(boss.pending_move).active_ticks);
-            if (boss.state_ticks >= active_ticks) {
+            const combat::AttackFrameData& move_data = combat::get_move_data(boss.pending_move);
+            const uint16_t active_window = static_cast<uint16_t>(
+                move_data.startup_ticks + move_data.active_ticks);
+            const uint16_t attack_ticks = std::max<uint16_t>(12u, active_window);
+            if (boss.state_ticks >= attack_ticks) {
                 boss.ai_stage = static_cast<uint8_t>(BossStage::Recover);
                 boss.state_ticks = 0u;
             }
@@ -699,6 +762,8 @@ BossStepOutput update_boss_ai(
             boss.telegraph_ratio = 0.0f;
             out.desired_move = boss.pending_move;
 
+            const uint16_t move_recover = combat::get_move_data(boss.pending_move).recovery_ticks;
+            const uint16_t recover_ticks = std::max(base_recover_ticks, move_recover);
             if (boss.state_ticks >= recover_ticks) {
                 boss.ai_stage = static_cast<uint8_t>(BossStage::Approach);
                 boss.state_ticks = 0u;

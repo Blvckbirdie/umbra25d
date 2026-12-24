@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <span>
 #include <string>
 #include <system_error>
@@ -21,7 +22,10 @@ namespace umbra::assets {
 namespace {
 
 constexpr std::array<uint8_t, 8> kPngSignature = {137U, 80U, 78U, 71U, 13U, 10U, 26U, 10U};
-constexpr uint32_t kMaxPngDimension = 16384U;
+constexpr uint32_t kMaxPngDimension = 8192U;
+constexpr uint64_t kMaxPngPixels = 33554432ULL; // 32M pixels max
+constexpr uint64_t kMaxPngRawBytes = kMaxPngPixels * 4ULL + static_cast<uint64_t>(kMaxPngDimension);
+constexpr std::size_t kMaxPngFileBytes = 128U * 1024U * 1024U;
 
 [[nodiscard]] constexpr uint32_t make_chunk_id(char a, char b, char c, char d) noexcept {
     return (static_cast<uint32_t>(static_cast<uint8_t>(a)) << 24U) |
@@ -337,9 +341,19 @@ struct HuffmanTree {
         return std::unexpected("PNG/zlib error: preset dictionary (FDICT) is not supported");
     }
 
+    if (static_cast<uint64_t>(expected_size) > kMaxPngRawBytes) {
+        return std::unexpected("PNG/zlib error: expected decompressed size exceeds safety limit");
+    }
+
     BitReader br{zlib_stream.subspan(2U)};
     std::vector<uint8_t> out;
-    out.reserve(expected_size);
+    const std::size_t conservative_cap = std::min<std::size_t>(
+        4U * 1024U * 1024U,
+        std::max<std::size_t>(zlib_stream.size() <= (std::numeric_limits<std::size_t>::max() / 8U)
+                                  ? zlib_stream.size() * 8U
+                                  : expected_size,
+                              4096U));
+    out.reserve(std::min<std::size_t>(expected_size, conservative_cap));
 
     uint32_t bfinal = 0U;
     do {
@@ -583,6 +597,10 @@ std::expected<ImageRgba8, std::string> load_png_from_memory(std::span<const uint
             if (width == 0U || height == 0U || width > kMaxPngDimension || height > kMaxPngDimension) {
                 return std::unexpected("PNG error: invalid image dimensions in IHDR");
             }
+            const uint64_t ihdr_pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+            if (ihdr_pixels == 0ULL || ihdr_pixels > kMaxPngPixels) {
+                return std::unexpected("PNG error: image pixel count exceeds safety limit");
+            }
             if (bit_depth != 8U) {
                 return std::unexpected("PNG error: only 8-bit depth is supported");
             }
@@ -625,8 +643,21 @@ std::expected<ImageRgba8, std::string> load_png_from_memory(std::span<const uint
         default: return std::unexpected("PNG error: unsupported color type");
     }
 
-    const std::size_t row_bytes = static_cast<std::size_t>(width) * bpp;
-    const std::size_t expected_raw = static_cast<std::size_t>(height) * (1U + row_bytes);
+    const uint64_t total_pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    if (total_pixels == 0ULL || total_pixels > kMaxPngPixels) {
+        return std::unexpected("PNG error: image pixel count exceeds safety limit");
+    }
+    const uint64_t row_bytes_u64 = static_cast<uint64_t>(width) * static_cast<uint64_t>(bpp);
+    const uint64_t expected_raw_u64 = static_cast<uint64_t>(height) * (1ULL + row_bytes_u64);
+    const uint64_t rgba_bytes_u64 = total_pixels * 4ULL;
+    if (expected_raw_u64 > kMaxPngRawBytes ||
+        expected_raw_u64 > static_cast<uint64_t>(std::numeric_limits<std::size_t>::max()) ||
+        rgba_bytes_u64 > static_cast<uint64_t>(std::numeric_limits<std::size_t>::max())) {
+        return std::unexpected("PNG error: expected decompressed buffer exceeds safety limit");
+    }
+
+    const std::size_t row_bytes = static_cast<std::size_t>(row_bytes_u64);
+    const std::size_t expected_raw = static_cast<std::size_t>(expected_raw_u64);
 
     auto inflated = zlib_inflate(idat_data, expected_raw);
     if (!inflated) {
@@ -643,7 +674,7 @@ std::expected<ImageRgba8, std::string> load_png_from_memory(std::span<const uint
     ImageRgba8 img{};
     img.width = width;
     img.height = height;
-    img.pixels.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4U);
+    img.pixels.resize(static_cast<std::size_t>(rgba_bytes_u64));
 
     for (uint32_t y = 0U; y < height; ++y) {
         const std::size_t scan_off = static_cast<std::size_t>(y) * (1U + row_bytes);
@@ -732,14 +763,32 @@ std::expected<ImageRgba8, std::string> load_png_file(const std::string& path) {
     if (path.empty()) {
         return std::unexpected("load_png_file: empty path");
     }
+    std::error_code ec;
+    const auto fsize = std::filesystem::file_size(path, ec);
+    if (!ec && fsize > static_cast<std::uintmax_t>(kMaxPngFileBytes)) {
+        return std::unexpected("load_png_file: file exceeds maximum allowed size");
+    }
     std::ifstream ifs(path, std::ios::binary);
     if (!ifs.is_open()) {
         return std::unexpected("load_png_file: failed to open '" + path + "'");
     }
-    std::vector<uint8_t> data{
-        std::istreambuf_iterator<char>(ifs),
-        std::istreambuf_iterator<char>()
-    };
+    std::vector<uint8_t> data;
+    if (!ec && fsize > 0U) {
+        data.reserve(static_cast<std::size_t>(fsize));
+    }
+    std::array<char, 65536> chunk{};
+    while (ifs) {
+        ifs.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        const std::streamsize got = ifs.gcount();
+        if (got > 0) {
+            const auto got_u = static_cast<std::size_t>(got);
+            if (got_u > kMaxPngFileBytes || data.size() > kMaxPngFileBytes - got_u) {
+                return std::unexpected("load_png_file: file exceeds maximum allowed size");
+            }
+            const auto* raw = reinterpret_cast<const uint8_t*>(chunk.data());
+            data.insert(data.end(), raw, raw + got_u);
+        }
+    }
     if (ifs.bad()) {
         return std::unexpected("load_png_file: read error on '" + path + "'");
     }
@@ -753,14 +802,19 @@ std::expected<std::vector<uint8_t>, std::string> encode_png_rgba8(
     if (width == 0U || height == 0U || width > kMaxPngDimension || height > kMaxPngDimension) {
         return std::unexpected("encode_png_rgba8: invalid dimensions");
     }
-    const std::size_t row_bytes = static_cast<std::size_t>(width) * 4U;
-    const std::size_t expected_pixels = static_cast<std::size_t>(height) * row_bytes;
-    if (rgba_pixels.size() != expected_pixels) {
+    const uint64_t total_pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    if (total_pixels == 0ULL || total_pixels > kMaxPngPixels) {
+        return std::unexpected("encode_png_rgba8: pixel count exceeds safety limit");
+    }
+    const uint64_t row_bytes_u64 = static_cast<uint64_t>(width) * 4ULL;
+    const uint64_t expected_pixels_u64 = static_cast<uint64_t>(height) * row_bytes_u64;
+    if (static_cast<uint64_t>(rgba_pixels.size()) != expected_pixels_u64) {
         return std::unexpected("encode_png_rgba8: pixel buffer size mismatch");
     }
+    const std::size_t row_bytes = static_cast<std::size_t>(row_bytes_u64);
 
     // Build unfiltered scanlines (filter byte 0 per row)
-    const std::size_t raw_size = static_cast<std::size_t>(height) * (1U + row_bytes);
+    const std::size_t raw_size = static_cast<std::size_t>(static_cast<uint64_t>(height) * (1ULL + row_bytes_u64));
     std::vector<uint8_t> raw;
     raw.reserve(raw_size);
     for (uint32_t y = 0U; y < height; ++y) {
@@ -880,9 +934,20 @@ std::expected<art::MultiLayerSprite25D, std::string> load_multilayer_sprite_png(
         return std::unexpected("load_multilayer_sprite_png (albedo): " + albedo_img.error());
     }
 
+    if (albedo_img->width == 0U || albedo_img->height == 0U ||
+        albedo_img->width > kMaxPngDimension || albedo_img->height > kMaxPngDimension) {
+        return std::unexpected("load_multilayer_sprite_png: albedo dimensions exceed safety limit");
+    }
+    const uint64_t count_u64 =
+        static_cast<uint64_t>(albedo_img->width) * static_cast<uint64_t>(albedo_img->height);
+    if (count_u64 == 0ULL || count_u64 > kMaxPngPixels ||
+        static_cast<uint64_t>(albedo_img->pixels.size()) != count_u64 * 4ULL) {
+        return std::unexpected("load_multilayer_sprite_png: albedo pixel count exceeds safety limit");
+    }
+
     art::MultiLayerSprite25D sprite{};
     sprite.resize(albedo_img->width, albedo_img->height);
-    const std::size_t count = static_cast<std::size_t>(sprite.width) * static_cast<std::size_t>(sprite.height);
+    const std::size_t count = static_cast<std::size_t>(count_u64);
 
     constexpr float kInv255 = 1.0f / 255.0f;
     for (std::size_t i = 0U; i < count; ++i) {

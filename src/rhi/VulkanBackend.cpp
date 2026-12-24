@@ -279,14 +279,8 @@ public:
         const auto start_tp = std::chrono::steady_clock::now();
         stats_ = RenderStats{};
 
-        // 1. Wait for previous GPU frame and reset fence + command buffer
+        // 1. Wait for previous GPU frame (fence is reset immediately before vkQueueSubmit)
         if (vkWaitForFences(device_, 1U, &render_fence_, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
-            return;
-        }
-        if (vkResetFences(device_, 1U, &render_fence_) != VK_SUCCESS) {
-            return;
-        }
-        if (vkResetCommandBuffer(cmd_buf_, 0U) != VK_SUCCESS) {
             return;
         }
 
@@ -395,6 +389,9 @@ public:
         }
 
         // 3. Record 4 Vulkan 1.3 Dynamic Rendering passes + Synchronization2 barriers
+        if (vkResetCommandBuffer(cmd_buf_, 0U) != VK_SUCCESS) {
+            return;
+        }
         VkCommandBufferBeginInfo begin_info{};
         begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -492,6 +489,25 @@ public:
             stats_.draw_calls += 1U;
         }
 
+        // Barrier 1b: Pass 1 write -> Pass 2 LOAD_OP_LOAD read/write on HDR attachment
+        {
+            const VkImageMemoryBarrier2 barrier = make_image_barrier(
+                hdr_img_.image,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+
+            VkDependencyInfo dep{};
+            dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            dep.imageMemoryBarrierCount = 1U;
+            dep.pImageMemoryBarriers = &barrier;
+            vkCmdPipelineBarrier2(cmd_buf_, &dep);
+        }
+
         // ---- PASS 2: Unified 2.5D Geometry + 3D glTF Skinned Meshes -> HDR + D32_SFLOAT ----
         {
             VkRenderingAttachmentInfo color_att{};
@@ -546,6 +562,25 @@ public:
 
         // ---- PASS 3: Additive HDR VFX (Light Halos, Afterimages, Slash Ribbons, Sparks) ----
         if (!vfx_verts_cpu_.empty()) {
+            // Barrier 1c: Pass 2 write -> Pass 3 LOAD_OP_LOAD + additive blend on HDR attachment
+            {
+                const VkImageMemoryBarrier2 barrier = make_image_barrier(
+                    hdr_img_.image,
+                    VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+
+                VkDependencyInfo dep{};
+                dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                dep.imageMemoryBarrierCount = 1U;
+                dep.pImageMemoryBarriers = &barrier;
+                vkCmdPipelineBarrier2(cmd_buf_, &dep);
+            }
+
             VkRenderingAttachmentInfo color_att{};
             color_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
             color_att.imageView = hdr_img_.view;
@@ -718,12 +753,15 @@ public:
             return;
         }
 
-        // 4. Submit command buffer & wait for GPU completion
+        // 4. Reset fence immediately before confirmed submission & wait for GPU completion
         VkSubmitInfo submit_info{};
         submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         submit_info.commandBufferCount = 1U;
         submit_info.pCommandBuffers = &cmd_buf_;
 
+        if (vkResetFences(device_, 1U, &render_fence_) != VK_SUCCESS) {
+            return;
+        }
         if (vkQueueSubmit(graphics_queue_, 1U, &submit_info, render_fence_) != VK_SUCCESS) {
             return;
         }
@@ -837,6 +875,7 @@ private:
 
         uint32_t mem_idx = 0U;
         if (!find_memory_type(req.memoryTypeBits, mem_props, mem_idx)) {
+            destroy_buffer(out);
             return false;
         }
 
@@ -846,13 +885,16 @@ private:
         mai.memoryTypeIndex = mem_idx;
 
         if (vkAllocateMemory(device_, &mai, nullptr, &out.memory) != VK_SUCCESS) {
+            destroy_buffer(out);
             return false;
         }
         if (vkBindBufferMemory(device_, out.buffer, out.memory, 0U) != VK_SUCCESS) {
+            destroy_buffer(out);
             return false;
         }
         if (map_memory) {
             if (vkMapMemory(device_, out.memory, 0U, bci.size, 0U, &out.mapped) != VK_SUCCESS) {
+                destroy_buffer(out);
                 return false;
             }
         }
@@ -925,6 +967,7 @@ private:
         uint32_t mem_idx = 0U;
         if (!find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem_idx) &&
             !find_memory_type(req.memoryTypeBits, 0U, mem_idx)) {
+            destroy_image(out);
             return false;
         }
 
@@ -934,9 +977,11 @@ private:
         mai.memoryTypeIndex = mem_idx;
 
         if (vkAllocateMemory(device_, &mai, nullptr, &out.memory) != VK_SUCCESS) {
+            destroy_image(out);
             return false;
         }
         if (vkBindImageMemory(device_, out.image, out.memory, 0U) != VK_SUCCESS) {
+            destroy_image(out);
             return false;
         }
 
@@ -952,6 +997,7 @@ private:
         ivci.subresourceRange.layerCount = 1U;
 
         if (vkCreateImageView(device_, &ivci, nullptr, &out.view) != VK_SUCCESS) {
+            destroy_image(out);
             return false;
         }
         out.format = format;

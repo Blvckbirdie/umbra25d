@@ -213,7 +213,7 @@ public:
         const bool save_held = (ctrl_held && key_down(GLFW_KEY_S)) || key_down(GLFW_KEY_F5);
 
         bool jump_held = key_down(GLFW_KEY_W) || key_down(GLFW_KEY_UP) || key_down(GLFW_KEY_SPACE);
-        bool down_held = key_down(GLFW_KEY_S) || key_down(GLFW_KEY_DOWN);
+        bool down_held = (!ctrl_held && key_down(GLFW_KEY_S)) || key_down(GLFW_KEY_DOWN);
         bool attack_held = key_down(GLFW_KEY_J) || key_down(GLFW_KEY_ENTER) || mouse_left_held;
         bool backdash_held = key_down(GLFW_KEY_LEFT_SHIFT) || key_down(GLFW_KEY_RIGHT_SHIFT) ||
                              key_down(GLFW_KEY_K);

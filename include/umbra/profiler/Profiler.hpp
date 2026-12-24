@@ -6,13 +6,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace umbra::profiler {
 
 struct ProfileEvent {
-    const char* name = "";
+    static constexpr std::size_t kMaxNameLen = 64u;
+    std::array<char, kMaxNameLen> name{};
     std::uint64_t start_us = 0u;
     std::uint64_t duration_us = 0u;
     std::uint32_t thread_id = 0u;
@@ -41,6 +44,11 @@ public:
         std::uint64_t start_us,
         std::uint64_t duration_us,
         std::uint32_t thread_id) noexcept;
+    void record(
+        std::string_view name,
+        std::uint64_t start_us,
+        std::uint64_t duration_us,
+        std::uint32_t thread_id) noexcept;
 
     [[nodiscard]] std::size_t event_count() const noexcept;
     [[nodiscard]] std::size_t capacity() const noexcept;
@@ -50,10 +58,11 @@ public:
 private:
     explicit Profiler(std::size_t capacity_events);
 
-    std::chrono::steady_clock::time_point origin_;
+    std::atomic<std::int64_t> origin_ns_{0};
     std::vector<ProfileEvent> events_;
     std::atomic<std::size_t> write_index_{0u};
     std::atomic<bool> enabled_{true};
+    mutable std::shared_mutex state_mutex_;
     mutable std::mutex io_mutex_;
 };
 

@@ -25,13 +25,16 @@ struct JointTrs {
 };
 
 [[nodiscard]] float wrap_or_clamp_time(float time_sec, float duration, bool loop) noexcept {
-    if (duration <= 1e-6f) {
+    if (!std::isfinite(time_sec) || !std::isfinite(duration) || duration <= 1e-6f) {
         return 0.0f;
     }
     if (!loop) {
         return clamp(time_sec, 0.0f, duration);
     }
     float t = std::fmod(time_sec, duration);
+    if (!std::isfinite(t)) {
+        return 0.0f;
+    }
     if (t < 0.0f) {
         t += duration;
     }
@@ -43,26 +46,37 @@ struct JointTrs {
     float time_sec,
     bool is_rotation) noexcept {
     const std::size_t n = std::min(ch.times.size(), ch.values.size());
-    if (n == 0) {
+    if (n == 0u) {
         return is_rotation ? Vec4{0.0f, 0.0f, 0.0f, 1.0f} : Vec4{0.0f, 0.0f, 0.0f, 0.0f};
     }
-    if (n == 1 || time_sec <= ch.times.front()) {
+    if (!std::isfinite(time_sec)) {
+        time_sec = 0.0f;
+    }
+    if (n == 1u || !std::isfinite(ch.times.front()) || time_sec <= ch.times.front()) {
         return ch.values.front();
     }
-    if (time_sec >= ch.times[n - 1u]) {
+    if (!std::isfinite(ch.times[n - 1u]) || time_sec >= ch.times[n - 1u]) {
         return ch.values[n - 1u];
     }
 
-    // Binary search for the first keyframe strictly greater than time_sec
-    const auto begin_it = ch.times.begin();
-    const auto end_it = begin_it + static_cast<std::ptrdiff_t>(n);
-    const auto upper_it = std::upper_bound(begin_it, end_it, time_sec);
-    const std::size_t i1 = static_cast<std::size_t>(upper_it - begin_it);
-    const std::size_t i0 = i1 > 0 ? (i1 - 1u) : 0u;
+    // Safe binary search resistant to NaN or unsorted timestamps (indices guaranteed in [0, n - 1])
+    std::size_t lo = 0u;
+    std::size_t hi = n - 1u;
+    while (lo + 1u < hi) {
+        const std::size_t mid = lo + ((hi - lo) >> 1u);
+        const float tm = ch.times[mid];
+        if (!std::isfinite(tm) || tm <= time_sec) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    const std::size_t i0 = std::min(lo, n - 1u);
+    const std::size_t i1 = std::min(hi, n - 1u);
 
     const float t0 = ch.times[i0];
     const float t1 = ch.times[i1];
-    const float span = t1 - t0;
+    const float span = (std::isfinite(t0) && std::isfinite(t1)) ? (t1 - t0) : 0.0f;
     const float alpha = span > 1e-6f ? saturate((time_sec - t0) / span) : 0.0f;
 
     const Vec4& v0 = ch.values[i0];
@@ -143,52 +157,71 @@ void finalize_pose_from_trs(
     const assets::GltfModel& model,
     std::span<const JointTrs> trs,
     EvaluatedPose& out_pose) noexcept {
-    const std::size_t joint_count = std::min(model.joints.size(), trs.size());
+    const std::size_t joint_count = std::min({model.joints.size(), trs.size(), static_cast<std::size_t>(assets::kMaxSkinJoints)});
     ensure_pose_storage(joint_count, out_pose);
 
-    if (joint_count == 0) {
+    if (joint_count == 0u) {
         out_pose.weapon_base_world = {};
         out_pose.weapon_tip_world = {};
         out_pose.has_weapon_sockets = false;
         return;
     }
 
-    for (std::size_t j = 0; j < joint_count; ++j) {
+    for (std::size_t j = 0u; j < joint_count; ++j) {
         out_pose.local_matrices[j] = Mat4::from_trs(trs[j].t, trs[j].r, trs[j].s);
     }
 
-    // Parent -> child propagation supporting both topological and arbitrary joint ordering
-    bool needs_extra_pass = false;
-    for (std::size_t j = 0; j < joint_count; ++j) {
-        const int32_t parent = model.joints[j].parent;
-        if (parent < 0 || static_cast<std::size_t>(parent) >= joint_count) {
-            out_pose.world_matrices[j] = out_pose.local_matrices[j];
-        } else if (static_cast<std::size_t>(parent) < j) {
-            out_pose.world_matrices[j] =
-                Mat4::multiply(out_pose.world_matrices[static_cast<std::size_t>(parent)], out_pose.local_matrices[j]);
-        } else {
-            out_pose.world_matrices[j] = out_pose.local_matrices[j];
-            needs_extra_pass = true;
-        }
-    }
+    // Cycle-safe parent -> child propagation supporting arbitrary joint ordering (zero heap alloc).
+    // state: 0 = unvisited, 1 = visiting (active chain), 2 = resolved
+    std::array<uint8_t, assets::kMaxSkinJoints> state{};
+    std::array<std::size_t, assets::kMaxSkinJoints> chain{};
 
-    if (needs_extra_pass) {
-        // Resolve arbitrary parent ordering without heap allocation
-        for (std::size_t pass = 0; pass < joint_count; ++pass) {
-            bool any_unresolved = false;
-            for (std::size_t j = 0; j < joint_count; ++j) {
-                const int32_t parent = model.joints[j].parent;
-                if (parent >= 0 && static_cast<std::size_t>(parent) < joint_count) {
-                    out_pose.world_matrices[j] = Mat4::multiply(
-                        out_pose.world_matrices[static_cast<std::size_t>(parent)],
-                        out_pose.local_matrices[j]);
-                    if (static_cast<std::size_t>(parent) > j) {
-                        any_unresolved = true;
-                    }
-                }
-            }
-            if (!any_unresolved) {
+    for (std::size_t j = 0u; j < joint_count; ++j) {
+        if (state[j] == 2u) {
+            continue;
+        }
+
+        std::size_t chain_len = 0u;
+        std::size_t cur = j;
+        bool has_cycle = false;
+
+        while (cur < joint_count && state[cur] == 0u && chain_len < assets::kMaxSkinJoints) {
+            state[cur] = 1u;
+            chain[chain_len++] = cur;
+            const int32_t parent = model.joints[cur].parent;
+            if (parent < 0 || static_cast<std::size_t>(parent) >= joint_count) {
                 break;
+            }
+            const std::size_t p_idx = static_cast<std::size_t>(parent);
+            if (state[p_idx] == 1u) {
+                has_cycle = true;
+                break;
+            }
+            if (state[p_idx] == 2u) {
+                break;
+            }
+            cur = p_idx;
+        }
+
+        if (has_cycle) {
+            for (std::size_t k = 0u; k < chain_len; ++k) {
+                const std::size_t idx = chain[k];
+                out_pose.world_matrices[idx] = Mat4::identity();
+                state[idx] = 2u;
+            }
+        } else {
+            for (std::size_t k = chain_len; k > 0u; --k) {
+                const std::size_t idx = chain[k - 1u];
+                const int32_t parent = model.joints[idx].parent;
+                if (parent >= 0 && static_cast<std::size_t>(parent) < joint_count &&
+                    state[static_cast<std::size_t>(parent)] == 2u) {
+                    out_pose.world_matrices[idx] = Mat4::multiply(
+                        out_pose.world_matrices[static_cast<std::size_t>(parent)],
+                        out_pose.local_matrices[idx]);
+                } else {
+                    out_pose.world_matrices[idx] = out_pose.local_matrices[idx];
+                }
+                state[idx] = 2u;
             }
         }
     }

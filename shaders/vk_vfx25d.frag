@@ -26,8 +26,8 @@ void main() {
         // Mode 1: HDR Slash Ribbon crescent (vUv.x = 0 hilt..1 tip, vUv.y = life remaining)
         float u_blade = clamp(vUv.x, 0.0, 1.0);
         float v_life = clamp(vUv.y, 0.0, 1.0);
-        float outer_arc = smoothstep(0.08, 0.88, u_blade) * smoothstep(1.0, 0.92, u_blade);
-        float core_razor = smoothstep(0.70, 0.92, u_blade) * smoothstep(1.0, 0.94, u_blade);
+        float outer_arc = smoothstep(0.08, 0.88, u_blade) * (1.0 - smoothstep(0.92, 1.0, u_blade));
+        float core_razor = smoothstep(0.70, 0.92, u_blade) * (1.0 - smoothstep(0.94, 1.0, u_blade));
         float life_curve = v_life * v_life;
 
         vec3 trail_col = mix(vec3(0.55, 0.14, 0.95), vec3(1.55, 0.28, 0.22), smoothstep(0.15, 0.78, u_blade));
@@ -46,8 +46,8 @@ void main() {
         if (norm_d >= 1.0) {
             discard;
         }
-        float halo_w = smoothstep(1.0, 0.0, norm_d);
-        float core_w = smoothstep(0.42, 0.0, norm_d);
+        float halo_w = 1.0 - smoothstep(0.0, 1.0, norm_d);
+        float core_w = 1.0 - smoothstep(0.0, 0.42, norm_d);
         float tail_fade = mix(0.28, 1.0, t);
 
         float peak = max(max(hdr.r, hdr.g), max(hdr.b, 1.0));

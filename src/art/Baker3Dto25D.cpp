@@ -25,6 +25,9 @@ using math::linear_to_srgb_u8;
 using math::normalize;
 using math::saturate;
 
+constexpr uint64_t kMaxBakeDimension = 16384ULL;
+constexpr uint64_t kMaxBakePixels = 67108864ULL; // 64M pixels cap for atlas or supersampled buffer
+
 struct OrthoCamera25D {
     Mat4 view = Mat4::identity();
     float half_w = 1.0f;
@@ -125,14 +128,23 @@ MultiLayerSprite25D Baker3Dto25D::bake_single_frame(
 
     const uint32_t out_w = cfg.frame_width;
     const uint32_t out_h = cfg.frame_height;
-    const uint32_t ss = std::clamp(cfg.supersample, 1u, 2u);
-    const uint32_t ss_w = out_w * ss;
-    const uint32_t ss_h = out_h * ss;
+    const uint32_t ss = std::clamp(cfg.supersample, 1u, 4u);
+    const uint64_t ss_w_u64 = static_cast<uint64_t>(out_w) * static_cast<uint64_t>(ss);
+    const uint64_t ss_h_u64 = static_cast<uint64_t>(out_h) * static_cast<uint64_t>(ss);
+    if (static_cast<uint64_t>(out_w) > kMaxBakeDimension ||
+        static_cast<uint64_t>(out_h) > kMaxBakeDimension ||
+        ss_w_u64 == 0ULL || ss_h_u64 == 0ULL ||
+        ss_w_u64 > kMaxBakeDimension || ss_h_u64 > kMaxBakeDimension ||
+        ss_w_u64 * ss_h_u64 > kMaxBakePixels) {
+        return out;
+    }
+    const uint32_t ss_w = static_cast<uint32_t>(ss_w_u64);
+    const uint32_t ss_h = static_cast<uint32_t>(ss_h_u64);
     const float ss_wf = static_cast<float>(ss_w);
     const float ss_hf = static_cast<float>(ss_h);
 
     const OrthoCamera25D cam = make_ortho_camera(cfg);
-    std::vector<SsPixel> ss_buf(static_cast<std::size_t>(ss_w) * static_cast<std::size_t>(ss_h));
+    std::vector<SsPixel> ss_buf(static_cast<std::size_t>(ss_w_u64 * ss_h_u64));
 
     std::vector<Vec3> skinned_pos;
     std::vector<Vec3> skinned_nrm;
@@ -178,8 +190,15 @@ MultiLayerSprite25D Baker3Dto25D::bake_single_frame(
             const Vec2 s1{uv1.x * ss_wf, uv1.y * ss_hf};
             const Vec2 s2{uv2.x * ss_wf, uv2.y * ss_hf};
 
+            if (!std::isfinite(s0.x) || !std::isfinite(s0.y) ||
+                !std::isfinite(s1.x) || !std::isfinite(s1.y) ||
+                !std::isfinite(s2.x) || !std::isfinite(s2.y) ||
+                !std::isfinite(c0.z) || !std::isfinite(c1.z) || !std::isfinite(c2.z)) {
+                continue;
+            }
+
             const float area = edge_fn(s0, s1, s2);
-            if (std::fabs(area) < 1e-5f) {
+            if (!std::isfinite(area) || std::fabs(area) < 1e-5f) {
                 continue;
             }
             const float inv_area = 1.0f / area;
@@ -365,7 +384,14 @@ BakedSpriteSheet25D Baker3Dto25D::bake_animation_strip(
 
     const uint32_t fw = cfg.frame_width;
     const uint32_t fh = cfg.frame_height;
-    const uint32_t atlas_w = fw * num_frames;
+    const uint64_t atlas_w_u64 = static_cast<uint64_t>(fw) * static_cast<uint64_t>(num_frames);
+    if (static_cast<uint64_t>(fw) > kMaxBakeDimension ||
+        static_cast<uint64_t>(fh) > kMaxBakeDimension ||
+        atlas_w_u64 == 0ULL || atlas_w_u64 > kMaxBakeDimension ||
+        atlas_w_u64 * static_cast<uint64_t>(fh) > kMaxBakePixels) {
+        return sheet;
+    }
+    const uint32_t atlas_w = static_cast<uint32_t>(atlas_w_u64);
 
     sheet.frame_width = fw;
     sheet.frame_height = fh;
@@ -391,12 +417,14 @@ BakedSpriteSheet25D Baker3Dto25D::bake_animation_strip(
         }
 
         const MultiLayerSprite25D frame = bake_single_frame(model, pose, cfg);
-        const uint32_t x_off = f * fw;
+        if (!frame.valid() || frame.width != fw || frame.height != fh) {
+            return BakedSpriteSheet25D{};
+        }
+        const std::size_t x_off = static_cast<std::size_t>(f) * static_cast<std::size_t>(fw);
         for (uint32_t y = 0; y < fh; ++y) {
             const std::size_t src_row = static_cast<std::size_t>(y) * static_cast<std::size_t>(fw);
             const std::size_t dst_row =
-                static_cast<std::size_t>(y) * static_cast<std::size_t>(atlas_w) +
-                static_cast<std::size_t>(x_off);
+                static_cast<std::size_t>(y) * static_cast<std::size_t>(atlas_w) + x_off;
             for (uint32_t x = 0; x < fw; ++x) {
                 sheet.atlas.albedo_rgba[dst_row + x] = frame.albedo_rgba[src_row + x];
                 sheet.atlas.normal_xyz[dst_row + x] = frame.normal_xyz[src_row + x];
@@ -431,16 +459,17 @@ MultiLayerSprite25D Baker3Dto25D::extract_frame(
 
     const uint32_t fw = sheet.frame_width;
     const uint32_t fh = sheet.frame_height;
-    const uint32_t x_off = frame_index * fw;
-    if (x_off + fw > sheet.atlas.width || fh > sheet.atlas.height) {
+    const uint64_t x_off_u64 = static_cast<uint64_t>(frame_index) * static_cast<uint64_t>(fw);
+    if (x_off_u64 + static_cast<uint64_t>(fw) > static_cast<uint64_t>(sheet.atlas.width) ||
+        fh > sheet.atlas.height) {
         return out;
     }
+    const std::size_t x_off = static_cast<std::size_t>(x_off_u64);
 
     out.resize(fw, fh);
     for (uint32_t y = 0; y < fh; ++y) {
         const std::size_t src_row =
-            static_cast<std::size_t>(y) * static_cast<std::size_t>(sheet.atlas.width) +
-            static_cast<std::size_t>(x_off);
+            static_cast<std::size_t>(y) * static_cast<std::size_t>(sheet.atlas.width) + x_off;
         const std::size_t dst_row = static_cast<std::size_t>(y) * static_cast<std::size_t>(fw);
         for (uint32_t x = 0; x < fw; ++x) {
             out.albedo_rgba[dst_row + x] = sheet.atlas.albedo_rgba[src_row + x];

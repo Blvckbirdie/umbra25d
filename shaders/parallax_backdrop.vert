@@ -12,14 +12,10 @@ layout(std140, set = 0, binding = 0) uniform ParallaxUniforms {
 };
 
 void main() {
-    // Fullscreen triangle without vertex buffer
-    const vec2 positions[3] = vec2[3](
-        vec2(-1.0, -1.0),
-        vec2( 3.0, -1.0),
-        vec2(-1.0,  3.0)
-    );
-    vec2 ndc = positions[gl_VertexIndex];
-    vUv = ndc * 0.5 + 0.5;
+    // Fullscreen triangle covering Vulkan NDC [-1, 1] with vUv (0,0)=top-left .. (1,1)=bottom-right
+    vec2 uv = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
+    vec2 ndc = uv * 2.0 - 1.0;
+    vUv = uv;
     vParallaxUv = vUv + uCameraPos * uParallaxFactor;
     gl_Position = vec4(ndc, clamp(uLayerDepth, 0.0, 0.9999), 1.0);
 }

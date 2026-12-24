@@ -60,7 +60,7 @@ void main() {
 
         // Concentrate brilliance along blade tip edge (v -> 1.0) with eroded tail
         float tipMask = smoothstep(0.08, 0.88, vUv.y);
-        float hotEdge = smoothstep(0.72, 0.98, vUv.y) * smoothstep(0.95, 0.15, vAgeNorm);
+        float hotEdge = smoothstep(0.72, 0.98, vUv.y) * (1.0 - smoothstep(0.15, 0.95, vAgeNorm));
         float erosion = smoothstep(vAgeNorm * 0.78, vAgeNorm * 0.78 + 0.28, streakNoise + tipMask * 0.45);
         float alpha = clamp(lifeFade * tipMask * erosion * vColor.a, 0.0, 1.0);
 
@@ -76,7 +76,7 @@ void main() {
         vec2 drift1 = vUv * vec2(4.2, 2.0) + vec2(uTime * 0.08, -uTime * 0.02);
         vec2 drift2 = vUv * vec2(7.5, 3.2) + vec2(-uTime * 0.05, uTime * 0.015);
         float mist = fbm(drift1) * 0.65 + fbm(drift2) * 0.35;
-        float verticalMask = smoothstep(1.0, 0.08, vUv.y) * smoothstep(0.0, 0.18, vUv.y);
+        float verticalMask = (1.0 - smoothstep(0.08, 1.0, vUv.y)) * smoothstep(0.0, 0.18, vUv.y);
         float alpha = clamp(mist * verticalMask * uFogColorDensity.w * depthFade * vColor.a, 0.0, 0.85);
         vec3 fogRgb = uFogColorDensity.rgb * vColor.rgb;
         oHdrColor = vec4(fogRgb, alpha);

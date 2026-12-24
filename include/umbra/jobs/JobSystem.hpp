@@ -53,11 +53,21 @@ public:
         }
 
         JobCounter counter{};
-        for (std::uint32_t begin = 0u; begin < count; begin += eff_chunk) {
-            const std::uint32_t end = (count - begin) < eff_chunk ? count : (begin + eff_chunk);
+        struct WaitGuard {
+            JobSystem* self;
+            JobCounter* ctr;
+            ~WaitGuard() noexcept {
+                self->wait(*ctr);
+            }
+        } guard{this, &counter};
+
+        for (std::uint32_t begin = 0u; begin < count;) {
+            const std::uint32_t remaining = count - begin;
+            const std::uint32_t step = remaining < eff_chunk ? remaining : eff_chunk;
+            const std::uint32_t end = begin + step;
             dispatch([&fn, begin, end]() { fn(begin, end); }, &counter);
+            begin = end;
         }
-        wait(counter);
     }
 
     void wait(JobCounter& counter);

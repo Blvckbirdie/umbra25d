@@ -16,7 +16,7 @@ namespace {
 
 } // namespace
 
-Camera25D::Camera25D(CameraConfig25D config) noexcept
+Camera25D::Camera25D(const CameraConfig25D& config) noexcept
     : config_(config) {
     reset({0.0f, 0.0f});
 }
