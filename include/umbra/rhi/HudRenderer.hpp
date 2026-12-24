@@ -49,6 +49,12 @@ public:
         uint32_t height,
         const HudState& hud) noexcept;
 
+    static void rasterize_rgba8(
+        std::span<uint8_t> rgba8,
+        uint32_t width,
+        uint32_t height,
+        const HudState& hud) noexcept;
+
     [[nodiscard]] static bool save_rgb8_ppm(
         const std::string& path,
         std::span<const uint8_t> rgb8,

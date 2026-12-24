@@ -109,9 +109,10 @@ constexpr float kPillarHalfHeight = 2.90f;
 // ============================================================================
 
 struct CanvasRgb8 {
-    std::span<uint8_t> rgb8{};
+    std::span<uint8_t> pixels{};
     int32_t width = 0;
     int32_t height = 0;
+    uint32_t channels = 3U;
     int32_t clip_min_x = 0;
     int32_t clip_min_y = 0;
     int32_t clip_max_x = 0;
@@ -135,22 +136,45 @@ struct CanvasRgb8 {
         if (x < clip_min_x || x >= clip_max_x || y < clip_min_y || y >= clip_max_y) {
             return;
         }
-        const float a = math::saturate(alpha);
-        if (a <= 0.0f) {
+        const float src_a = math::saturate(alpha);
+        if (src_a <= 0.0f) {
             return;
         }
+        const std::size_t stride = static_cast<std::size_t>(channels);
         const std::size_t idx =
-            (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x)) * 3U;
-        if (idx + 2U >= rgb8.size()) {
+            (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x)) * stride;
+        if (idx + stride > pixels.size()) {
             return;
         }
-        const float inv = 1.0f - a;
-        rgb8[idx + 0U] = static_cast<uint8_t>(std::clamp(
-            static_cast<float>(rgb8[idx + 0U]) * inv + static_cast<float>(color.r) * a + 0.5f, 0.0f, 255.0f));
-        rgb8[idx + 1U] = static_cast<uint8_t>(std::clamp(
-            static_cast<float>(rgb8[idx + 1U]) * inv + static_cast<float>(color.g) * a + 0.5f, 0.0f, 255.0f));
-        rgb8[idx + 2U] = static_cast<uint8_t>(std::clamp(
-            static_cast<float>(rgb8[idx + 2U]) * inv + static_cast<float>(color.b) * a + 0.5f, 0.0f, 255.0f));
+
+        if (channels == 4U) {
+            const float dst_a = static_cast<float>(pixels[idx + 3U]) / 255.0f;
+            const float out_a = src_a + dst_a * (1.0f - src_a);
+            if (out_a <= 1e-5f) {
+                return;
+            }
+            const float inv_out = 1.0f / out_a;
+            const float dst_w = dst_a * (1.0f - src_a);
+            pixels[idx + 0U] = static_cast<uint8_t>(std::clamp(
+                (static_cast<float>(color.r) * src_a + static_cast<float>(pixels[idx + 0U]) * dst_w) * inv_out + 0.5f,
+                0.0f, 255.0f));
+            pixels[idx + 1U] = static_cast<uint8_t>(std::clamp(
+                (static_cast<float>(color.g) * src_a + static_cast<float>(pixels[idx + 1U]) * dst_w) * inv_out + 0.5f,
+                0.0f, 255.0f));
+            pixels[idx + 2U] = static_cast<uint8_t>(std::clamp(
+                (static_cast<float>(color.b) * src_a + static_cast<float>(pixels[idx + 2U]) * dst_w) * inv_out + 0.5f,
+                0.0f, 255.0f));
+            pixels[idx + 3U] = static_cast<uint8_t>(std::clamp(out_a * 255.0f + 0.5f, 0.0f, 255.0f));
+            return;
+        }
+
+        const float inv = 1.0f - src_a;
+        pixels[idx + 0U] = static_cast<uint8_t>(std::clamp(
+            static_cast<float>(pixels[idx + 0U]) * inv + static_cast<float>(color.r) * src_a + 0.5f, 0.0f, 255.0f));
+        pixels[idx + 1U] = static_cast<uint8_t>(std::clamp(
+            static_cast<float>(pixels[idx + 1U]) * inv + static_cast<float>(color.g) * src_a + 0.5f, 0.0f, 255.0f));
+        pixels[idx + 2U] = static_cast<uint8_t>(std::clamp(
+            static_cast<float>(pixels[idx + 2U]) * inv + static_cast<float>(color.b) * src_a + 0.5f, 0.0f, 255.0f));
     }
 
     void fill_rect(int32_t x0, int32_t y0, int32_t x1, int32_t y1, Rgb8 color, float alpha) noexcept {
@@ -422,32 +446,13 @@ struct OverlayCamera {
     return {};
 }
 
-} // namespace
-
-// ============================================================================
-// EditorOverlay::composite_rgb8
-// ============================================================================
-
-void EditorOverlay::composite_rgb8(
-    std::span<uint8_t> rgb8,
+void render_overlay_into(
+    CanvasRgb8& canvas,
     uint32_t width,
     uint32_t height,
     const EditorDocument& doc,
     umbra::math::Vec2 camera_pos,
     const EditorOverlayConfig& cfg) {
-    if (width == 0U || height == 0U) {
-        return;
-    }
-    const std::size_t expected_bytes =
-        static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3U;
-    if (rgb8.size() < expected_bytes) {
-        return;
-    }
-
-    CanvasRgb8 canvas{};
-    canvas.rgb8 = rgb8;
-    canvas.width = static_cast<int32_t>(width);
-    canvas.height = static_cast<int32_t>(height);
     canvas.reset_clip();
 
     OverlayCamera cam{};
@@ -817,6 +822,63 @@ void EditorOverlay::composite_rgb8(
             canvas.draw_text(tx, foot_y + 24, "[[/]] SEL [WASD] MOVE", {120U, 150U, 180U}, 0.90f);
         }
     }
+}
+
+} // namespace
+
+// ============================================================================
+// EditorOverlay::composite_rgb8 & rasterize_rgba8
+// ============================================================================
+
+void EditorOverlay::composite_rgb8(
+    std::span<uint8_t> rgb8,
+    uint32_t width,
+    uint32_t height,
+    const EditorDocument& doc,
+    umbra::math::Vec2 camera_pos,
+    const EditorOverlayConfig& cfg) {
+    if (width == 0U || height == 0U) {
+        return;
+    }
+    const std::size_t expected_bytes =
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3U;
+    if (rgb8.size() < expected_bytes) {
+        return;
+    }
+
+    CanvasRgb8 canvas{};
+    canvas.pixels = rgb8;
+    canvas.width = static_cast<int32_t>(width);
+    canvas.height = static_cast<int32_t>(height);
+    canvas.channels = 3U;
+    render_overlay_into(canvas, width, height, doc, camera_pos, cfg);
+}
+
+void EditorOverlay::rasterize_rgba8(
+    std::span<uint8_t> rgba8,
+    uint32_t width,
+    uint32_t height,
+    const EditorDocument& doc,
+    umbra::math::Vec2 camera_pos,
+    const EditorOverlayConfig& cfg) {
+    if (width == 0U || height == 0U) {
+        return;
+    }
+    const std::size_t expected_bytes =
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4U;
+    if (rgba8.size() < expected_bytes) {
+        return;
+    }
+
+    // Clear entire overlay to fully transparent (alpha = 0)
+    std::fill_n(rgba8.data(), expected_bytes, uint8_t{0U});
+
+    CanvasRgb8 canvas{};
+    canvas.pixels = rgba8;
+    canvas.width = static_cast<int32_t>(width);
+    canvas.height = static_cast<int32_t>(height);
+    canvas.channels = 4U;
+    render_overlay_into(canvas, width, height, doc, camera_pos, cfg);
 }
 
 // ============================================================================

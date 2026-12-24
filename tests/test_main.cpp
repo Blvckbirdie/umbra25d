@@ -3,8 +3,10 @@
 #include "umbra/art/SkinnedAnimator.hpp"
 #include "umbra/assets/GltfLoader.hpp"
 #include "umbra/assets/GltfModel.hpp"
+#include "umbra/assets/PngCodec.hpp"
 #include "umbra/audio/Audio2D.hpp"
 #include "umbra/audio/AudioDevice.hpp"
+#include "umbra/audio/BgmStreamer.hpp"
 #include "umbra/audio/WavLoader.hpp"
 #include "umbra/combat/Combat2D.hpp"
 #include "umbra/core/EngineLoop.hpp"
@@ -23,6 +25,7 @@
 #include "umbra/rhi/Rhi.hpp"
 #include "umbra/rhi/VulkanSwapchain.hpp"
 #include "umbra/scene/SceneSerializer.hpp"
+#include "umbra/scene/TiledLoader.hpp"
 #include "umbra/scripting/ScriptHost.hpp"
 #if defined(UMBRA_HAS_EDITOR) && UMBRA_HAS_EDITOR
 #include "umbra/editor/EditorDocument.hpp"
@@ -2276,6 +2279,256 @@ void test_editor_overlay() {
 }
 #endif
 
+[[nodiscard]] std::filesystem::path test_repo_root() {
+    return std::filesystem::path(__FILE__).parent_path().parent_path();
+}
+
+void test_png_codec() {
+    using namespace umbra::assets;
+
+    // 1) Bit-exact RGBA8 encode -> decode round-trip
+    constexpr uint32_t kW = 37u;
+    constexpr uint32_t kH = 29u;
+    std::vector<uint8_t> rgba(kW * kH * 4u, 0u);
+    for (uint32_t y = 0u; y < kH; ++y) {
+        for (uint32_t x = 0u; x < kW; ++x) {
+            const std::size_t idx = (static_cast<std::size_t>(y) * kW + x) * 4u;
+            rgba[idx + 0u] = static_cast<uint8_t>((x * 7u + y * 3u) & 0xFFu);
+            rgba[idx + 1u] = static_cast<uint8_t>((y * 11u + 23u) & 0xFFu);
+            rgba[idx + 2u] = static_cast<uint8_t>(((x ^ y) * 13u) & 0xFFu);
+            rgba[idx + 3u] = static_cast<uint8_t>((x + y) % 5u == 0u ? 0u : 255u);
+        }
+    }
+
+    const auto encoded = encode_png_rgba8(kW, kH, rgba);
+    UMBRA_CHECK(encoded.has_value());
+    if (encoded.has_value()) {
+        const auto decoded = load_png_from_memory(*encoded);
+        UMBRA_CHECK(decoded.has_value());
+        if (decoded.has_value()) {
+            UMBRA_CHECK(decoded->width == kW && decoded->height == kH);
+            UMBRA_CHECK(decoded->pixels == rgba);
+        }
+
+        // Corrupted CRC rejection
+        std::vector<uint8_t> bad_crc = *encoded;
+        if (bad_crc.size() > 30u) {
+            bad_crc[29u] ^= 0x5Au;
+            UMBRA_CHECK(!load_png_from_memory(bad_crc).has_value());
+        }
+    }
+
+    // 2) Real PNG decoding from repo asset (docs/images/baked_hunter_channels.png -> 672x588)
+    const std::filesystem::path real_png =
+        test_repo_root() / "docs" / "images" / "baked_hunter_channels.png";
+    UMBRA_CHECK(std::filesystem::exists(real_png));
+    const auto real_img = load_png_file(real_png.string());
+    UMBRA_CHECK(real_img.has_value());
+    if (real_img.has_value()) {
+        UMBRA_CHECK(real_img->width == 672u && real_img->height == 588u);
+        UMBRA_CHECK(real_img->pixels.size() == 672u * 588u * 4u);
+    }
+
+    // 3) 4-channel MultiLayerSprite25D PNG round-trip
+    const auto orig = umbra::art::ProceduralArtFactory::create_shadow_hunter_sprite(48u, 72u, 0.25f, true);
+    const std::filesystem::path prefix =
+        std::filesystem::temp_directory_path() / "umbra25d_test_sprite_png";
+    UMBRA_CHECK(save_multilayer_sprite_png(orig, prefix.string()).has_value());
+
+    const auto reloaded = load_multilayer_sprite_png(
+        prefix.string() + "_albedo.png",
+        prefix.string() + "_normal.png",
+        prefix.string() + "_drmo.png",
+        prefix.string() + "_emissive.png");
+    UMBRA_CHECK(reloaded.has_value());
+    if (reloaded.has_value()) {
+        UMBRA_CHECK(reloaded->valid());
+        UMBRA_CHECK(reloaded->width == orig.width && reloaded->height == orig.height);
+        std::size_t opaque = 0u;
+        for (const auto& px : reloaded->albedo_rgba) {
+            if (px.w > 0.5f) {
+                ++opaque;
+            }
+        }
+        UMBRA_CHECK(opaque > 250u);
+    }
+
+    std::error_code ec;
+    std::filesystem::remove(prefix.string() + "_albedo.png", ec);
+    std::filesystem::remove(prefix.string() + "_normal.png", ec);
+    std::filesystem::remove(prefix.string() + "_drmo.png", ec);
+    std::filesystem::remove(prefix.string() + "_emissive.png", ec);
+}
+
+void test_tiled_loader() {
+    using namespace umbra::scene;
+
+    const std::filesystem::path tmj_path =
+        test_repo_root() / "assets" / "scenes" / "sample_tiled_crypt.tmj";
+    UMBRA_CHECK(std::filesystem::exists(tmj_path));
+
+    const auto loaded = load_tiled_tmj_file(tmj_path.string());
+    UMBRA_CHECK(loaded.has_value());
+    if (!loaded.has_value()) {
+        return;
+    }
+    const SceneDescriptor& sc = *loaded;
+    UMBRA_CHECK(!sc.platforms.empty());
+    UMBRA_CHECK(!sc.slopes.empty());
+    UMBRA_CHECK(!sc.pillars.empty());
+    UMBRA_CHECK(!sc.lights.empty());
+    UMBRA_CHECK(!sc.enemies.empty());
+    UMBRA_CHECK(std::isfinite(sc.player_spawn.x) && std::isfinite(sc.player_spawn.y));
+
+#if defined(UMBRA_HAS_EDITOR) && UMBRA_HAS_EDITOR
+    umbra::editor::EditorDocument doc(sc);
+    const auto rep = doc.validate();
+    UMBRA_CHECK(rep.ok);
+    UMBRA_CHECK(rep.errors.empty());
+#endif
+}
+
+void test_bgm_streamer() {
+    using namespace umbra::audio;
+
+    // 1) Procedural gothic cathedral BGM: continuous loop + non-zero RMS + finite samples
+    BgmStreamer bgm(48000u);
+    bgm.set_volume(0.65f);
+    bgm.load_procedural_cathedral_bgm(48000u, 0.0f);
+    UMBRA_CHECK(bgm.is_playing());
+    UMBRA_CHECK(!bgm.track_name().empty());
+
+    std::vector<float> buf(2048u * 2u, 0.0f);
+    double sq_sum = 0.0;
+    bool all_finite = true;
+    for (int block = 0; block < 4; ++block) {
+        std::fill(buf.begin(), buf.end(), 0.0f);
+        bgm.mix_additive_stereo(buf, 48000u);
+        for (float s : buf) {
+            if (!std::isfinite(s)) {
+                all_finite = false;
+            }
+            sq_sum += static_cast<double>(s) * s;
+        }
+    }
+    const double rms = std::sqrt(sq_sum / static_cast<double>(buf.size() * 4u));
+    UMBRA_CHECK(all_finite);
+    UMBRA_CHECK(rms > 0.01);
+
+    // 2) Cross-fade to a temporary .wav track
+    std::vector<float> wav_lr(2400u * 2u, 0.0f);
+    for (std::size_t i = 0; i < 2400u; ++i) {
+        const float v = 0.4f * std::sin(static_cast<float>(i) * 0.08f);
+        wav_lr[i * 2u] = v;
+        wav_lr[i * 2u + 1u] = v;
+    }
+    const std::filesystem::path tmp_wav =
+        std::filesystem::temp_directory_path() / "umbra25d_test_bgm.wav";
+    UMBRA_CHECK(save_wav_16bit(tmp_wav.string(), wav_lr, 48000u, 2u).has_value());
+    UMBRA_CHECK(bgm.crossfade_to_track(tmp_wav.string(), 0.10f).has_value());
+
+    std::fill(buf.begin(), buf.end(), 0.0f);
+    bgm.mix_additive_stereo(buf, 48000u);
+    double fade_energy = 0.0;
+    for (float s : buf) {
+        fade_energy += static_cast<double>(s) * s;
+    }
+    UMBRA_CHECK(fade_energy > 0.01);
+    std::error_code ec;
+    std::filesystem::remove(tmp_wav, ec);
+
+    // 3) AudioDevice::attach_bgm mixing BGM + positional SFX together
+    PositionalMixer2D mixer;
+    const WavClip sfx = ProceduralSfxFactory::create_sword_slash(48000u);
+    UMBRA_CHECK(mixer.register_pcm_clip(0u, sfx.samples));
+    UMBRA_CHECK(mixer.submit(AudioCmd::set_listener(0.0f, 0.0f, 10.0f)));
+    UMBRA_CHECK(mixer.submit(AudioCmd::play_pcm(0u, 1.5f, 0.0f, 0.85f, 1.0f)));
+
+    AudioDeviceConfig dev_cfg{};
+    dev_cfg.sample_rate = 48000u;
+    dev_cfg.frames_per_buffer = 256u;
+    dev_cfg.prefer_null_device = true;
+    AudioDevice dev(mixer, dev_cfg);
+    dev.attach_bgm(&bgm);
+    UMBRA_CHECK(dev.attached_bgm() == &bgm);
+
+    std::vector<float> mixed_cap;
+    const uint32_t pumped = dev.pump_frames_deterministic(1024u, &mixed_cap);
+    UMBRA_CHECK(pumped == 1024u && mixed_cap.size() == 2048u);
+    double combined_energy = 0.0;
+    for (float s : mixed_cap) {
+        combined_energy += static_cast<double>(s) * s;
+    }
+    UMBRA_CHECK(combined_energy > 0.05);
+    dev.attach_bgm(nullptr);
+
+    // 4) Ogg support query & clean rejection of corrupted .ogg buffer
+#if defined(UMBRA_HAS_OGG) && UMBRA_HAS_OGG
+    UMBRA_CHECK(BgmStreamer::has_ogg_support());
+#endif
+    const std::array<uint8_t, 16> bad_ogg = {'O', 'g', 'g', 'S', 0xFF, 0xFE, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    UMBRA_CHECK(!bgm.load_ogg_from_memory(bad_ogg, "corrupt.ogg").has_value());
+}
+
+void test_hud_and_editor_rgba8() {
+    using namespace umbra::rhi;
+
+    constexpr uint32_t kW = 320u;
+    constexpr uint32_t kH = 180u;
+    std::vector<uint8_t> rgba(kW * kH * 4u, 0u);
+
+    HudState hud{};
+    hud.player_hp = 80.0f;
+    hud.player_max_hp = 100.0f;
+    hud.combo_count = 5u;
+    hud.perfect_dodges = 1u;
+    hud.room_name = "THRONE OF ASH";
+    hud.boss_active = true;
+    hud.boss_name = "ASHEN SOVEREIGN";
+    hud.boss_hp = 66.0f;
+    hud.boss_max_hp = 180.0f;
+    hud.boss_phase = 2u;
+    hud.banner_text = "ASHEN SOVEREIGN - PHASE II";
+    hud.banner_alpha = 1.0f;
+    hud.minimap_rooms = {
+        {0, 0, true, false, true, false, false},
+        {1, 0, true, false, true, true, false},
+        {2, 0, true, true, false, false, true}
+    };
+
+    HudRenderer::rasterize_rgba8(rgba, kW, kH, hud);
+    std::size_t transparent_px = 0u;
+    std::size_t hud_px = 0u;
+    for (std::size_t i = 3u; i < rgba.size(); i += 4u) {
+        if (rgba[i] == 0u) {
+            ++transparent_px;
+        } else {
+            ++hud_px;
+        }
+    }
+    UMBRA_CHECK(transparent_px > 10000u);
+    UMBRA_CHECK(hud_px > 2000u);
+
+#if defined(UMBRA_HAS_EDITOR) && UMBRA_HAS_EDITOR
+    std::fill(rgba.begin(), rgba.end(), uint8_t{0u});
+    const auto doc = umbra::editor::EditorDocument::make_gothic_cathedral_sample();
+    umbra::editor::EditorOverlayConfig cfg{};
+    cfg.viewport_world_height = 8.4f;
+    umbra::editor::EditorOverlay::rasterize_rgba8(rgba, kW, kH, doc, {0.0f, 0.0f}, cfg);
+    std::size_t ed_transparent = 0u;
+    std::size_t ed_opaque = 0u;
+    for (std::size_t i = 3u; i < rgba.size(); i += 4u) {
+        if (rgba[i] == 0u) {
+            ++ed_transparent;
+        } else {
+            ++ed_opaque;
+        }
+    }
+    UMBRA_CHECK(ed_transparent > 10000u);
+    UMBRA_CHECK(ed_opaque > 2000u);
+#endif
+}
+
 } // namespace
 
 int main() {
@@ -2314,6 +2567,10 @@ int main() {
 #endif
     test_game_systems();
     test_hud_renderer();
+    test_png_codec();
+    test_tiled_loader();
+    test_bgm_streamer();
+    test_hud_and_editor_rgba8();
 
     if (g_failures == 0) {
         std::cout << "[PASS] Umbra25D test suite passed (" << g_checks << " checks, 0 failures)\n";

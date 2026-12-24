@@ -42,9 +42,10 @@ constexpr ColorRgba lerp_color(ColorRgba a, ColorRgba b, float t) noexcept {
 }
 
 struct Canvas {
-    std::span<uint8_t> rgb8;
+    std::span<uint8_t> pixels;
     int32_t width = 0;
     int32_t height = 0;
+    uint32_t channels = 3U;
 
     void blend_pixel(int32_t x, int32_t y, ColorRgba col) const noexcept {
         if (x < 0 || y < 0 || x >= width || y >= height || col.a == 0U) {
@@ -53,18 +54,56 @@ struct Canvas {
         const std::size_t off =
             (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
              static_cast<std::size_t>(x)) *
-            3U;
-        if (col.a == 255U) {
-            rgb8[off + 0U] = col.r;
-            rgb8[off + 1U] = col.g;
-            rgb8[off + 2U] = col.b;
+            static_cast<std::size_t>(channels);
+
+        if (channels == 3U) {
+            if (col.a == 255U) {
+                pixels[off + 0U] = col.r;
+                pixels[off + 1U] = col.g;
+                pixels[off + 2U] = col.b;
+                return;
+            }
+            const uint32_t alpha = col.a;
+            const uint32_t inv_alpha = 255U - alpha;
+            pixels[off + 0U] = static_cast<uint8_t>((pixels[off + 0U] * inv_alpha + col.r * alpha + 127U) / 255U);
+            pixels[off + 1U] = static_cast<uint8_t>((pixels[off + 1U] * inv_alpha + col.g * alpha + 127U) / 255U);
+            pixels[off + 2U] = static_cast<uint8_t>((pixels[off + 2U] * inv_alpha + col.b * alpha + 127U) / 255U);
             return;
         }
-        const uint32_t alpha = col.a;
-        const uint32_t inv_alpha = 255U - alpha;
-        rgb8[off + 0U] = static_cast<uint8_t>((rgb8[off + 0U] * inv_alpha + col.r * alpha + 127U) / 255U);
-        rgb8[off + 1U] = static_cast<uint8_t>((rgb8[off + 1U] * inv_alpha + col.g * alpha + 127U) / 255U);
-        rgb8[off + 2U] = static_cast<uint8_t>((rgb8[off + 2U] * inv_alpha + col.b * alpha + 127U) / 255U);
+
+        // Exact Porter-Duff straight-alpha source-over for RGBA8 HUD overlay texture
+        if (col.a == 255U) {
+            pixels[off + 0U] = col.r;
+            pixels[off + 1U] = col.g;
+            pixels[off + 2U] = col.b;
+            pixels[off + 3U] = 255U;
+            return;
+        }
+        const uint32_t dst_a = pixels[off + 3U];
+        if (dst_a == 0U) {
+            pixels[off + 0U] = col.r;
+            pixels[off + 1U] = col.g;
+            pixels[off + 2U] = col.b;
+            pixels[off + 3U] = col.a;
+            return;
+        }
+
+        const uint32_t src_a = col.a;
+        const uint32_t inv_src_a = 255U - src_a;
+        const uint32_t dst_contrib = (dst_a * inv_src_a + 127U) / 255U;
+        const uint32_t out_a = std::min(255U, src_a + dst_contrib);
+        if (out_a == 0U) {
+            pixels[off + 3U] = 0U;
+            return;
+        }
+
+        pixels[off + 0U] = static_cast<uint8_t>(
+            std::min(255U, (col.r * src_a + pixels[off + 0U] * dst_contrib + out_a / 2U) / out_a));
+        pixels[off + 1U] = static_cast<uint8_t>(
+            std::min(255U, (col.g * src_a + pixels[off + 1U] * dst_contrib + out_a / 2U) / out_a));
+        pixels[off + 2U] = static_cast<uint8_t>(
+            std::min(255U, (col.b * src_a + pixels[off + 2U] * dst_contrib + out_a / 2U) / out_a));
+        pixels[off + 3U] = static_cast<uint8_t>(out_a);
     }
 
     void fill_rect(int32_t x, int32_t y, int32_t w, int32_t h, ColorRgba col) const noexcept {
@@ -750,7 +789,38 @@ void HudRenderer::composite_rgb8(
     const Canvas canvas{
         rgb8,
         static_cast<int32_t>(width),
-        static_cast<int32_t>(height)
+        static_cast<int32_t>(height),
+        3U
+    };
+    const int32_t scale = (height >= 960U) ? 3 : ((height >= 520U) ? 2 : 1);
+
+    draw_top_left_player_hud(canvas, hud, scale);
+    draw_top_right_minimap_hud(canvas, hud, scale);
+    draw_bottom_boss_bar(canvas, hud, scale);
+    draw_center_top_banner(canvas, hud, scale);
+}
+
+void HudRenderer::rasterize_rgba8(
+    std::span<uint8_t> rgba8,
+    uint32_t width,
+    uint32_t height,
+    const HudState& hud) noexcept {
+    if (width == 0U || height == 0U) {
+        return;
+    }
+    const std::size_t required =
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4U;
+    if (rgba8.size() < required) {
+        return;
+    }
+
+    std::fill_n(rgba8.data(), required, uint8_t{0});
+
+    const Canvas canvas{
+        rgba8,
+        static_cast<int32_t>(width),
+        static_cast<int32_t>(height),
+        4U
     };
     const int32_t scale = (height >= 960U) ? 3 : ((height >= 520U) ? 2 : 1);
 

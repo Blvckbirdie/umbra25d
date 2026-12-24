@@ -1,29 +1,118 @@
 #include "umbra/scripting/ScriptHost.hpp"
 
+#include "umbra/mem/Allocators.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <dlfcn.h>
 #include <unistd.h>
-#include <utility>
+#endif
 
 namespace umbra::scripting {
 
 namespace {
 
-inline constexpr std::size_t kStateAlign = 64u;
+inline constexpr std::size_t kStateAlign = umbra::mem::kCacheLineSize;
 std::atomic<std::uint64_t> g_shadow_copy_seq{1u};
 
-[[nodiscard]] constexpr std::size_t align_up_64(std::size_t value) noexcept {
-    constexpr std::size_t mask = kStateAlign - 1u;
-    return (value + mask) & ~mask;
+[[nodiscard]] std::uint64_t current_process_id() noexcept {
+#if defined(_WIN32)
+    return static_cast<std::uint64_t>(::GetCurrentProcessId());
+#else
+    return static_cast<std::uint64_t>(::getpid());
+#endif
 }
 
-[[nodiscard]] std::string make_shadow_copy_path() {
-    const auto pid = static_cast<std::uint64_t>(::getpid());
+[[nodiscard]] std::string make_shadow_copy_path(const std::string& source_path) {
+    std::error_code ec;
+    std::filesystem::path temp_dir = std::filesystem::temp_directory_path(ec);
+    if (ec || temp_dir.empty()) {
+        temp_dir = std::filesystem::path(".");
+    }
+
+    std::string ext = std::filesystem::path(source_path).extension().string();
+    if (ext.empty()) {
+#if defined(_WIN32)
+        ext = ".dll";
+#else
+        ext = ".so";
+#endif
+    }
+
+    const std::uint64_t pid = current_process_id();
     const std::uint64_t seq = g_shadow_copy_seq.fetch_add(1u, std::memory_order_relaxed);
-    return "/tmp/umbra_hot_" + std::to_string(pid) + "_" + std::to_string(seq) + ".so";
+    const std::string filename = "umbra_hot_" + std::to_string(pid) + "_" + std::to_string(seq) + ext;
+    return (temp_dir / filename).string();
+}
+
+[[nodiscard]] void* open_dynamic_library(const std::string& path, std::string& out_error) {
+#if defined(_WIN32)
+    HMODULE mod = ::LoadLibraryA(path.c_str());
+    if (mod == nullptr) {
+        out_error = "LoadLibraryA failed (Win32 error " + std::to_string(::GetLastError()) + ")";
+        return nullptr;
+    }
+    return static_cast<void*>(mod);
+#else
+    (void)::dlerror();
+    void* mod = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (mod == nullptr) {
+        const char* err = ::dlerror();
+        out_error = err != nullptr ? std::string(err) : "dlopen failed";
+    }
+    return mod;
+#endif
+}
+
+[[nodiscard]] UmbraGetModuleApiFn resolve_entry_symbol(void* handle, std::string& out_error) {
+#if defined(_WIN32)
+    FARPROC raw_sym = ::GetProcAddress(static_cast<HMODULE>(handle), kScriptEntrySymbol);
+    if (raw_sym == nullptr) {
+        out_error = "Missing symbol umbra_get_module_api (Win32 error " +
+                    std::to_string(::GetLastError()) + ")";
+        return nullptr;
+    }
+    UmbraGetModuleApiFn get_api = nullptr;
+    static_assert(sizeof(get_api) == sizeof(raw_sym));
+    std::memcpy(&get_api, &raw_sym, sizeof(get_api));
+    return get_api;
+#else
+    (void)::dlerror();
+    void* raw_sym = ::dlsym(handle, kScriptEntrySymbol);
+    if (raw_sym == nullptr) {
+        const char* err = ::dlerror();
+        out_error = err != nullptr ? std::string(err) : "Missing symbol umbra_get_module_api";
+        return nullptr;
+    }
+    UmbraGetModuleApiFn get_api = nullptr;
+    static_assert(sizeof(get_api) == sizeof(raw_sym));
+    std::memcpy(&get_api, &raw_sym, sizeof(get_api));
+    return get_api;
+#endif
+}
+
+void close_dynamic_library(void* handle) noexcept {
+    if (handle == nullptr) {
+        return;
+    }
+#if defined(_WIN32)
+    (void)::FreeLibrary(static_cast<HMODULE>(handle));
+#else
+    (void)::dlclose(handle);
+#endif
 }
 
 } // namespace
@@ -130,7 +219,7 @@ void HotReloadModule::unload() {
         api_->on_shutdown(state_arena_);
     }
     if (handle_ != nullptr) {
-        (void)::dlclose(handle_);
+        close_dynamic_library(handle_);
         handle_ = nullptr;
     }
     api_ = nullptr;
@@ -159,7 +248,7 @@ bool HotReloadModule::load_internal(
     const auto src_mtime = std::filesystem::last_write_time(so_path, ec);
     const bool valid_mtime = !ec;
 
-    const std::string new_shadow = make_shadow_copy_path();
+    const std::string new_shadow = make_shadow_copy_path(so_path);
     ec.clear();
     if (!std::filesystem::copy_file(
             so_path,
@@ -172,33 +261,23 @@ bool HotReloadModule::load_internal(
         return false;
     }
 
-    (void)::dlerror();
-    void* new_handle = ::dlopen(new_shadow.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* new_handle = open_dynamic_library(new_shadow, last_error_);
     if (new_handle == nullptr) {
-        const char* err = ::dlerror();
-        last_error_ = err != nullptr ? std::string(err) : "dlopen failed";
         cleanup_shadow_file(new_shadow);
         return false;
     }
 
-    (void)::dlerror();
-    void* raw_sym = ::dlsym(new_handle, kScriptEntrySymbol);
-    if (raw_sym == nullptr) {
-        const char* err = ::dlerror();
-        last_error_ = err != nullptr ? std::string(err) : "Missing symbol umbra_get_module_api";
-        (void)::dlclose(new_handle);
+    const UmbraGetModuleApiFn get_api = resolve_entry_symbol(new_handle, last_error_);
+    if (get_api == nullptr) {
+        close_dynamic_library(new_handle);
         cleanup_shadow_file(new_shadow);
         return false;
     }
 
-    UmbraGetModuleApiFn get_api = nullptr;
-    static_assert(sizeof(get_api) == sizeof(raw_sym));
-    std::memcpy(&get_api, &raw_sym, sizeof(get_api));
-
-    const UmbraGameModuleAPI* new_api = get_api != nullptr ? get_api() : nullptr;
+    const UmbraGameModuleAPI* new_api = get_api();
     if (new_api == nullptr) {
         last_error_ = "umbra_get_module_api() returned nullptr";
-        (void)::dlclose(new_handle);
+        close_dynamic_library(new_handle);
         cleanup_shadow_file(new_shadow);
         return false;
     }
@@ -206,21 +285,21 @@ bool HotReloadModule::load_internal(
     if (new_api->abi_version != kScriptAbiVersion) {
         last_error_ = "ABI version mismatch: expected " + std::to_string(kScriptAbiVersion) +
                       ", got " + std::to_string(new_api->abi_version);
-        (void)::dlclose(new_handle);
+        close_dynamic_library(new_handle);
         cleanup_shadow_file(new_shadow);
         return false;
     }
 
     if (!ensure_state_arena(new_api->state_size, is_reload)) {
         last_error_ = "Failed to allocate 64B-aligned persistent state arena";
-        (void)::dlclose(new_handle);
+        close_dynamic_library(new_handle);
         cleanup_shadow_file(new_shadow);
         return false;
     }
 
-    // Commit swap: close old handle and delete previous shadow copy.
+    // Commit swap: close old handle BEFORE deleting previous shadow copy (required on Windows).
     if (handle_ != nullptr) {
-        (void)::dlclose(handle_);
+        close_dynamic_library(handle_);
     }
     cleanup_shadow_file(shadow_path_);
 
@@ -268,8 +347,8 @@ bool HotReloadModule::ensure_state_arena(std::uint32_t required_size, bool prese
         return true;
     }
 
-    const std::size_t new_cap = align_up_64(std::max<std::size_t>(req, kStateAlign));
-    auto* new_arena = static_cast<std::byte*>(std::aligned_alloc(kStateAlign, new_cap));
+    const std::size_t new_cap = umbra::mem::align_up(std::max<std::size_t>(req, kStateAlign), kStateAlign);
+    auto* new_arena = static_cast<std::byte*>(umbra::mem::aligned_alloc_bytes(kStateAlign, new_cap));
     if (new_arena == nullptr) {
         return false;
     }
@@ -280,7 +359,7 @@ bool HotReloadModule::ensure_state_arena(std::uint32_t required_size, bool prese
         std::memcpy(new_arena, state_arena_, copy_bytes);
     }
 
-    std::free(state_arena_);
+    umbra::mem::aligned_free_bytes(state_arena_);
     state_arena_ = new_arena;
     state_size_ = req;
     state_capacity_ = new_cap;
@@ -288,7 +367,7 @@ bool HotReloadModule::ensure_state_arena(std::uint32_t required_size, bool prese
 }
 
 void HotReloadModule::free_state_arena() noexcept {
-    std::free(state_arena_);
+    umbra::mem::aligned_free_bytes(state_arena_);
     state_arena_ = nullptr;
     state_size_ = 0u;
     state_capacity_ = 0u;

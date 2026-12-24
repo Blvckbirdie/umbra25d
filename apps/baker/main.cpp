@@ -3,6 +3,7 @@
 #include "umbra/art/SkinnedAnimator.hpp"
 #include "umbra/assets/GltfLoader.hpp"
 #include "umbra/assets/GltfModel.hpp"
+#include "umbra/assets/PngCodec.hpp"
 #include "umbra/math/Math.hpp"
 #include "umbra/rhi/Rhi.hpp"
 
@@ -74,6 +75,7 @@ int main(int argc, char** argv) {
     uint32_t supersample = 2u;
     umbra::rhi::BackendKind backend_kind = umbra::rhi::BackendKind::Auto;
     std::string out_prefix = "build/baked_hunter";
+    std::string png_prefix;
     std::string showcase_out = "build/hybrid_3d_vs_baked.ppm";
 
     for (int i = 1; i < argc; ++i) {
@@ -94,6 +96,8 @@ int main(int argc, char** argv) {
             (void)parse_u32(arg.substr(14), supersample);
         } else if (arg.starts_with("--out-prefix=")) {
             out_prefix = std::string(arg.substr(13));
+        } else if (arg.starts_with("--png-prefix=")) {
+            png_prefix = std::string(arg.substr(13));
         } else if (arg.starts_with("--showcase-out=")) {
             showcase_out = std::string(arg.substr(15));
         } else if (arg.starts_with("--backend=")) {
@@ -111,6 +115,7 @@ int main(int argc, char** argv) {
                 << "                   [--clip=1] [--frames=6] [--width=112] [--height=144]\n"
                 << "                   [--supersample=2] [--backend=auto|vulkan|headless]\n"
                 << "                   [--out-prefix=build/baked_hunter]\n"
+                << "                   [--png-prefix=build/baked_hunter_png]\n"
                 << "                   [--showcase-out=build/hybrid_3d_vs_baked.ppm]\n";
             return 0;
         }
@@ -174,6 +179,14 @@ int main(int argc, char** argv) {
     if (!umbra::art::Baker3Dto25D::export_sheet_channels_ppm(sheet, out_prefix)) {
         std::cerr << "[ERROR] Failed to export baked sprite sheet channels with prefix: " << out_prefix << '\n';
         return 1;
+    }
+    if (!png_prefix.empty()) {
+        ensure_parent_dir(png_prefix + "_albedo.png");
+        if (const auto pres = umbra::assets::save_multilayer_sprite_png(sheet.atlas, png_prefix);
+            !pres.has_value()) {
+            std::cerr << "[ERROR] Failed to export baked PNG channels: " << pres.error() << '\n';
+            return 1;
+        }
     }
 
     // 3) Side-by-side 960x540 Gothic Showcase: Live 3D glTF Skinned (left) vs Baked 2.5D Sprite (right)
@@ -326,6 +339,9 @@ int main(int argc, char** argv) {
               << "\" (" << sheet.frame_count << " frames @ " << sheet.frame_width << "x" << sheet.frame_height
               << ", SS=" << supersample << "x, time=" << std::fixed << std::setprecision(2) << bake_ms << " ms)\n";
     std::cout << "  Sheet Outputs  : " << out_prefix << "_{albedo,normal,drmo,emissive}.ppm + _sockets.json\n";
+    if (!png_prefix.empty()) {
+        std::cout << "  PNG Outputs    : " << png_prefix << "_{albedo,normal,drmo,emissive}.png\n";
+    }
     std::cout << "  Showcase PPM   : " << showcase_out << " (960x540, frame=" << climax_frame
               << ", t=" << std::setprecision(3) << climax_time << "s)\n";
     std::cout << "  Render Stats   : draw_calls=" << rstats.draw_calls

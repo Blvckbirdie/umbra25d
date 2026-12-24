@@ -12,10 +12,18 @@ set_property(CACHE UMBRA_ENABLE_GLFW PROPERTY STRINGS "AUTO" "ON" "OFF")
 set(UMBRA_ENABLE_ALSA "AUTO" CACHE STRING "Enable ALSA audio output backend: AUTO, ON, OFF")
 set_property(CACHE UMBRA_ENABLE_ALSA PROPERTY STRINGS "AUTO" "ON" "OFF")
 
+set(UMBRA_ENABLE_OGG "AUTO" CACHE STRING "Enable Ogg Vorbis BGM streaming backend: AUTO, ON, OFF")
+set_property(CACHE UMBRA_ENABLE_OGG PROPERTY STRINGS "AUTO" "ON" "OFF")
+
+set(UMBRA_ENABLE_IMGUI "AUTO" CACHE STRING "Enable optional Dear ImGui editor backend: AUTO, ON, OFF")
+set_property(CACHE UMBRA_ENABLE_IMGUI PROPERTY STRINGS "AUTO" "ON" "OFF")
+
 string(TOUPPER "${UMBRA_ENABLE_VULKAN}" _umbra_vk_opt)
 string(TOUPPER "${UMBRA_ENABLE_SDL_GPU}" _umbra_sdl_opt)
 string(TOUPPER "${UMBRA_ENABLE_GLFW}" _umbra_glfw_opt)
 string(TOUPPER "${UMBRA_ENABLE_ALSA}" _umbra_alsa_opt)
+string(TOUPPER "${UMBRA_ENABLE_OGG}" _umbra_ogg_opt)
+string(TOUPPER "${UMBRA_ENABLE_IMGUI}" _umbra_imgui_opt)
 
 if(NOT _umbra_vk_opt MATCHES "^(AUTO|ON|OFF)$")
   message(FATAL_ERROR "Umbra25D: Invalid UMBRA_ENABLE_VULKAN='${UMBRA_ENABLE_VULKAN}'. Expected AUTO, ON, or OFF.")
@@ -33,7 +41,20 @@ if(NOT _umbra_alsa_opt MATCHES "^(AUTO|ON|OFF)$")
   message(FATAL_ERROR "Umbra25D: Invalid UMBRA_ENABLE_ALSA='${UMBRA_ENABLE_ALSA}'. Expected AUTO, ON, or OFF.")
 endif()
 
+if(NOT _umbra_ogg_opt MATCHES "^(AUTO|ON|OFF)$")
+  message(FATAL_ERROR "Umbra25D: Invalid UMBRA_ENABLE_OGG='${UMBRA_ENABLE_OGG}'. Expected AUTO, ON, or OFF.")
+endif()
+
+if(NOT _umbra_imgui_opt MATCHES "^(AUTO|ON|OFF)$")
+  message(FATAL_ERROR "Umbra25D: Invalid UMBRA_ENABLE_IMGUI='${UMBRA_ENABLE_IMGUI}'. Expected AUTO, ON, or OFF.")
+endif()
+
 add_library(umbra_backends INTERFACE)
+
+# Windows native audio backend (WinMM)
+if(WIN32)
+  target_link_libraries(umbra_backends INTERFACE winmm)
+endif()
 
 # Vulkan backend detection
 set(UMBRA_HAS_VULKAN 0)
@@ -105,9 +126,56 @@ if(NOT _umbra_alsa_opt STREQUAL "OFF")
   endif()
 endif()
 
+# Ogg Vorbis streaming backend detection (pkg-config vorbisfile with CMake fallback)
+set(UMBRA_HAS_OGG 0)
+if(NOT _umbra_ogg_opt STREQUAL "OFF")
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(VORBISFILE QUIET IMPORTED_TARGET vorbisfile)
+    if(VORBISFILE_FOUND AND TARGET PkgConfig::VORBISFILE)
+      set(UMBRA_HAS_OGG 1)
+      target_link_libraries(umbra_backends INTERFACE PkgConfig::VORBISFILE)
+    endif()
+  endif()
+
+  if(UMBRA_HAS_OGG EQUAL 0)
+    find_package(Vorbis QUIET)
+    if(Vorbis_FOUND)
+      if(TARGET Vorbis::vorbisfile)
+        set(UMBRA_HAS_OGG 1)
+        target_link_libraries(umbra_backends INTERFACE Vorbis::vorbisfile)
+      elseif(Vorbis_vorbisfile_LIBRARY)
+        set(UMBRA_HAS_OGG 1)
+        target_include_directories(umbra_backends INTERFACE ${Vorbis_INCLUDE_DIRS})
+        target_link_libraries(umbra_backends INTERFACE ${Vorbis_vorbisfile_LIBRARY})
+      endif()
+    endif()
+  endif()
+
+  if(UMBRA_HAS_OGG EQUAL 0 AND _umbra_ogg_opt STREQUAL "ON")
+    message(FATAL_ERROR "Umbra25D: UMBRA_ENABLE_OGG=ON, but libvorbisfile (Ogg Vorbis) was not found.")
+  endif()
+endif()
+
+# Optional Dear ImGui backend detection
+set(UMBRA_HAS_IMGUI 0)
+if(NOT _umbra_imgui_opt STREQUAL "OFF")
+  find_package(imgui QUIET)
+  if(imgui_FOUND)
+    set(UMBRA_HAS_IMGUI 1)
+    if(TARGET imgui::imgui)
+      target_link_libraries(umbra_backends INTERFACE imgui::imgui)
+    endif()
+  elseif(_umbra_imgui_opt STREQUAL "ON")
+    message(FATAL_ERROR "Umbra25D: UMBRA_ENABLE_IMGUI=ON, but imgui package was not found.")
+  endif()
+endif()
+
 target_compile_definitions(umbra_backends INTERFACE
   UMBRA_HAS_VULKAN=${UMBRA_HAS_VULKAN}
   UMBRA_HAS_SDL_GPU=${UMBRA_HAS_SDL_GPU}
   UMBRA_HAS_GLFW=${UMBRA_HAS_GLFW}
   UMBRA_HAS_ALSA=${UMBRA_HAS_ALSA}
+  UMBRA_HAS_OGG=${UMBRA_HAS_OGG}
+  UMBRA_HAS_IMGUI=${UMBRA_HAS_IMGUI}
 )

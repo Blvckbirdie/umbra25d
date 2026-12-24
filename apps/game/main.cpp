@@ -3,6 +3,7 @@
 #include "umbra/assets/GltfLoader.hpp"
 #include "umbra/audio/Audio2D.hpp"
 #include "umbra/audio/AudioDevice.hpp"
+#include "umbra/audio/BgmStreamer.hpp"
 #include "umbra/audio/WavLoader.hpp"
 #include "umbra/combat/Combat2D.hpp"
 #include "umbra/core/EngineLoop.hpp"
@@ -18,6 +19,7 @@
 #include "umbra/rhi/Rhi.hpp"
 #include "umbra/rhi/VulkanSwapchain.hpp"
 #include "umbra/scene/SceneSerializer.hpp"
+#include "umbra/scene/TiledLoader.hpp"
 #include "umbra/scripting/ScriptHost.hpp"
 
 #include <algorithm>
@@ -218,6 +220,7 @@ int main(int argc, char** argv) {
     bool vsync = true;
     bool explicit_scene = false;
     std::string scene_path;
+    std::string bgm_path;
     std::string out_frame_path;
     std::string out_wav_path;
     std::string save_out_path;
@@ -238,6 +241,8 @@ int main(int argc, char** argv) {
         } else if (arg.starts_with("--scene=")) {
             scene_path = std::string(arg.substr(8));
             explicit_scene = true;
+        } else if (arg.starts_with("--bgm=")) {
+            bgm_path = std::string(arg.substr(6));
         } else if (arg.starts_with("--vsync=")) {
             vsync = (arg.substr(8) != "off");
         } else if (arg.starts_with("--backend=")) {
@@ -253,10 +258,10 @@ int main(int argc, char** argv) {
         } else if (arg == "--help" || arg == "-h") {
             std::cout
                 << "Usage: umbra_game [--headless] [--frames=120] [--room=0|1|2]\n"
-                << "                  [--scene=path.uscene] [--vsync=on|off]\n"
-                << "                  [--backend=auto|vulkan|headless] [--module=path.so]\n"
-                << "                  [--out-frame=frame.ppm] [--out-wav=audio.wav]\n"
-                << "                  [--save-out=campaign.usave]\n";
+                << "                  [--scene=path.uscene|.tmj|.json] [--bgm=path.ogg|.wav]\n"
+                << "                  [--vsync=on|off] [--backend=auto|vulkan|headless]\n"
+                << "                  [--module=path.so] [--out-frame=frame.ppm]\n"
+                << "                  [--out-wav=audio.wav] [--save-out=campaign.usave]\n";
             return 0;
         }
     }
@@ -291,7 +296,11 @@ int main(int argc, char** argv) {
         for (const std::string& cand : candidates) {
             const std::string resolved = resolve_asset_path(cand);
             if (!resolved.empty() && std::filesystem::exists(resolved)) {
-                if (const auto res = umbra::scene::load_scene_file(resolved); res.has_value()) {
+                const bool is_tiled = resolved.ends_with(".tmj") || resolved.ends_with(".json");
+                const auto res = is_tiled
+                    ? umbra::scene::load_tiled_tmj_file(resolved)
+                    : umbra::scene::load_scene_file(resolved);
+                if (res.has_value()) {
                     return {*res, true};
                 }
             }
@@ -305,7 +314,7 @@ int main(int argc, char** argv) {
     umbra::platform::WindowDesc win_desc{};
     win_desc.width = force_headless ? 960u : 1280u;
     win_desc.height = force_headless ? 540u : 720u;
-    win_desc.title = "Umbra25D v1.0.0 — " + world_map.current_room().name;
+    win_desc.title = "Umbra25D v1.1.0 — " + world_map.current_room().name;
     win_desc.vsync = vsync;
     auto window = umbra::platform::create_window(win_desc, force_headless);
     if (!window) {
@@ -351,11 +360,23 @@ int main(int argc, char** argv) {
         (void)mixer.register_pcm_clip(id, sfx_clips[id].samples);
     }
 
+    umbra::audio::BgmStreamer bgm(kSampleRate);
+    bgm.set_volume(0.45f);
+    if (!bgm_path.empty()) {
+        const std::string resolved_bgm = resolve_asset_path(bgm_path);
+        if (const auto bres = bgm.load_file(resolved_bgm, 0.0f); !bres.has_value()) {
+            bgm.load_procedural_cathedral_bgm(kSampleRate, 0.0f);
+        }
+    } else {
+        bgm.load_procedural_cathedral_bgm(kSampleRate, 0.0f);
+    }
+
     umbra::audio::AudioDeviceConfig audio_cfg{};
     audio_cfg.sample_rate = kSampleRate;
     audio_cfg.frames_per_buffer = 256u;
     audio_cfg.prefer_null_device = window->is_headless() || !using_swapchain;
     umbra::audio::AudioDevice audio_device(mixer, audio_cfg);
+    audio_device.attach_bgm(&bgm);
     if (!window->is_headless() && using_swapchain) {
         (void)audio_device.start();
     }
@@ -1017,7 +1038,8 @@ int main(int argc, char** argv) {
         const bool is_last_headless = window->is_headless() && (frames_executed + 1u == target_frames);
         if (using_swapchain) {
             auto rscene = build_render_scene();
-            (void)swapchain_renderer.render_and_present(rscene);
+            const umbra::rhi::HudState live_hud = build_hud_state();
+            (void)swapchain_renderer.render_and_present(rscene, &live_hud);
             last_render_stats = swapchain_renderer.stats();
         } else if (!window->is_headless() || is_last_headless) {
             auto rscene = build_render_scene();
@@ -1031,6 +1053,7 @@ int main(int argc, char** argv) {
     if (audio_device.is_running()) {
         audio_device.stop();
     }
+    audio_device.attach_bgm(nullptr);
 
     // 8) Export HUD-composited PPM frame if requested
     bool frame_saved = false;
@@ -1092,12 +1115,13 @@ int main(int argc, char** argv) {
                         : (offscreen_backend ? offscreen_backend->backend_name() : "None");
 
     std::cout << "========================================================================\n";
-    std::cout << "Umbra25D Game Runtime (v1.0.0 — Campaign + Hot-Reload + Boss + HUD)\n";
+    std::cout << "Umbra25D Game Runtime (v1.1.0 — BGM + Tiled + Live vk_hud + Boss + Save)\n";
     std::cout << "  Window Backend : " << window->backend_name()
               << " (" << window->framebuffer_width() << "x" << window->framebuffer_height() << ")\n";
     std::cout << "  Render Backend : " << render_backend_name << '\n';
     std::cout << "  Audio Backend  : " << audio_device.backend_name()
-              << " (" << audio_device.frames_mixed() << " stereo frames @ " << kSampleRate << " Hz)\n";
+              << " (" << audio_device.frames_mixed() << " stereo frames @ " << kSampleRate
+              << " Hz, BGM=\"" << bgm.track_name() << "\")\n";
     std::cout << "  Script Module  : " << (script_module.is_loaded() ? script_module.module_name() : "none")
               << " (logs=" << script_ctx.script_logs << ", banner=\"" << banner_text << "\")\n";
     std::cout << "  Campaign Room  : [" << world_map.current_room_id() << "] "

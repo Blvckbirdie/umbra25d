@@ -1,4 +1,4 @@
-name: Umbra25D Release (Linux x86_64)
+name: Umbra25D Release (Linux x86_64 + Windows x64)
 
 on:
   push:
@@ -7,29 +7,31 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g., v1.0.0)'
+        description: 'Release tag (e.g., v1.1.0)'
         required: true
-        default: 'v1.0.0'
+        default: 'v1.1.0'
         type: string
 
 permissions:
   contents: write
 
 jobs:
-  package-and-release:
-    name: Build, Package & Publish Release
+  build-linux:
+    name: Build & Package (Linux x86_64)
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.pkg.outputs.tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install C++23, CMake, Ninja & Vulkan 1.3 toolchain
+      - name: Install C++23, CMake, Ninja, Vulkan 1.3 & Audio toolchain
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             g++ cmake ninja-build ccache pkg-config \
             libvulkan-dev glslang-tools spirv-tools mesa-vulkan-drivers \
-            libglfw3-dev libasound2-dev
+            libglfw3-dev libasound2-dev libvorbis-dev
 
       - name: Configure & Build Release (Vulkan 1.3 + SPIR-V)
         run: |
@@ -39,7 +41,7 @@ jobs:
       - name: Run CTest Suite (Release)
         run: ctest --preset release --output-on-failure
 
-      - name: Package Tarball & SHA256SUMS
+      - name: Package Linux Tarball (.tar.gz)
         id: pkg
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -69,28 +71,119 @@ jobs:
           cp README.md LICENSE "${STAGE_DIR}/"
 
           tar -C dist -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
-          (cd dist && sha256sum "${PKG_NAME}.tar.gz" > SHA256SUMS.txt)
+          ls -lh "dist/${PKG_NAME}.tar.gz"
 
-          echo "tarball=dist/${PKG_NAME}.tar.gz" >> "$GITHUB_OUTPUT"
-          echo "checksums=dist/SHA256SUMS.txt" >> "$GITHUB_OUTPUT"
+      - name: Upload Linux Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: dist/umbra25d-*-linux-x86_64.tar.gz
+          retention-days: 1
+
+  build-windows:
+    name: Build & Package (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Ensure Ninja is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y --no-progress
+          }
+
+      - name: Configure & Build Release (MSVC x64 + Ninja)
+        shell: pwsh
+        run: |
+          cmake -S . -B build/win-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/win-release
+
+      - name: Run CTest Suite (Windows Release)
+        shell: pwsh
+        run: ctest --test-dir build/win-release --output-on-failure
+
+      - name: Package Windows Archive (.zip)
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $TAG = "${{ inputs.tag }}"
+          } else {
+            $TAG = "$env:GITHUB_REF_NAME"
+          }
+
+          $PKG_NAME = "umbra25d-$TAG-windows-x64"
+          $STAGE_DIR = "dist/$PKG_NAME"
+          New-Item -ItemType Directory -Force -Path "$STAGE_DIR/assets/scenes" | Out-Null
+
+          foreach ($bin in @("umbra_sandbox.exe", "umbra_baker.exe", "umbra_editor_cli.exe", "umbra_bench.exe", "umbra_game.exe", "umbra_sample_module.dll")) {
+            $src = "build/win-release/$bin"
+            if (Test-Path $src) {
+              Copy-Item $src -Destination "$STAGE_DIR/"
+            }
+          }
+
+          if (Test-Path "build/win-release/shaders/*.spv") {
+            New-Item -ItemType Directory -Force -Path "$STAGE_DIR/shaders" | Out-Null
+            Copy-Item "build/win-release/shaders/*.spv" -Destination "$STAGE_DIR/shaders/"
+          }
+
+          Copy-Item "assets/scenes/*.uscene" -Destination "$STAGE_DIR/assets/scenes/"
+          Copy-Item "README.md", "LICENSE" -Destination "$STAGE_DIR/"
+
+          Compress-Archive -Path "$STAGE_DIR" -DestinationPath "dist/$PKG_NAME.zip" -Force
+          Get-Item "dist/$PKG_NAME.zip" | Format-Table Name, Length
+
+      - name: Upload Windows Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: dist/umbra25d-*-windows-x64.zip
+          retention-days: 1
+
+  publish-release:
+    name: Publish Dual-Platform GitHub Release
+    runs-on: ubuntu-24.04
+    needs: [build-linux, build-windows]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Linux & Windows Release Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate Combined SHA256SUMS.txt
+        run: |
+          (cd dist && sha256sum umbra25d-*.tar.gz umbra25d-*.zip > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.pkg.outputs.tag }}
-          TARBALL: ${{ steps.pkg.outputs.tarball }}
-          CHECKSUMS: ${{ steps.pkg.outputs.checksums }}
+          TAG: ${{ needs.build-linux.outputs.tag }}
         run: |
+          LINUX_PKG="dist/umbra25d-${TAG}-linux-x86_64.tar.gz"
+          WIN_PKG="dist/umbra25d-${TAG}-windows-x64.zip"
+          CHECKSUMS="dist/SHA256SUMS.txt"
+
           if [ "${{ github.event_name }}" = "push" ]; then
-            gh release create "$TAG" "$TARBALL" "$CHECKSUMS" \
+            gh release create "$TAG" "$LINUX_PKG" "$WIN_PKG" "$CHECKSUMS" \
               --title "Umbra25D ${TAG}" \
               --generate-notes \
               --verify-tag \
-            || gh release upload "$TAG" "$TARBALL" "$CHECKSUMS" --clobber
+            || gh release upload "$TAG" "$LINUX_PKG" "$WIN_PKG" "$CHECKSUMS" --clobber
           else
-            gh release create "$TAG" "$TARBALL" "$CHECKSUMS" \
+            gh release create "$TAG" "$LINUX_PKG" "$WIN_PKG" "$CHECKSUMS" \
               --title "Umbra25D ${TAG}" \
               --generate-notes \
-            || gh release upload "$TAG" "$TARBALL" "$CHECKSUMS" --clobber
+            || gh release upload "$TAG" "$LINUX_PKG" "$WIN_PKG" "$CHECKSUMS" --clobber
           fi

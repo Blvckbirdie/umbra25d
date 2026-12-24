@@ -13,6 +13,10 @@
 #include <type_traits>
 #include <utility>
 
+#if defined(_WIN32)
+#include <malloc.h>
+#endif
+
 namespace umbra::mem {
 
 inline constexpr std::size_t kCacheLineSize = 64u;
@@ -29,19 +33,44 @@ inline constexpr std::size_t kCacheLineSize = 64u;
     return (value + mask) & ~mask;
 }
 
+[[nodiscard]] inline void* aligned_alloc_bytes(std::size_t alignment, std::size_t size) noexcept {
+    if (size == 0u) {
+        return nullptr;
+    }
+    const std::size_t eff_align = alignment < alignof(void*) ? alignof(void*) : alignment;
+    assert(is_power_of_two(eff_align) && "aligned_alloc_bytes alignment must be a power of two");
+    const std::size_t aligned_size = align_up(size, eff_align);
+#if defined(_WIN32)
+    return ::_aligned_malloc(aligned_size, eff_align);
+#else
+    return std::aligned_alloc(eff_align, aligned_size);
+#endif
+}
+
+inline void aligned_free_bytes(void* ptr) noexcept {
+    if (ptr == nullptr) {
+        return;
+    }
+#if defined(_WIN32)
+    ::_aligned_free(ptr);
+#else
+    std::free(ptr);
+#endif
+}
+
 class FrameArena {
 public:
     explicit FrameArena(std::size_t capacity_bytes = 4u * 1024u * 1024u) noexcept
         : capacity_(align_up(std::max<std::size_t>(capacity_bytes, kCacheLineSize), kCacheLineSize)) {
         for (std::size_t i = 0u; i < buffers_.size(); ++i) {
-            buffers_[i] = static_cast<std::byte*>(std::aligned_alloc(kCacheLineSize, capacity_));
+            buffers_[i] = static_cast<std::byte*>(aligned_alloc_bytes(kCacheLineSize, capacity_));
             offsets_[i] = 0u;
         }
     }
 
     ~FrameArena() noexcept {
         for (std::byte* ptr : buffers_) {
-            std::free(ptr);
+            aligned_free_bytes(ptr);
         }
     }
 
@@ -64,7 +93,7 @@ public:
     FrameArena& operator=(FrameArena&& other) noexcept {
         if (this != &other) {
             for (std::byte* ptr : buffers_) {
-                std::free(ptr);
+                aligned_free_bytes(ptr);
             }
             buffers_ = other.buffers_;
             offsets_ = other.offsets_;
@@ -170,7 +199,7 @@ public:
         }
         assert(capacity_ <= static_cast<std::size_t>(kInvalidIndex) && "PoolAllocator capacity exceeds 32-bit index range");
         const std::size_t total_bytes = align_up(capacity_ * kBlockStride, kBufferAlign);
-        buffer_ = static_cast<std::byte*>(std::aligned_alloc(kBufferAlign, total_bytes));
+        buffer_ = static_cast<std::byte*>(aligned_alloc_bytes(kBufferAlign, total_bytes));
         if (buffer_ == nullptr) {
             capacity_ = 0u;
             return;
@@ -179,7 +208,7 @@ public:
     }
 
     ~PoolAllocator() noexcept {
-        std::free(buffer_);
+        aligned_free_bytes(buffer_);
     }
 
     PoolAllocator(const PoolAllocator&) = delete;
@@ -198,7 +227,7 @@ public:
 
     PoolAllocator& operator=(PoolAllocator&& other) noexcept {
         if (this != &other) {
-            std::free(buffer_);
+            aligned_free_bytes(buffer_);
             buffer_ = other.buffer_;
             capacity_ = other.capacity_;
             active_count_ = other.active_count_;

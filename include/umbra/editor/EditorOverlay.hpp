@@ -30,6 +30,16 @@ public:
         umbra::math::Vec2 camera_pos,
         const EditorOverlayConfig& cfg = {});
 
+    /// Rasteriza o HUD e os gizmos do editor em um buffer RGBA8 transparente (alpha=0 onde não há UI/gizmo),
+    /// pronto para upload direto como custom_rgba8_overlay no Passe 5 vk_hud do VulkanWindowRenderer.
+    static void rasterize_rgba8(
+        std::span<uint8_t> rgba8,
+        uint32_t width,
+        uint32_t height,
+        const EditorDocument& doc,
+        umbra::math::Vec2 camera_pos,
+        const EditorOverlayConfig& cfg = {});
+
     /// Processa atalhos de teclado ASCII do editor:
     ///   'z' = Undo, 'y' = Redo, 'g' = Toggle grid snap,
     ///   '[' / ']' = Ciclar seleção, 'a'/'d'/'w'/'s' = Mover seleção com snap.
