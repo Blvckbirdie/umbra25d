@@ -213,6 +213,9 @@ jobs:
           if [ -f apps/game/main.cpp ]; then
             cmake --build build/no-editor --target umbra_game
           fi
+          if [ -f games/umbra_descent/src/main.cpp ]; then
+            cmake --build build/no-editor --target umbra_descent umbra_descent_tests
+          fi
           ctest --test-dir build/no-editor --output-on-failure
 
   static-analysis:
@@ -281,14 +284,15 @@ jobs:
         shell: pwsh
         run: |
           cmake -S . -B build/win-release -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/win-release --target umbra_engine umbra_editor umbra_sample_module umbra_tests umbra_bench umbra_game umbra_baker umbra_sandbox umbra_editor_cli
+          cmake --build build/win-release --target umbra_engine umbra_editor umbra_sample_module umbra_tests umbra_bench umbra_game umbra_baker umbra_sandbox umbra_editor_cli umbra_descent umbra_descent_tests
 
       - name: Run CTest Suite (Windows MSVC)
         shell: pwsh
         run: ctest --test-dir build/win-release --output-on-failure
 
-      - name: Smoke Run umbra_game.exe (Headless Room 2 + WAV)
+      - name: Smoke Run umbra_game.exe & umbra_descent.exe (Headless Windows MSVC)
         shell: pwsh
         run: |
           .\build\win-release\umbra_game.exe --headless --room=2 --frames=30 --backend=headless --out-frame=build\win_game.ppm --out-wav=build\win_game.wav
-          Get-Item build\win_game.ppm, build\win_game.wav | Format-Table Name, Length
+          .\build\win-release\umbra_descent.exe --headless --phase=151 --frames=30 --backend=cpu --out-frame=build\win_descent_151.ppm
+          Get-Item build\win_game.ppm, build\win_game.wav, build\win_descent_151.ppm | Format-Table Name, Length

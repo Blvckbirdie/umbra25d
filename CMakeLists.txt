@@ -165,6 +165,37 @@ if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/game/main.cpp")
   endif()
 endif()
 
+# Game Project: Umbra: Descida ao Abismo (151 phases, 10 dark-gothic biomes, 8 bosses)
+if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/umbra_descent/src/CampaignData.cpp")
+  add_library(umbra_descent_core STATIC
+    games/umbra_descent/src/CampaignData.cpp
+    games/umbra_descent/src/HunterCombat.cpp
+    games/umbra_descent/src/DarkCartoonRenderer.cpp
+  )
+  target_include_directories(umbra_descent_core
+    PUBLIC
+      "${CMAKE_CURRENT_SOURCE_DIR}/games/umbra_descent/include"
+  )
+  target_link_libraries(umbra_descent_core
+    PUBLIC
+      umbra::engine
+    PRIVATE
+      umbra_compiler_options
+      umbra_sanitizers
+  )
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/umbra_descent/src/main.cpp")
+    add_executable(umbra_descent games/umbra_descent/src/main.cpp)
+    target_link_libraries(umbra_descent PRIVATE umbra_descent_core)
+  endif()
+
+  if(UMBRA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/umbra_descent/tests/descent_tests.cpp")
+    add_executable(umbra_descent_tests games/umbra_descent/tests/descent_tests.cpp)
+    target_link_libraries(umbra_descent_tests PRIVATE umbra_descent_core)
+    add_test(NAME umbra_descent_tests COMMAND umbra_descent_tests)
+  endif()
+endif()
+
 # Configuration summary
 message(STATUS "========================================")
 message(STATUS "Umbra25D ${PROJECT_VERSION} Configuration")
