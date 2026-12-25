@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "atlas_width": 1024,
+  "atlas_height": 1024,
+  "style": "gothic_p32_hud_and_meta_v1",
+  "baked_text": false,
+  "regions": {
+    "hero_alaric": {
+      "x": 8,
+      "y": 8,
+      "w": 340,
+      "h": 460
+    },
+    "hero_roderick": {
+      "x": 356,
+      "y": 8,
+      "w": 340,
+      "h": 460
+    },
+    "portrait_alaric": {
+      "x": 708,
+      "y": 8,
+      "w": 148,
+      "h": 148
+    },
+    "portrait_roderick": {
+      "x": 864,
+      "y": 8,
+      "w": 148,
+      "h": 148
+    },
+    "joy_base": {
+      "x": 8,
+      "y": 480,
+      "w": 236,
+      "h": 236
+    },
+    "joy_knob": {
+      "x": 252,
+      "y": 512,
+      "w": 168,
+      "h": 168
+    },
+    "go_arrow": {
+      "x": 432,
+      "y": 520,
+      "w": 260,
+      "h": 140
+    },
+    "bar_blood_realistic": {
+      "x": 708,
+      "y": 176,
+      "w": 300,
+      "h": 32
+    },
+    "equip_helmet": {
+      "x": 8,
+      "y": 740,
+      "w": 152,
+      "h": 152
+    },
+    "equip_chest": {
+      "x": 172,
+      "y": 740,
+      "w": 152,
+      "h": 152
+    },
+    "equip_boots": {
+      "x": 336,
+      "y": 740,
+      "w": 152,
+      "h": 152
+    },
+    "equip_ring": {
+      "x": 500,
+      "y": 740,
+      "w": 152,
+      "h": 152
+    },
+    "equip_necklace": {
+      "x": 664,
+      "y": 740,
+      "w": 152,
+      "h": 152
+    },
+    "equip_weapon": {
+      "x": 828,
+      "y": 740,
+      "w": 152,
+      "h": 152
+    },
+    "white": {
+      "x": 708,
+      "y": 224,
+      "w": 16,
+      "h": 16
+    }
+  }
+}

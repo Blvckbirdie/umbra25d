@@ -98,6 +98,13 @@ struct SaveData {
     float touch_opacity = 0.78f;
     bool touch_mirrored = false;
     uint8_t blood_accessibility = 0; // 0=Full, 1=Reduced, 2=Off
+
+    // Prompt 3.2 backwards-compatible optional profile & meta choices (defaults preserve v1/v2)
+    uint8_t profile_portrait_id = 0; // matches ProfilePortraitCatalog id (default = Alaric)
+    uint8_t selected_hero_id = 0;    // 0=Alaric..4=Borin
+    uint8_t rune_focus = 0;          // 0=Attack, 1=Defense, 2=Drop
+    std::string selected_rune_node_id = "atk_boss";
+    std::string equipped_loadout{};  // serialized "slot:item_id,..." (test structure only)
 };
 
 [[nodiscard]] uint32_t compute_crc32(std::span<const uint8_t> data) noexcept;

@@ -6,6 +6,7 @@
 #include "umbra/rhi/Rhi.hpp"
 #include "umbra/ui/BitmapFont.hpp"
 #include "umbra/ui/Localization.hpp"
+#include "umbra/ui/MetaSchemas.hpp"
 
 #include <cstdint>
 #include <expected>
@@ -121,6 +122,7 @@ public:
         body_font_ = body_font;
     }
     void set_ui_atlas(const UiAtlas* ui_atlas) noexcept { ui_atlas_ = ui_atlas; }
+    void set_p32_atlas(const struct UiP32Atlas* p32_atlas) noexcept { p32_atlas_ = p32_atlas; }
     void set_menu_backdrop(const art::FlipbookAtlas* bg) noexcept { menu_bg_ = bg; }
     void set_localization(LocalizationTable* loc) noexcept { loc_ = loc; }
 
@@ -172,7 +174,7 @@ public:
         const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f},
         bool use_override = false);
 
-    /// High-level slice screens built strictly from the immediate-mode primitives above.
+    /// High-level slice screens built strictly from the immediate-mode primitives above (APPROVED — untouched).
     [[nodiscard]] int draw_title_menu(const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
     [[nodiscard]] int draw_pause_menu(const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
     [[nodiscard]] int draw_options_menu(const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
@@ -191,12 +193,43 @@ public:
         const input::VirtualTouchPad* touch_pad = nullptr,
         bool force_show_touch = false);
 
+    /// Prompt 3.2 — Refined Combat HUD (no center skill icons, realistic blood bar + selectable circular
+    /// profile portrait, analog virtual joystick, boxless golden serif combo, stage timer, enemy bars, GO arrow).
+    void draw_combat_hud_p32(
+        const SliceHudData& hud,
+        const input::VirtualTouchPad* touch_pad,
+        bool force_show_touch,
+        std::uint8_t profile_portrait_id,
+        std::uint32_t player_level,
+        std::uint32_t stage_number,
+        float elapsed_sec,
+        std::uint32_t room_idx,
+        std::uint32_t room_total,
+        bool go_indicator_visible,
+        bool boss_cinematic_active,
+        const StageBannerState* stage_banner,
+        std::span<const std::array<float, 3>> enemy_bars_norm); // {logical_x, logical_y, hp_ratio}
+
+    /// Prompt 3.2 — Structural Visual Screens for the 6 New Author Proposals ([A DETALHAR] test data only).
+    void draw_hero_select_screen(HeroId selected_hero);
+    void draw_equipment_screen(HeroId hero, const Loadout6& loadout, const WalletState& wallet);
+    void draw_mystic_shop_screen(const WalletState& wallet);
+    void draw_pvp_arena_screen(HeroId left_hero = HeroId::Alaric, HeroId right_hero = HeroId::Roderick);
+    void draw_runes_orbit_screen(const RuneTreeState& tree, const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
+    void draw_room_threshold_arch(float logical_x, bool go_active, const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
+
 private:
     void emit_ui_quad(
         const input::LogicalRect& rect,
         const art::UvRect& uv,
         const math::Vec4& tint,
         float z_layer);
+    void emit_p32_quad(
+        const input::LogicalRect& rect,
+        const art::UvRect& uv,
+        const math::Vec4& tint,
+        float z_layer);
+    void draw_wallet_bar(const WalletState& wallet, const input::LogicalRect& anchor_panel);
 
     [[nodiscard]] const FontAtlas* font_for(FontId id) const noexcept {
         return (id == FontId::TitleGothic && title_font_ != nullptr) ? title_font_ : body_font_;
@@ -206,6 +239,7 @@ private:
     const FontAtlas* title_font_ = nullptr;
     const FontAtlas* body_font_ = nullptr;
     const UiAtlas* ui_atlas_ = nullptr;
+    const struct UiP32Atlas* p32_atlas_ = nullptr;
     const art::FlipbookAtlas* menu_bg_ = nullptr;
     LocalizationTable* loc_ = nullptr;
     UiViewport vp_{};
@@ -218,6 +252,28 @@ private:
     int focus_index_ = 0;
     int current_item_index_ = 0;
     int last_frame_item_count_ = 0;
+};
+
+struct UiP32Atlas {
+    art::FlipbookAtlas atlas{};
+    art::UvRect uv_hero_alaric{};
+    art::UvRect uv_hero_roderick{};
+    art::UvRect uv_portrait_alaric{};
+    art::UvRect uv_portrait_roderick{};
+    art::UvRect uv_joy_base{};
+    art::UvRect uv_joy_knob{};
+    art::UvRect uv_go_arrow{};
+    art::UvRect uv_bar_blood{};
+    std::array<art::UvRect, 6> uv_equip{}; // Helmet, Chest, Boots, Ring, Necklace, Weapon
+    art::UvRect uv_white{};
+
+    [[nodiscard]] std::expected<void, std::string> load_from_files(
+        const std::string& png_path,
+        const std::string& json_path);
+    [[nodiscard]] bool valid() const noexcept { return atlas.valid(); }
+    [[nodiscard]] art::UvRect portrait_for(std::uint8_t profile_id) const noexcept {
+        return (profile_id == 1u) ? uv_portrait_roderick : uv_portrait_alaric;
+    }
 };
 
 } // namespace umbra::ui
