@@ -284,7 +284,7 @@ jobs:
         shell: pwsh
         run: |
           cmake -S . -B build/win-release -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/win-release --target umbra_engine umbra_editor umbra_sample_module umbra_tests umbra_bench umbra_game umbra_baker umbra_sandbox umbra_editor_cli umbra_descent umbra_descent_tests
+          cmake --build build/win-release --target umbra_engine umbra_editor umbra_sample_module umbra_tests umbra_bench umbra_game umbra_baker umbra_sandbox umbra_editor_cli umbra_flipbook_tool umbra_descent umbra_descent_tests
 
       - name: Run CTest Suite (Windows MSVC)
         shell: pwsh

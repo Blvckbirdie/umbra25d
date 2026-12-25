@@ -1,6 +1,7 @@
 #pragma once
 
 #include "umbra/art/Art25D.hpp"
+#include "umbra/art/Flipbook.hpp"
 #include "umbra/assets/GltfModel.hpp"
 #include "umbra/math/Math.hpp"
 
@@ -43,6 +44,10 @@ struct SpriteDrawCmd {
     float alpha = 1.0f;
     bool is_ghost = false;
     umbra::math::Vec3 ghost_tint{0.25f, 0.45f, 1.0f};
+    const umbra::art::FlipbookAtlas* atlas = nullptr; // when non-null, draws 1 textured quad (6 vertices)
+    umbra::art::UvRect uv_rect{0.0f, 0.0f, 1.0f, 1.0f};
+    umbra::math::Vec2 pivot{0.5f, 0.5f}; // {0.5, 0.5} center (legacy default); {0.5, 1.0} grounded feet
+    umbra::math::Vec4 tint{1.0f, 1.0f, 1.0f, 1.0f};
 };
 
 struct PlatformDrawCmd {
@@ -88,6 +93,11 @@ struct RenderStats {
     uint32_t sprites_drawn = 0;
     uint32_t lights_evaluated = 0;
     double render_ms = 0.0;
+    uint32_t flipbook_sprites_drawn = 0;
+    uint32_t flipbook_vertices = 0;
+    uint32_t atlas_binds = 0;
+    uint32_t legacy_texel_vertices = 0;
+    uint32_t legacy_texel_cap_hits = 0;
 };
 
 class IRenderBackend {

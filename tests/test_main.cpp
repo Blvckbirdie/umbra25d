@@ -1,5 +1,7 @@
 #include "umbra/art/Art25D.hpp"
 #include "umbra/art/Baker3Dto25D.hpp"
+#include "umbra/art/Flipbook.hpp"
+#include "umbra/art/FlipbookConverter.hpp"
 #include "umbra/art/SkinnedAnimator.hpp"
 #include "umbra/assets/GltfLoader.hpp"
 #include "umbra/assets/GltfModel.hpp"
@@ -3003,6 +3005,771 @@ void test_audit_v111_hardening() {
     }
 }
 
+void test_flipbook_2d_extension() {
+    using namespace umbra::art;
+
+    const auto make_canonical_12_frame_clip = [](FlipbookLoopMode mode) {
+        FlipbookClip clip{};
+        clip.version = kFlipbookSidecarVersion;
+        clip.clip_name = "hero_slash_12";
+        clip.subject = "hero";
+        clip.movement = "light_slash";
+        clip.control = "light_attack";
+        clip.atlas_path = "hero_slash_12_atlas.png";
+        clip.atlas_width = 512u;
+        clip.atlas_height = 384u;
+        clip.canvas_width = 128u;
+        clip.canvas_height = 128u;
+        clip.pivot = {0.5f, 1.0f};
+        clip.loop = mode;
+
+        static constexpr std::array<std::uint32_t, 12> kDurs = {
+            3u, 5u, 2u, 4u, 6u, 3u, 2u, 5u, 4u, 3u, 2u, 7u
+        };
+
+        clip.frames.reserve(12u);
+        for (std::uint32_t i = 0u; i < 12u; ++i) {
+            FlipbookFrame fr{};
+            fr.atlas_rect = {(i % 4u) * 128u, (i / 4u) * 128u, 128u, 128u};
+            fr.duration_ticks = kDurs[i];
+            fr.canvas_w = 128u;
+            fr.canvas_h = 128u;
+
+            if (i == 0u || i == 9u) {
+                fr.events.push_back(FlipbookEvent{"footstep"});
+            } else if (i == 3u) {
+                fr.events.push_back(FlipbookEvent{"hit_on"});
+            } else if (i == 6u) {
+                fr.events.push_back(FlipbookEvent{"hit_off"});
+            }
+
+            fr.sockets.push_back(FlipbookSocket{"weapon", {108.0f, 52.0f}});
+            fr.hurt_regions.push_back(FlipbookHurtRegion{"cabeca", {44u, 8u, 40u, 28u}, false});
+            fr.hurt_regions.push_back(FlipbookHurtRegion{"torso", {36u, 40u, 32u, 44u}, false});
+            fr.hurt_regions.push_back(FlipbookHurtRegion{"nucleo", {68u, 48u, 22u, 22u}, true});
+            fr.hurt_regions.push_back(FlipbookHurtRegion{"braco_arma", {92u, 42u, 30u, 36u}, false});
+
+            clip.frames.push_back(std::move(fr));
+        }
+        recompute_flipbook_uvs(clip, clip.atlas_width, clip.atlas_height);
+        return clip;
+    };
+
+    const auto has_event = [](std::span<const std::string_view> evs, std::string_view name) {
+        for (std::string_view e : evs) {
+            if (e == name) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // -------------------------------------------------------------------------
+    // 1) 12-frame deterministic clip: Once, Loop, PingPong, pause/resume, speed, events, determinism
+    // -------------------------------------------------------------------------
+    {
+        // Once mode + exact named event timing (durations: 3,5,2,4,6,3,2,5,4,3,2,7 -> sum=46)
+        const FlipbookClip once_clip = make_canonical_12_frame_clip(FlipbookLoopMode::Once);
+        UMBRA_CHECK(validate_flipbook_clip(once_clip, 512u, 384u).has_value());
+
+        FlipbookPlayer p_once;
+        p_once.play(once_clip, true);
+        UMBRA_CHECK(p_once.playing() && !p_once.finished() && p_once.current_frame_index() == 0u);
+
+        int footstep_ticks_1 = -1;
+        int hit_on_tick = -1;
+        int hit_off_tick = -1;
+        int footstep_ticks_2 = -1;
+        int finished_tick = -1;
+
+        for (int t = 1; t <= 60; ++t) {
+            p_once.tick();
+            const auto evs = p_once.last_tick_events();
+            if (has_event(evs, "footstep")) {
+                if (footstep_ticks_1 < 0) {
+                    footstep_ticks_1 = t;
+                } else {
+                    footstep_ticks_2 = t;
+                }
+            }
+            if (has_event(evs, "hit_on")) {
+                hit_on_tick = t;
+            }
+            if (has_event(evs, "hit_off")) {
+                hit_off_tick = t;
+            }
+            if (p_once.finished() && finished_tick < 0) {
+                finished_tick = t;
+            }
+        }
+        UMBRA_CHECK(footstep_ticks_1 == 1);
+        UMBRA_CHECK(hit_on_tick == 10);       // 3+5+2
+        UMBRA_CHECK(hit_off_tick == 23);      // 10+4+6+3
+        UMBRA_CHECK(footstep_ticks_2 == 34);  // 23+2+5+4
+        UMBRA_CHECK(finished_tick == 46);     // total duration
+        UMBRA_CHECK(p_once.finished() && p_once.current_frame_index() == 11u);
+        UMBRA_CHECK(p_once.last_tick_events().empty());
+
+        // Loop mode: wraps cleanly 11 -> 0 at tick 46 and re-emits frame 0 event
+        const FlipbookClip loop_clip = make_canonical_12_frame_clip(FlipbookLoopMode::Loop);
+        FlipbookPlayer p_loop;
+        p_loop.play(loop_clip, true);
+        int loop_footsteps = 0;
+        for (int t = 1; t <= 92; ++t) {
+            p_loop.tick();
+            if (has_event(p_loop.last_tick_events(), "footstep")) {
+                ++loop_footsteps;
+            }
+        }
+        UMBRA_CHECK(!p_loop.finished());
+        UMBRA_CHECK(p_loop.current_frame_index() == 0u);
+        UMBRA_CHECK(loop_footsteps == 5); // tick 1 (f0), 34 (f9), 46 (wrap f0), 80 (f9), 92 (wrap f0)
+
+        // PingPong mode: 0..11 then 10..0 then 1.. without duplicating endpoints
+        const FlipbookClip pp_clip = make_canonical_12_frame_clip(FlipbookLoopMode::PingPong);
+        FlipbookPlayer p_pp;
+        p_pp.play(pp_clip, true);
+        std::vector<std::uint32_t> visited;
+        visited.push_back(p_pp.current_frame_index());
+        for (int t = 0; t < 120; ++t) {
+            p_pp.tick();
+            const std::uint32_t fi = p_pp.current_frame_index();
+            if (fi != visited.back()) {
+                visited.push_back(fi);
+            }
+        }
+        const std::array<std::uint32_t, 24> expected_pp = {
+            0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u,
+            10u, 9u, 8u, 7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u, 1u
+        };
+        UMBRA_CHECK(visited.size() >= expected_pp.size());
+        if (visited.size() >= expected_pp.size()) {
+            bool pp_exact = true;
+            for (std::size_t i = 0u; i < expected_pp.size(); ++i) {
+                if (visited[i] != expected_pp[i]) {
+                    pp_exact = false;
+                    break;
+                }
+            }
+            UMBRA_CHECK(pp_exact);
+        }
+
+        // pause()/resume(), set_speed(0.5f), set_speed(0.0f) hitstop without re-emitting, set_speed(NaN)
+        FlipbookPlayer p_ctrl;
+        p_ctrl.play(loop_clip, true);
+        p_ctrl.tick(); // enters frame 0 (emits footstep), accum=1
+        UMBRA_CHECK(has_event(p_ctrl.last_tick_events(), "footstep"));
+
+        p_ctrl.pause();
+        UMBRA_CHECK(p_ctrl.paused() && !p_ctrl.playing());
+        for (int t = 0; t < 10; ++t) {
+            p_ctrl.tick();
+            UMBRA_CHECK(p_ctrl.current_frame_index() == 0u);
+            UMBRA_CHECK(p_ctrl.last_tick_events().empty());
+        }
+        p_ctrl.resume();
+        UMBRA_CHECK(!p_ctrl.paused() && p_ctrl.playing());
+
+        // Hitstop: speed = 0.0f does not advance and does not re-emit events
+        p_ctrl.set_speed(0.0f);
+        UMBRA_CHECK_NEAR(p_ctrl.speed(), 0.0f, 1e-6f);
+        for (int t = 0; t < 10; ++t) {
+            p_ctrl.tick();
+            UMBRA_CHECK(p_ctrl.current_frame_index() == 0u);
+            UMBRA_CHECK(p_ctrl.last_tick_events().empty());
+        }
+
+        // Half speed: frame 0 has duration 3; 1 tick already accumulated -> needs 4 ticks at 0.5x to reach frame 1
+        p_ctrl.set_speed(0.5f);
+        UMBRA_CHECK_NEAR(p_ctrl.speed(), 0.5f, 1e-6f);
+        p_ctrl.tick(); // accum 1.5
+        p_ctrl.tick(); // accum 2.0
+        p_ctrl.tick(); // accum 2.5
+        UMBRA_CHECK(p_ctrl.current_frame_index() == 0u);
+        p_ctrl.tick(); // accum 3.0 -> frame 1
+        UMBRA_CHECK(p_ctrl.current_frame_index() == 1u);
+
+        // NaN speed sanitized safely
+        p_ctrl.set_speed(std::numeric_limits<float>::quiet_NaN());
+        UMBRA_CHECK(std::isfinite(p_ctrl.speed()) && p_ctrl.speed() >= 0.0f);
+        p_ctrl.tick();
+
+        // Bit-for-bit determinism between two identical FlipbookPlayer instances
+        FlipbookPlayer det_a;
+        FlipbookPlayer det_b;
+        det_a.play(loop_clip, true);
+        det_b.play(loop_clip, true);
+        bool bit_identical = true;
+        for (int t = 0; t < 120; ++t) {
+            det_a.tick();
+            det_b.tick();
+            if (det_a.current_frame_index() != det_b.current_frame_index() ||
+                det_a.finished() != det_b.finished() ||
+                det_a.last_tick_events().size() != det_b.last_tick_events().size()) {
+                bit_identical = false;
+                break;
+            }
+            for (std::size_t ei = 0u; ei < det_a.last_tick_events().size(); ++ei) {
+                if (det_a.last_tick_events()[ei] != det_b.last_tick_events()[ei]) {
+                    bit_identical = false;
+                    break;
+                }
+            }
+            if (!bit_identical) {
+                break;
+            }
+        }
+        UMBRA_CHECK(bit_identical);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2) Real ECS integration: 1 hero + 12 minions via Registry::each<FlipbookPlayer>
+    // -------------------------------------------------------------------------
+    {
+        const FlipbookClip loop_clip = make_canonical_12_frame_clip(FlipbookLoopMode::Loop);
+        umbra::ecs::Registry reg;
+        std::array<umbra::ecs::Entity, 13> ents{};
+        for (std::size_t i = 0u; i < ents.size(); ++i) {
+            ents[i] = reg.create();
+            auto& fp = reg.emplace<FlipbookPlayer>(ents[i]);
+            fp.play(loop_clip, true);
+        }
+
+        for (int t = 0; t < 60; ++t) {
+            reg.each<FlipbookPlayer>([](umbra::ecs::Entity, FlipbookPlayer& fp) {
+                fp.tick();
+            });
+        }
+
+        const std::uint32_t expected_frame = reg.get<FlipbookPlayer>(ents[0u]).current_frame_index();
+        std::size_t visited_entities = 0u;
+        bool all_synced = true;
+        reg.each<FlipbookPlayer>([&](umbra::ecs::Entity, const FlipbookPlayer& fp) {
+            ++visited_entities;
+            if (fp.current_frame_index() != expected_frame || !fp.playing()) {
+                all_synced = false;
+            }
+        });
+        UMBRA_CHECK(visited_entities == 13u);
+        UMBRA_CHECK(all_synced);
+        UMBRA_CHECK(expected_frame == 4u); // 60 - 46 = 14 -> 3+5+2+4=14 -> frame 4
+    }
+
+    // -------------------------------------------------------------------------
+    // 3) Sidecar JSON round-trip + Strict Validator named error codes
+    // -------------------------------------------------------------------------
+    {
+        const FlipbookClip orig = make_canonical_12_frame_clip(FlipbookLoopMode::PingPong);
+        const std::string json_text = serialize_flipbook_sidecar_json(orig);
+        const auto parsed = load_flipbook_sidecar_json(json_text, 512u, 384u);
+        UMBRA_CHECK(parsed.has_value());
+        if (parsed.has_value()) {
+            UMBRA_CHECK(parsed->clip_name == orig.clip_name);
+            UMBRA_CHECK(parsed->subject == orig.subject);
+            UMBRA_CHECK(parsed->movement == orig.movement);
+            UMBRA_CHECK(parsed->control == orig.control);
+            UMBRA_CHECK(parsed->loop == FlipbookLoopMode::PingPong);
+            UMBRA_CHECK(parsed->frames.size() == 12u);
+            UMBRA_CHECK_NEAR(parsed->pivot.x, 0.5f, 1e-5f);
+            UMBRA_CHECK_NEAR(parsed->pivot.y, 1.0f, 1e-5f);
+            UMBRA_CHECK(parsed->frames[3u].events.size() == 1u && parsed->frames[3u].events[0u].name == "hit_on");
+            UMBRA_CHECK(parsed->frames[0u].sockets.size() == 1u && parsed->frames[0u].sockets[0u].name == "weapon");
+            UMBRA_CHECK(parsed->frames[0u].hurt_regions.size() == 4u);
+            UMBRA_CHECK(parsed->frames[0u].hurt_regions[2u].id == "nucleo" &&
+                        parsed->frames[0u].hurt_regions[2u].is_weak_point);
+        }
+
+        // ERR_MISSING_CONTROL
+        {
+            FlipbookClip bad = orig;
+            bad.control.clear();
+            const auto r = validate_flipbook_clip(bad, 512u, 384u);
+            UMBRA_CHECK(!r.has_value() && r.error().find("ERR_MISSING_CONTROL") != std::string::npos);
+        }
+        // ERR_UNLOCKED_PROPORTION
+        {
+            FlipbookClip bad = orig;
+            bad.frames[2u].atlas_rect.w = 96u;
+            const auto r = validate_flipbook_clip(bad, 512u, 384u);
+            UMBRA_CHECK(!r.has_value() && r.error().find("ERR_UNLOCKED_PROPORTION") != std::string::npos);
+        }
+        // ERR_FRAME_OUT_OF_ATLAS
+        {
+            FlipbookClip bad = orig;
+            bad.frames[0u].atlas_rect.x = 450u;
+            const auto r = validate_flipbook_clip(bad, 512u, 384u);
+            UMBRA_CHECK(!r.has_value() && r.error().find("ERR_FRAME_OUT_OF_ATLAS") != std::string::npos);
+        }
+        // ERR_INVALID_DURATION
+        {
+            FlipbookClip bad = orig;
+            bad.frames[1u].duration_ticks = 0u;
+            const auto r = validate_flipbook_clip(bad, 512u, 384u);
+            UMBRA_CHECK(!r.has_value() && r.error().find("ERR_INVALID_DURATION") != std::string::npos);
+        }
+        // ERR_UNNAMED_ENTRY (event, socket, hurt_region)
+        {
+            FlipbookClip bad_ev = orig;
+            bad_ev.frames[0u].events.push_back(FlipbookEvent{""});
+            const auto r_ev = validate_flipbook_clip(bad_ev, 512u, 384u);
+            UMBRA_CHECK(!r_ev.has_value() && r_ev.error().find("ERR_UNNAMED_ENTRY") != std::string::npos);
+
+            FlipbookClip bad_sock = orig;
+            bad_sock.frames[0u].sockets.push_back(FlipbookSocket{"", {10.0f, 10.0f}});
+            const auto r_sock = validate_flipbook_clip(bad_sock, 512u, 384u);
+            UMBRA_CHECK(!r_sock.has_value() && r_sock.error().find("ERR_UNNAMED_ENTRY") != std::string::npos);
+
+            FlipbookClip bad_reg = orig;
+            bad_reg.frames[0u].hurt_regions.push_back(FlipbookHurtRegion{"", {4u, 4u, 10u, 10u}, false});
+            const auto r_reg = validate_flipbook_clip(bad_reg, 512u, 384u);
+            UMBRA_CHECK(!r_reg.has_value() && r_reg.error().find("ERR_UNNAMED_ENTRY") != std::string::npos);
+        }
+        // ERR_ATLAS_TOO_LARGE (> 2048x2048)
+        {
+            std::vector<std::uint8_t> dummy(16u, 0u);
+            const auto r_big = create_flipbook_atlas_rgba8(2049u, 64u, std::move(dummy));
+            UMBRA_CHECK(!r_big.has_value() && r_big.error().find("ERR_ATLAS_TOO_LARGE") != std::string::npos);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 4) Offline Converter (PNG sheet -> atlas + sidecar, GIF89a timing, negative cases)
+    // -------------------------------------------------------------------------
+    {
+        using namespace umbra::art::offline;
+
+        const std::filesystem::path tmp_dir =
+            std::filesystem::temp_directory_path() / "umbra_test_flipbook_p2";
+        std::error_code fs_ec;
+        std::filesystem::create_directories(tmp_dir, fs_ec);
+
+        const std::filesystem::path sheet_path = tmp_dir / "hero_sheet_4x3.png";
+        const std::filesystem::path bad_sheet_path = tmp_dir / "bad_unlocked_sheet.png";
+        const std::filesystem::path out_atlas_path = tmp_dir / "hero_atlas.png";
+        const std::filesystem::path out_sidecar_path = tmp_dir / "hero_clip.json";
+
+        // 4x3 sheet of 128x128 frames = 512x384 transparent RGBA8
+        constexpr std::uint32_t kSheetW = 512u;
+        constexpr std::uint32_t kSheetH = 384u;
+        std::vector<std::uint8_t> sheet_px(
+            static_cast<std::size_t>(kSheetW) * static_cast<std::size_t>(kSheetH) * 4u, 0u);
+        for (std::uint32_t fi = 0u; fi < 12u; ++fi) {
+            const std::uint32_t ox = (fi % 4u) * 128u;
+            const std::uint32_t oy = (fi / 4u) * 128u;
+            for (std::uint32_t y = 24u; y < 104u; ++y) {
+                for (std::uint32_t x = 32u; x < 96u; ++x) {
+                    const std::size_t idx =
+                        (static_cast<std::size_t>(oy + y) * kSheetW + static_cast<std::size_t>(ox + x)) * 4u;
+                    sheet_px[idx + 0u] = static_cast<std::uint8_t>(100u + fi * 12u);
+                    sheet_px[idx + 1u] = 40u;
+                    sheet_px[idx + 2u] = 200u;
+                    sheet_px[idx + 3u] = 255u;
+                }
+            }
+        }
+        UMBRA_CHECK(umbra::assets::save_png_rgba8(sheet_path.string(), kSheetW, kSheetH, sheet_px).has_value());
+
+        FlipbookConvertRequest req{};
+        req.clip_name = "hero_idle_12";
+        req.subject = "hero";
+        req.movement = "idle";
+        req.control = "idle_stance";
+        req.loop = FlipbookLoopMode::Loop;
+        req.pivot = {0.5f, 1.0f};
+        req.sheet_png_path = sheet_path.string();
+        req.columns = 4u;
+        req.rows = 3u;
+        req.frame_count = 12u;
+        req.duration_ticks = {4u, 4u, 5u, 5u, 6u, 6u, 4u, 4u, 5u, 5u, 6u, 6u};
+        req.expected_canvas_w = 128u;
+        req.expected_canvas_h = 128u;
+        req.out_atlas_png_path = out_atlas_path.string();
+        req.out_sidecar_json_path = out_sidecar_path.string();
+
+        const auto conv = convert_flipbook_offline(req);
+        UMBRA_CHECK(conv.has_value());
+        if (conv.has_value()) {
+            UMBRA_CHECK(conv->atlas.valid());
+            UMBRA_CHECK(conv->atlas.width <= kMaxFlipbookAtlasDimension &&
+                        conv->atlas.height <= kMaxFlipbookAtlasDimension);
+            UMBRA_CHECK(conv->clip.frames.size() == 12u);
+            UMBRA_CHECK(conv->clip.canvas_width == 128u && conv->clip.canvas_height == 128u);
+        }
+
+        const auto pair_valid = validate_flipbook_pair_files(
+            out_sidecar_path.string(),
+            out_atlas_path.string());
+        UMBRA_CHECK(pair_valid.has_value());
+        if (pair_valid.has_value()) {
+            UMBRA_CHECK(pair_valid->frames.size() == 12u);
+            UMBRA_CHECK(pair_valid->control == "idle_stance");
+        }
+
+        // Synthetic valid 2-frame GIF89a in memory (2x1 canvas, delay_cs = 5 and 10 -> 6 and 12 ticks @ 120 Hz)
+        const std::vector<std::uint8_t> synth_gif = {
+            // Header "GIF89a"
+            'G', 'I', 'F', '8', '9', 'a',
+            // Logical Screen Descriptor: 2x1, GCT flag=1 (size=0 -> 2 colors), bg=0, aspect=0
+            0x02u, 0x00u, 0x01u, 0x00u, 0x80u, 0x00u, 0x00u,
+            // Global Color Table (2 RGB entries: red, blue)
+            0xFFu, 0x00u, 0x00u,
+            0x00u, 0x00u, 0xFFu,
+            // Frame 0: Graphic Control Extension (delay_cs = 5 -> 6 ticks @ 120 Hz)
+            0x21u, 0xF9u, 0x04u, 0x00u, 0x05u, 0x00u, 0x00u, 0x00u,
+            // Image Descriptor (0,0, 2x1, no LCT)
+            0x2Cu, 0x00u, 0x00u, 0x00u, 0x00u, 0x02u, 0x00u, 0x01u, 0x00u, 0x00u,
+            // LZW min_code_size=2; 3-bit codes: Clear(4), 0, 1, EOI(5) => 0x0A44 => 0x44, 0x0A
+            0x02u, 0x02u, 0x44u, 0x0Au, 0x00u,
+            // Frame 1: Graphic Control Extension (delay_cs = 10 -> 12 ticks @ 120 Hz)
+            0x21u, 0xF9u, 0x04u, 0x00u, 0x0Au, 0x00u, 0x00u, 0x00u,
+            // Image Descriptor (0,0, 2x1, no LCT)
+            0x2Cu, 0x00u, 0x00u, 0x00u, 0x00u, 0x02u, 0x00u, 0x01u, 0x00u, 0x00u,
+            // LZW min_code_size=2; 3-bit codes: Clear(4), 1, 0, EOI(5) => 4 | (1<<3) | (0<<6) | (5<<9) = 0x0A0C
+            0x02u, 0x02u, 0x0Cu, 0x0Au, 0x00u,
+            // GIF Trailer
+            0x3Bu
+        };
+
+        const auto gif_dec = decode_gif_preview_memory(synth_gif);
+        UMBRA_CHECK(gif_dec.has_value());
+        if (gif_dec.has_value()) {
+            UMBRA_CHECK(gif_dec->width == 2u && gif_dec->height == 1u);
+            UMBRA_CHECK(gif_dec->frames_rgba8.size() == 2u);
+            UMBRA_CHECK(gif_dec->frame_durations_ticks.size() == 2u);
+            if (gif_dec->frame_durations_ticks.size() == 2u) {
+                UMBRA_CHECK(gif_dec->frame_durations_ticks[0u] == 6u);
+                UMBRA_CHECK(gif_dec->frame_durations_ticks[1u] == 12u);
+            }
+        }
+
+        // Negative offline cases: unlocked proportion, missing control, zero duration
+        std::vector<std::uint8_t> bad_sheet_px(static_cast<std::size_t>(513u) * 384u * 4u, 255u);
+        UMBRA_CHECK(umbra::assets::save_png_rgba8(bad_sheet_path.string(), 513u, 384u, bad_sheet_px).has_value());
+
+        FlipbookConvertRequest bad_prop = req;
+        bad_prop.sheet_png_path = bad_sheet_path.string();
+        bad_prop.out_atlas_png_path.clear();
+        bad_prop.out_sidecar_json_path.clear();
+        const auto r_prop = convert_flipbook_offline(bad_prop);
+        UMBRA_CHECK(!r_prop.has_value() && r_prop.error().find("ERR_UNLOCKED_PROPORTION") != std::string::npos);
+
+        FlipbookConvertRequest bad_ctrl = req;
+        bad_ctrl.control.clear();
+        bad_ctrl.out_atlas_png_path.clear();
+        bad_ctrl.out_sidecar_json_path.clear();
+        const auto r_ctrl = convert_flipbook_offline(bad_ctrl);
+        UMBRA_CHECK(!r_ctrl.has_value() && r_ctrl.error().find("ERR_MISSING_CONTROL") != std::string::npos);
+
+        FlipbookConvertRequest bad_dur = req;
+        bad_dur.duration_ticks[0u] = 0u;
+        bad_dur.out_atlas_png_path.clear();
+        bad_dur.out_sidecar_json_path.clear();
+        const auto r_dur = convert_flipbook_offline(bad_dur);
+        UMBRA_CHECK(!r_dur.has_value() &&
+                    (r_dur.error().find("ERR_ZERO_DURATION") != std::string::npos ||
+                     r_dur.error().find("ERR_INVALID_DURATION") != std::string::npos));
+
+        std::filesystem::remove_all(tmp_dir, fs_ec);
+    }
+
+    // -------------------------------------------------------------------------
+    // 5) Localized Damage S0-S4 + Sockets (normal & flip_x, pivot = {0.5, 1.0})
+    // -------------------------------------------------------------------------
+    {
+        const FlipbookClip clip = make_canonical_12_frame_clip(FlipbookLoopMode::Once);
+        const FlipbookFrame& fr = clip.frames[0u];
+        const umbra::math::Vec2 world_pivot{2.0f, -1.0f};
+        const umbra::math::Vec2 world_size{2.0f, 2.0f};
+
+        // Socket "weapon" mirrors around world_pivot.x when flip_x = true
+        const auto sock_norm = resolve_flipbook_socket_world(clip, fr, "weapon", world_pivot, world_size, false);
+        const auto sock_flip = resolve_flipbook_socket_world(clip, fr, "weapon", world_pivot, world_size, true);
+        UMBRA_CHECK(sock_norm.has_value() && sock_flip.has_value());
+        if (sock_norm && sock_flip) {
+            UMBRA_CHECK_NEAR(sock_norm->x - world_pivot.x, -(sock_flip->x - world_pivot.x), 1e-4f);
+            UMBRA_CHECK_NEAR(sock_norm->y, sock_flip->y, 1e-4f);
+            UMBRA_CHECK(sock_norm->x > world_pivot.x);
+            UMBRA_CHECK(sock_flip->x < world_pivot.x);
+        }
+
+        // Hit resolution for all 4 regions in both flip_x=false and flip_x=true
+        struct RegionProbe {
+            std::string_view id;
+            umbra::math::Vec2 px;
+            bool weak;
+        };
+        const std::array<RegionProbe, 4> probes = {{
+            {"cabeca",     {64.0f, 22.0f}, false},
+            {"torso",      {52.0f, 62.0f}, false},
+            {"braco_arma", {106.0f, 60.0f}, false},
+            {"nucleo",     {78.0f, 58.0f}, true}
+        }};
+
+        for (bool flip : {false, true}) {
+            for (const RegionProbe& pr : probes) {
+                const umbra::math::Vec2 hit_world =
+                    flipbook_canvas_px_to_world(clip, pr.px, world_pivot, world_size, flip);
+                LocalizedHitInput inp{};
+                inp.impact_world_pos = hit_world;
+                inp.force = 42.5f;
+                inp.angle_rad = 0.75f;
+                inp.base_severity = BloodSeverity::S3_Major;
+                inp.accessibility = BloodAccessibility::Full;
+
+                const auto ev = resolve_localized_hit(clip, fr, world_pivot, world_size, flip, inp);
+                UMBRA_CHECK(ev.has_value());
+                if (ev) {
+                    UMBRA_CHECK(ev->region_id == pr.id);
+                    UMBRA_CHECK_NEAR(ev->force, 42.5f, 1e-4f);
+                    UMBRA_CHECK_NEAR(ev->angle_rad, 0.75f, 1e-4f);
+                    UMBRA_CHECK_NEAR(ev->impact_world_pos.x, hit_world.x, 1e-4f);
+                    UMBRA_CHECK_NEAR(ev->impact_world_pos.y, hit_world.y, 1e-4f);
+                    UMBRA_CHECK_NEAR(ev->impact_canvas_px.x, pr.px.x, 1e-3f);
+                    UMBRA_CHECK_NEAR(ev->impact_canvas_px.y, pr.px.y, 1e-3f);
+                    UMBRA_CHECK(ev->is_weak_point == pr.weak);
+                    UMBRA_CHECK(ev->effective_severity == BloodSeverity::S3_Major);
+                    UMBRA_CHECK(ev->suggested_particle_budget > 0u);
+                }
+            }
+        }
+
+        // Accessibility modes Full / Reduced / Off across S0-S4
+        const std::array<BloodSeverity, 5> sevs = {
+            BloodSeverity::S0_None,
+            BloodSeverity::S1_Light,
+            BloodSeverity::S2_Heavy,
+            BloodSeverity::S3_Major,
+            BloodSeverity::S4_Climax
+        };
+        std::uint32_t prev_full = 0u;
+        for (std::size_t i = 0u; i < sevs.size(); ++i) {
+            const BloodSeverity s = sevs[i];
+            const BloodSeverity s_full = resolve_blood_severity(s, BloodAccessibility::Full);
+            const std::uint32_t b_full = blood_particle_budget(s_full, BloodAccessibility::Full);
+            UMBRA_CHECK(s_full == s);
+            if (i == 0u) {
+                UMBRA_CHECK(b_full == 0u);
+            } else {
+                UMBRA_CHECK(b_full > prev_full);
+            }
+            prev_full = b_full;
+
+            const BloodSeverity s_off = resolve_blood_severity(s, BloodAccessibility::Off);
+            const std::uint32_t b_off = blood_particle_budget(s_off, BloodAccessibility::Off);
+            UMBRA_CHECK(s_off == BloodSeverity::S0_None && b_off == 0u);
+        }
+        UMBRA_CHECK(resolve_blood_severity(BloodSeverity::S1_Light, BloodAccessibility::Reduced) ==
+                    BloodSeverity::S0_None);
+        UMBRA_CHECK(blood_particle_budget(BloodSeverity::S1_Light, BloodAccessibility::Reduced) == 0u);
+        UMBRA_CHECK(resolve_blood_severity(BloodSeverity::S4_Climax, BloodAccessibility::Reduced) ==
+                    BloodSeverity::S2_Heavy);
+        const std::uint32_t b_s3_full = blood_particle_budget(BloodSeverity::S3_Major, BloodAccessibility::Full);
+        const std::uint32_t b_s3_red = blood_particle_budget(BloodSeverity::S3_Major, BloodAccessibility::Reduced);
+        UMBRA_CHECK(b_s3_red > 0u && b_s3_red < b_s3_full);
+    }
+
+    // -------------------------------------------------------------------------
+    // 6) Headless (SoftwareRefBackend) & Vulkan 1.3 Flipbook Rendering + Legacy Cap
+    // -------------------------------------------------------------------------
+    {
+        using namespace umbra::rhi;
+
+        const auto make_asymmetric_atlas = [](std::uint32_t dim) {
+            std::vector<std::uint8_t> rgba(
+                static_cast<std::size_t>(dim) * static_cast<std::size_t>(dim) * 4u, 0u);
+            // Bright red opaque stripe exclusively on the LEFT quarter of the sprite
+            const std::uint32_t x_end = dim / 4u;
+            for (std::uint32_t y = dim / 8u; y < (dim * 7u) / 8u; ++y) {
+                for (std::uint32_t x = 0u; x < x_end; ++x) {
+                    const std::size_t idx =
+                        (static_cast<std::size_t>(y) * dim + static_cast<std::size_t>(x)) * 4u;
+                    rgba[idx + 0u] = 255u;
+                    rgba[idx + 1u] = 32u;
+                    rgba[idx + 2u] = 32u;
+                    rgba[idx + 3u] = 255u;
+                }
+            }
+            return create_flipbook_atlas_rgba8(dim, dim, std::move(rgba));
+        };
+
+        auto atlas_256_res = make_asymmetric_atlas(256u);
+        auto atlas_1024_res = make_asymmetric_atlas(1024u);
+        UMBRA_CHECK(atlas_256_res.has_value() && atlas_1024_res.has_value());
+        if (!atlas_256_res || !atlas_1024_res) {
+            return;
+        }
+        const FlipbookAtlas& atlas_256 = *atlas_256_res;
+        const FlipbookAtlas& atlas_1024 = *atlas_1024_res;
+
+        const auto verify_backend_flipbook = [&](IRenderBackend& backend) {
+            const std::uint32_t w = backend.width();
+            const std::uint32_t h = backend.height();
+
+            // 6a) 256x256 -> 6 vertices
+            {
+                RenderScene25D sc{};
+                sc.camera_pos = {0.0f, 0.0f};
+                sc.viewport_world_height = 6.0f;
+                SpriteDrawCmd cmd{};
+                cmd.atlas = &atlas_256;
+                cmd.uv_rect = {0.0f, 0.0f, 1.0f, 1.0f};
+                cmd.world_pos = {0.0f, 0.0f};
+                cmd.world_size = {2.4f, 2.4f};
+                cmd.pivot = {0.5f, 1.0f};
+                cmd.flip_x = false;
+                sc.sprites.push_back(cmd);
+                backend.render_frame(sc);
+                const RenderStats st = backend.stats();
+                UMBRA_CHECK(st.flipbook_sprites_drawn == 1u);
+                UMBRA_CHECK(st.flipbook_vertices == 6u);
+                UMBRA_CHECK(st.atlas_binds == 1u);
+            }
+
+            // 6b) 1024x1024 -> STILL exactly 6 vertices!
+            {
+                RenderScene25D sc{};
+                sc.camera_pos = {0.0f, 0.0f};
+                sc.viewport_world_height = 6.0f;
+                SpriteDrawCmd cmd{};
+                cmd.atlas = &atlas_1024;
+                cmd.uv_rect = {0.0f, 0.0f, 1.0f, 1.0f};
+                cmd.world_pos = {0.0f, 0.0f};
+                cmd.world_size = {2.4f, 2.4f};
+                cmd.pivot = {0.5f, 1.0f};
+                sc.sprites.push_back(cmd);
+                backend.render_frame(sc);
+                const RenderStats st = backend.stats();
+                UMBRA_CHECK(st.flipbook_sprites_drawn == 1u);
+                UMBRA_CHECK(st.flipbook_vertices == 6u);
+                UMBRA_CHECK(st.atlas_binds == 1u);
+            }
+
+            // 6c) Atlas batching + ghost flipbook: 1 hero + 12 minions + 2 ghosts = 15 sprites, 90 verts, 1 bind
+            {
+                RenderScene25D sc{};
+                sc.camera_pos = {0.0f, 0.0f};
+                sc.viewport_world_height = 8.0f;
+                for (int i = 0; i < 15; ++i) {
+                    SpriteDrawCmd cmd{};
+                    cmd.atlas = &atlas_256;
+                    cmd.uv_rect = {0.0f, 0.0f, 1.0f, 1.0f};
+                    cmd.world_pos = {-4.0f + 0.55f * static_cast<float>(i), -1.0f};
+                    cmd.world_size = {1.6f, 1.6f};
+                    cmd.pivot = {0.5f, 1.0f};
+                    cmd.z_layer = (i >= 13) ? -0.1f : 0.0f;
+                    cmd.is_ghost = (i >= 13);
+                    cmd.alpha = (i >= 13) ? 0.55f : 1.0f;
+                    sc.sprites.push_back(cmd);
+                }
+                backend.render_frame(sc);
+                const RenderStats st = backend.stats();
+                UMBRA_CHECK(st.flipbook_sprites_drawn == 15u);
+                UMBRA_CHECK(st.flipbook_vertices == 90u);
+                UMBRA_CHECK(st.atlas_binds == 1u);
+            }
+
+            // 6d) Visual pivot = {0.5, 1.0} (grounded above y=0) + flip_x asymmetry check in framebuffer
+            {
+                const auto count_red_quadrants = [&](bool flip_x,
+                                                     std::size_t& out_top_left,
+                                                     std::size_t& out_top_right,
+                                                     std::size_t& out_bottom) {
+                    RenderScene25D sc{};
+                    sc.camera_pos = {0.0f, 0.0f};
+                    sc.viewport_world_height = 6.0f;
+                    sc.lights.push_back({{0.0f, 1.5f, 2.0f}, {1.0f, 1.0f, 1.0f}, 3.5f, 10.0f});
+                    SpriteDrawCmd cmd{};
+                    cmd.atlas = &atlas_256;
+                    cmd.uv_rect = {0.0f, 0.0f, 1.0f, 1.0f};
+                    cmd.world_pos = {0.0f, 0.0f}; // feet on y = 0 -> sprite stands in upper half (y < h/2)
+                    cmd.world_size = {2.4f, 2.4f};
+                    cmd.pivot = {0.5f, 1.0f};
+                    cmd.flip_x = flip_x;
+                    sc.sprites.push_back(cmd);
+                    backend.render_frame(sc);
+
+                    const auto fb = backend.framebuffer_rgb8();
+                    UMBRA_CHECK(fb.size() == static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 3u);
+                    out_top_left = 0u;
+                    out_top_right = 0u;
+                    out_bottom = 0u;
+                    for (std::uint32_t py = 0u; py < h; ++py) {
+                        for (std::uint32_t px = 0u; px < w; ++px) {
+                            const std::size_t idx =
+                                (static_cast<std::size_t>(py) * w + static_cast<std::size_t>(px)) * 3u;
+                            const int r = fb[idx + 0u];
+                            const int g = fb[idx + 1u];
+                            const int b = fb[idx + 2u];
+                            if (r > g + 35 && r > b + 35) {
+                                if (py < h / 2u) {
+                                    if (px < w / 2u) {
+                                        ++out_top_left;
+                                    } else {
+                                        ++out_top_right;
+                                    }
+                                } else {
+                                    ++out_bottom;
+                                }
+                            }
+                        }
+                    }
+                };
+
+                std::size_t tl_norm = 0u, tr_norm = 0u, bot_norm = 0u;
+                std::size_t tl_flip = 0u, tr_flip = 0u, bot_flip = 0u;
+                count_red_quadrants(false, tl_norm, tr_norm, bot_norm);
+                count_red_quadrants(true, tl_flip, tr_flip, bot_flip);
+
+                // Grounded pivot {0.5, 1.0}: sprite pixels live above y=0 (upper half), none below feet
+                UMBRA_CHECK(tl_norm > 50u && tr_norm == 0u && bot_norm == 0u);
+                // flip_x = true mirrors the red stripe from top-left to top-right
+                UMBRA_CHECK(tr_flip > 50u && tl_flip == 0u && bot_flip == 0u);
+            }
+        };
+
+        auto sw_backend = create_software_ref_backend(320u, 180u);
+        UMBRA_CHECK(sw_backend != nullptr);
+        if (sw_backend) {
+            verify_backend_flipbook(*sw_backend);
+        }
+
+#if defined(UMBRA_HAS_VULKAN) && UMBRA_HAS_VULKAN
+        if (is_vulkan_backend_available()) {
+            auto vk_backend = create_vulkan_backend(320u, 180u);
+            UMBRA_CHECK(vk_backend != nullptr);
+            if (vk_backend) {
+                verify_backend_flipbook(*vk_backend);
+
+                // Legacy texel-by-texel cap check: 512x512 opaque MultiLayerSprite25D (atlas == nullptr)
+                MultiLayerSprite25D legacy_big{};
+                legacy_big.resize(512u, 512u);
+                std::fill(legacy_big.albedo_rgba.begin(), legacy_big.albedo_rgba.end(),
+                          umbra::math::Vec4{0.8f, 0.2f, 0.3f, 1.0f});
+                std::fill(legacy_big.normal_xyz.begin(), legacy_big.normal_xyz.end(),
+                          umbra::math::Vec3{0.0f, 0.0f, 1.0f});
+                std::fill(legacy_big.drmo.begin(), legacy_big.drmo.end(),
+                          umbra::math::Vec4{0.5f, 0.5f, 0.0f, 1.0f});
+
+                RenderScene25D sc_legacy{};
+                sc_legacy.camera_pos = {0.0f, 0.0f};
+                sc_legacy.viewport_world_height = 6.0f;
+                SpriteDrawCmd leg_cmd{};
+                leg_cmd.sprite = &legacy_big;
+                leg_cmd.atlas = nullptr;
+                leg_cmd.world_pos = {0.0f, 0.0f};
+                leg_cmd.world_size = {2.0f, 2.0f};
+                sc_legacy.sprites.push_back(leg_cmd);
+
+                vk_backend->render_frame(sc_legacy);
+                const RenderStats st_leg = vk_backend->stats();
+                UMBRA_CHECK(st_leg.legacy_texel_cap_hits >= 1u);
+                UMBRA_CHECK(st_leg.legacy_texel_vertices <= 12000u);
+            }
+        }
+#endif
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3046,6 +3813,7 @@ int main() {
     test_bgm_streamer();
     test_hud_and_editor_rgba8();
     test_audit_v111_hardening();
+    test_flipbook_2d_extension();
 
     if (g_failures == 0) {
         std::cout << "[PASS] Umbra25D test suite passed (" << g_checks << " checks, 0 failures)\n";

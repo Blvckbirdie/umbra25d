@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <span>
@@ -89,6 +91,9 @@ using umbra::math::normalize;
 using umbra::math::saturate;
 
 constexpr uint32_t kMaxGpuPointLights = 8U;
+constexpr uint32_t kMaxCachedFlipbookAtlases = 8U;
+constexpr uint32_t kLegacyTexelMaxVerticesPerSprite = 12000U; // 2,000 quads
+constexpr uint32_t kLegacyTexelMaxVerticesPerFrame = 60000U;  // 10,000 quads
 
 struct alignas(16) BackdropPushConstants {
     float camera_pos[2]{0.0f, 0.0f};
@@ -98,6 +103,13 @@ struct alignas(16) BackdropPushConstants {
     float pad[3]{0.0f, 0.0f, 0.0f};
 };
 static_assert(sizeof(BackdropPushConstants) == 32U);
+
+struct alignas(16) SpritePushConstants {
+    float cam_pos[2]{0.0f, 0.0f};
+    float viewport_h = 10.0f;
+    float aspect = 16.0f / 9.0f;
+};
+static_assert(sizeof(SpritePushConstants) == 16U);
 
 struct alignas(16) TonemapPushConstants {
     float texel_size[2]{0.0f, 0.0f};
@@ -132,6 +144,14 @@ struct MeshVertex25D {
 };
 static_assert(sizeof(MeshVertex25D) == 72U);
 
+struct SpriteVertex25D {
+    float pos[3]{0.0f, 0.0f, 0.0f};
+    float uv[2]{0.0f, 0.0f};
+    float tint[4]{1.0f, 1.0f, 1.0f, 1.0f};
+    float extra[4]{0.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(SpriteVertex25D) == 52U);
+
 struct VfxVertex25D {
     float pos[3]{0.0f, 0.0f, 0.0f};
     float uv[2]{0.0f, 0.0f};
@@ -154,6 +174,31 @@ struct VkImageResource {
     VkFormat format = VK_FORMAT_UNDEFINED;
 };
 
+struct CachedAtlasSlot {
+    uint64_t atlas_id = 0U;
+    uint64_t content_version = 0U;
+    uint32_t width = 0U;
+    uint32_t height = 0U;
+    uint64_t last_used_frame = 0U;
+    VkImageResource image{};
+    VkDescriptorSet desc_set = VK_NULL_HANDLE;
+    bool uploaded = false;
+    bool in_use = false;
+};
+
+struct FlipbookBatch {
+    uint32_t atlas_slot = 0U;
+    uint32_t first_vertex = 0U;
+    uint32_t vertex_count = 0U;
+};
+
+struct PendingAtlasUpload {
+    uint32_t atlas_slot = 0U;
+    uint32_t width = 0U;
+    uint32_t height = 0U;
+    VkDeviceSize staging_offset = 0U;
+};
+
 struct FrameSyncData {
     VkCommandBuffer cmd_buf = VK_NULL_HANDLE;
     VkSemaphore image_available = VK_NULL_HANDLE;
@@ -164,11 +209,28 @@ struct FrameSyncData {
     VkDescriptorSet hud_desc_set = VK_NULL_HANDLE;
     VkBufferResource mesh_vb{};
     VkBufferResource vfx_vb{};
+    VkBufferResource sprite_vb{};
+    VkBufferResource atlas_staging{};
     VkBufferResource hud_staging{};
     VkImageResource hdr_img{};
     VkImageResource depth_img{};
     VkImageResource hud_img{};
 };
+
+void warn_legacy_texel_cap_once(
+    uint32_t sprite_w,
+    uint32_t sprite_h,
+    uint32_t per_sprite_cap,
+    uint32_t per_frame_cap) noexcept {
+    static std::atomic<bool> s_warned{false};
+    if (!s_warned.exchange(true, std::memory_order_relaxed)) {
+        std::cerr << "[Umbra25D][VulkanSwapchain] WARNING: Legacy texel-by-texel sprite vertex cap hit ("
+                  << sprite_w << "x" << sprite_h
+                  << ", caps: " << per_sprite_cap << " verts/sprite, "
+                  << per_frame_cap << " verts/frame). "
+                  << "Use FlipbookAtlas for large 2D sprites (6 verts/sprite).\n";
+    }
+}
 
 [[nodiscard]] bool is_sprite_valid(const umbra::art::MultiLayerSprite25D* sprite) noexcept {
     if (sprite == nullptr || sprite->width == 0U || sprite->height == 0U) {
@@ -482,12 +544,14 @@ struct VulkanWindowRenderer::Impl {
     VkPipelineLayout layout_mesh = VK_NULL_HANDLE;
     VkPipelineLayout layout_tonemap = VK_NULL_HANDLE;
     VkPipelineLayout layout_hud = VK_NULL_HANDLE;
+    VkPipelineLayout layout_sprite25d = VK_NULL_HANDLE;
 
     VkPipeline pipe_backdrop = VK_NULL_HANDLE;
     VkPipeline pipe_mesh25d = VK_NULL_HANDLE;
     VkPipeline pipe_vfx25d = VK_NULL_HANDLE;
     VkPipeline pipe_tonemap = VK_NULL_HANDLE;
     VkPipeline pipe_hud = VK_NULL_HANDLE;
+    VkPipeline pipe_sprite25d = VK_NULL_HANDLE;
 
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkFormat swapchain_format = VK_FORMAT_UNDEFINED;
@@ -500,8 +564,15 @@ struct VulkanWindowRenderer::Impl {
     std::vector<FrameSyncData> frames{};
     uint32_t current_frame = 0U;
 
+    std::array<CachedAtlasSlot, kMaxCachedFlipbookAtlases> atlas_cache{};
+    uint64_t frame_counter = 0U;
+    uint32_t legacy_texel_verts_frame = 0U;
+
     std::vector<MeshVertex25D> mesh_verts_cpu{};
     std::vector<VfxVertex25D> vfx_verts_cpu{};
+    std::vector<SpriteVertex25D> sprite_verts_cpu{};
+    std::vector<FlipbookBatch> flipbook_batches{};
+    std::vector<PendingAtlasUpload> pending_atlas_uploads{};
     std::vector<Vec3> skinned_tmp_pos{};
     std::vector<Vec3> skinned_tmp_nrm{};
     std::vector<uint8_t> hud_rgba8_cpu{};
@@ -724,6 +795,10 @@ struct VulkanWindowRenderer::Impl {
     void destroy_pipelines() noexcept {
         if (device == VK_NULL_HANDLE) {
             return;
+        }
+        if (pipe_sprite25d != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, pipe_sprite25d, nullptr);
+            pipe_sprite25d = VK_NULL_HANDLE;
         }
         if (pipe_hud != VK_NULL_HANDLE) {
             vkDestroyPipeline(device, pipe_hud, nullptr);
@@ -1160,6 +1235,100 @@ struct VulkanWindowRenderer::Impl {
             }
             if (sm_hud_f != VK_NULL_HANDLE) {
                 vkDestroyShaderModule(device, sm_hud_f, nullptr);
+            }
+        }
+
+        // 6. Flipbook 2D Textured Quads Pipeline (HDR RGBA16F + Depth Test, Alpha Blend)
+        {
+            const std::string saved_err = last_error_str;
+            const VkShaderModule sm_sp_v = load_shader_module("vk_sprite25d.vert.spv");
+            const VkShaderModule sm_sp_f = load_shader_module("vk_sprite25d.frag.spv");
+
+            if (sm_sp_v != VK_NULL_HANDLE && sm_sp_f != VK_NULL_HANDLE) {
+                const auto stages = make_stages(sm_sp_v, sm_sp_f);
+
+                VkVertexInputBindingDescription binding{};
+                binding.binding = 0U;
+                binding.stride = sizeof(SpriteVertex25D);
+                binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+                std::array<VkVertexInputAttributeDescription, 4> attrs{};
+                attrs[0] = {0U, 0U, VK_FORMAT_R32G32B32_SFLOAT, offsetof(SpriteVertex25D, pos)};
+                attrs[1] = {1U, 0U, VK_FORMAT_R32G32_SFLOAT, offsetof(SpriteVertex25D, uv)};
+                attrs[2] = {2U, 0U, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SpriteVertex25D, tint)};
+                attrs[3] = {3U, 0U, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(SpriteVertex25D, extra)};
+
+                VkPipelineVertexInputStateCreateInfo vi{};
+                vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+                vi.vertexBindingDescriptionCount = 1U;
+                vi.pVertexBindingDescriptions = &binding;
+                vi.vertexAttributeDescriptionCount = static_cast<uint32_t>(attrs.size());
+                vi.pVertexAttributeDescriptions = attrs.data();
+
+                VkPipelineRasterizationStateCreateInfo rs{};
+                rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+                rs.polygonMode = VK_POLYGON_MODE_FILL;
+                rs.cullMode = VK_CULL_MODE_NONE;
+                rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+                rs.lineWidth = 1.0f;
+
+                VkPipelineDepthStencilStateCreateInfo ds{};
+                ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+                ds.depthTestEnable = VK_TRUE;
+                ds.depthWriteEnable = VK_FALSE;
+                ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+
+                VkPipelineColorBlendAttachmentState cba{};
+                cba.blendEnable = VK_TRUE;
+                cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+                cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                cba.colorBlendOp = VK_BLEND_OP_ADD;
+                cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                cba.alphaBlendOp = VK_BLEND_OP_ADD;
+                cba.colorWriteMask =
+                    VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                    VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+
+                VkPipelineColorBlendStateCreateInfo cb{};
+                cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+                cb.attachmentCount = 1U;
+                cb.pAttachments = &cba;
+
+                VkPipelineRenderingCreateInfo prci{};
+                prci.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+                prci.colorAttachmentCount = 1U;
+                prci.pColorAttachmentFormats = &hdr_fmt;
+                prci.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
+
+                VkGraphicsPipelineCreateInfo gpci{};
+                gpci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+                gpci.pNext = &prci;
+                gpci.stageCount = static_cast<uint32_t>(stages.size());
+                gpci.pStages = stages.data();
+                gpci.pVertexInputState = &vi;
+                gpci.pInputAssemblyState = &ia_info;
+                gpci.pViewportState = &vp_info;
+                gpci.pRasterizationState = &rs;
+                gpci.pMultisampleState = &ms_info;
+                gpci.pDepthStencilState = &ds;
+                gpci.pColorBlendState = &cb;
+                gpci.pDynamicState = &dyn_info;
+                gpci.layout = layout_sprite25d;
+
+                if (vkCreateGraphicsPipelines(
+                        device, VK_NULL_HANDLE, 1U, &gpci, nullptr, &pipe_sprite25d) != VK_SUCCESS) {
+                    pipe_sprite25d = VK_NULL_HANDLE;
+                }
+            } else {
+                last_error_str = saved_err;
+            }
+
+            if (sm_sp_v != VK_NULL_HANDLE) {
+                vkDestroyShaderModule(device, sm_sp_v, nullptr);
+            }
+            if (sm_sp_f != VK_NULL_HANDLE) {
+                vkDestroyShaderModule(device, sm_sp_f, nullptr);
             }
         }
 
@@ -1654,19 +1823,38 @@ struct VulkanWindowRenderer::Impl {
             }
         }
 
-        // Pool sized for per-frame UBO sets + per-frame tonemap & HUD sampler sets
+        // Pool sized for per-frame UBO sets + per-frame tonemap & HUD sampler sets + 8 cached flipbook atlases
         std::array<VkDescriptorPoolSize, 2> pool_sizes{};
         pool_sizes[0] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, config.max_frames_in_flight};
-        pool_sizes[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, config.max_frames_in_flight * 2U};
+        pool_sizes[1] = {
+            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            config.max_frames_in_flight * 2U + kMaxCachedFlipbookAtlases
+        };
 
         VkDescriptorPoolCreateInfo dpci{};
         dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        dpci.maxSets = config.max_frames_in_flight * 3U;
+        dpci.maxSets = config.max_frames_in_flight * 3U + kMaxCachedFlipbookAtlases;
         dpci.poolSizeCount = static_cast<uint32_t>(pool_sizes.size());
         dpci.pPoolSizes = pool_sizes.data();
         if (vkCreateDescriptorPool(device, &dpci, nullptr, &desc_pool) != VK_SUCCESS) {
             last_error_str = "vkCreateDescriptorPool failed";
             return false;
+        }
+
+        std::array<VkDescriptorSetLayout, kMaxCachedFlipbookAtlases> atlas_layouts{};
+        atlas_layouts.fill(tonemap_dsl);
+        std::array<VkDescriptorSet, kMaxCachedFlipbookAtlases> atlas_sets{};
+        VkDescriptorSetAllocateInfo atlas_dsai{};
+        atlas_dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        atlas_dsai.descriptorPool = desc_pool;
+        atlas_dsai.descriptorSetCount = kMaxCachedFlipbookAtlases;
+        atlas_dsai.pSetLayouts = atlas_layouts.data();
+        if (vkAllocateDescriptorSets(device, &atlas_dsai, atlas_sets.data()) != VK_SUCCESS) {
+            last_error_str = "vkAllocateDescriptorSets(flipbook atlases) failed";
+            return false;
+        }
+        for (uint32_t i = 0U; i < kMaxCachedFlipbookAtlases; ++i) {
+            atlas_cache[i].desc_set = atlas_sets[i];
         }
 
         // Pipeline Layouts
@@ -1717,6 +1905,22 @@ struct VulkanWindowRenderer::Impl {
             plci.pSetLayouts = &tonemap_dsl;
             if (vkCreatePipelineLayout(device, &plci, nullptr, &layout_hud) != VK_SUCCESS) {
                 last_error_str = "vkCreatePipelineLayout(hud) failed";
+                return false;
+            }
+        }
+        {
+            VkPushConstantRange pcr{};
+            pcr.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+            pcr.offset = 0U;
+            pcr.size = sizeof(SpritePushConstants);
+            VkPipelineLayoutCreateInfo plci{};
+            plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            plci.setLayoutCount = 1U;
+            plci.pSetLayouts = &tonemap_dsl;
+            plci.pushConstantRangeCount = 1U;
+            plci.pPushConstantRanges = &pcr;
+            if (vkCreatePipelineLayout(device, &plci, nullptr, &layout_sprite25d) != VK_SUCCESS) {
+                last_error_str = "vkCreatePipelineLayout(sprite25d) failed";
                 return false;
             }
         }
@@ -1776,7 +1980,13 @@ struct VulkanWindowRenderer::Impl {
                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                     kHostCoherent,
                     true,
-                    f.vfx_vb)) {
+                    f.vfx_vb) ||
+                !create_buffer(
+                    4096U * sizeof(SpriteVertex25D),
+                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                    kHostCoherent,
+                    true,
+                    f.sprite_vb)) {
                 last_error_str = "Failed to create per-frame host-visible Vulkan buffers";
                 return false;
             }
@@ -1830,8 +2040,17 @@ struct VulkanWindowRenderer::Impl {
                 swapchain = VK_NULL_HANDLE;
             }
 
+            for (CachedAtlasSlot& slot : atlas_cache) {
+                destroy_image(slot.image);
+                slot.in_use = false;
+                slot.uploaded = false;
+                slot.desc_set = VK_NULL_HANDLE;
+            }
+
             for (FrameSyncData& f : frames) {
                 destroy_buffer(f.hud_staging);
+                destroy_buffer(f.atlas_staging);
+                destroy_buffer(f.sprite_vb);
                 destroy_buffer(f.vfx_vb);
                 destroy_buffer(f.mesh_vb);
                 destroy_buffer(f.ubo_buf);
@@ -1846,6 +2065,10 @@ struct VulkanWindowRenderer::Impl {
             }
             frames.clear();
 
+            if (layout_sprite25d != VK_NULL_HANDLE) {
+                vkDestroyPipelineLayout(device, layout_sprite25d, nullptr);
+                layout_sprite25d = VK_NULL_HANDLE;
+            }
             if (layout_hud != VK_NULL_HANDLE) {
                 vkDestroyPipelineLayout(device, layout_hud, nullptr);
                 layout_hud = VK_NULL_HANDLE;
@@ -2026,10 +2249,297 @@ struct VulkanWindowRenderer::Impl {
             0.0f);
     }
 
+    [[nodiscard]] bool acquire_cached_atlas_slot(
+        const umbra::art::FlipbookAtlas& atlas,
+        std::vector<std::pair<uint32_t, const umbra::art::FlipbookAtlas*>>& upload_queue,
+        uint32_t& out_slot) {
+        for (uint32_t i = 0U; i < kMaxCachedFlipbookAtlases; ++i) {
+            CachedAtlasSlot& slot = atlas_cache[i];
+            if (slot.in_use && slot.atlas_id == atlas.atlas_id) {
+                slot.last_used_frame = frame_counter;
+                if (slot.uploaded &&
+                    slot.content_version == atlas.content_version &&
+                    slot.width == atlas.width &&
+                    slot.height == atlas.height) {
+                    out_slot = i;
+                    return true;
+                }
+                vkDeviceWaitIdle(device);
+                destroy_image(slot.image);
+                if (!create_image(
+                        atlas.width,
+                        atlas.height,
+                        VK_FORMAT_R8G8B8A8_SRGB,
+                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                        VK_IMAGE_ASPECT_COLOR_BIT,
+                        slot.image)) {
+                    slot.in_use = false;
+                    slot.uploaded = false;
+                    return false;
+                }
+                VkDescriptorImageInfo info{};
+                info.sampler = linear_sampler;
+                info.imageView = slot.image.view;
+                info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                VkWriteDescriptorSet write{};
+                write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                write.dstSet = slot.desc_set;
+                write.dstBinding = 0U;
+                write.descriptorCount = 1U;
+                write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                write.pImageInfo = &info;
+                vkUpdateDescriptorSets(device, 1U, &write, 0U, nullptr);
+
+                slot.content_version = atlas.content_version;
+                slot.width = atlas.width;
+                slot.height = atlas.height;
+                slot.uploaded = true;
+                upload_queue.emplace_back(i, &atlas);
+                out_slot = i;
+                return true;
+            }
+        }
+
+        uint32_t chosen = kMaxCachedFlipbookAtlases;
+        for (uint32_t i = 0U; i < kMaxCachedFlipbookAtlases; ++i) {
+            if (!atlas_cache[i].in_use) {
+                chosen = i;
+                break;
+            }
+        }
+        if (chosen == kMaxCachedFlipbookAtlases) {
+            uint64_t oldest_frame = frame_counter;
+            for (uint32_t i = 0U; i < kMaxCachedFlipbookAtlases; ++i) {
+                if (atlas_cache[i].last_used_frame < oldest_frame) {
+                    oldest_frame = atlas_cache[i].last_used_frame;
+                    chosen = i;
+                }
+            }
+        }
+        if (chosen == kMaxCachedFlipbookAtlases) {
+            return false;
+        }
+
+        CachedAtlasSlot& slot = atlas_cache[chosen];
+        if (slot.in_use) {
+            vkDeviceWaitIdle(device);
+            destroy_image(slot.image);
+            slot.in_use = false;
+            slot.uploaded = false;
+        }
+        if (!create_image(
+                atlas.width,
+                atlas.height,
+                VK_FORMAT_R8G8B8A8_SRGB,
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                slot.image)) {
+            return false;
+        }
+        VkDescriptorImageInfo info{};
+        info.sampler = linear_sampler;
+        info.imageView = slot.image.view;
+        info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = slot.desc_set;
+        write.dstBinding = 0U;
+        write.descriptorCount = 1U;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = &info;
+        vkUpdateDescriptorSets(device, 1U, &write, 0U, nullptr);
+
+        slot.atlas_id = atlas.atlas_id;
+        slot.content_version = atlas.content_version;
+        slot.width = atlas.width;
+        slot.height = atlas.height;
+        slot.last_used_frame = frame_counter;
+        slot.in_use = true;
+        slot.uploaded = true;
+        upload_queue.emplace_back(chosen, &atlas);
+        out_slot = chosen;
+        return true;
+    }
+
+    void build_flipbook_batches(
+        const RenderScene25D& scene,
+        const Aabb2D& cam_aabb,
+        FrameSyncData& frame) {
+        sprite_verts_cpu.clear();
+        flipbook_batches.clear();
+        pending_atlas_uploads.clear();
+        if (pipe_sprite25d == VK_NULL_HANDLE) {
+            return;
+        }
+
+        std::vector<std::size_t> indices;
+        indices.reserve(scene.sprites.size());
+        for (std::size_t i = 0U; i < scene.sprites.size(); ++i) {
+            const SpriteDrawCmd& cmd = scene.sprites[i];
+            if (cmd.atlas == nullptr || !cmd.atlas->valid() || cmd.alpha <= 0.01f) {
+                continue;
+            }
+            const Vec2 center = umbra::art::flipbook_world_center(
+                cmd.world_pos, cmd.world_size, cmd.pivot, cmd.flip_x);
+            const Aabb2D sp_aabb = Aabb2D::from_center_extents(
+                center,
+                {cmd.world_size.x * 0.55f, cmd.world_size.y * 0.55f});
+            if (!sp_aabb.overlaps(cam_aabb)) {
+                continue;
+            }
+            indices.push_back(i);
+        }
+        if (indices.empty()) {
+            return;
+        }
+
+        std::stable_sort(
+            indices.begin(),
+            indices.end(),
+            [&](std::size_t a, std::size_t b) noexcept {
+                const SpriteDrawCmd& ca = scene.sprites[a];
+                const SpriteDrawCmd& cb = scene.sprites[b];
+                if (ca.atlas->atlas_id != cb.atlas->atlas_id) {
+                    return ca.atlas->atlas_id < cb.atlas->atlas_id;
+                }
+                return ca.z_layer < cb.z_layer;
+            });
+
+        std::vector<std::pair<uint32_t, const umbra::art::FlipbookAtlas*>> upload_queue;
+        uint32_t queued_sprites = 0U;
+
+        for (const std::size_t cmd_idx : indices) {
+            const SpriteDrawCmd& cmd = scene.sprites[cmd_idx];
+            uint32_t slot_idx = 0U;
+            if (!acquire_cached_atlas_slot(*cmd.atlas, upload_queue, slot_idx)) {
+                continue;
+            }
+
+            const Vec2 center = umbra::art::flipbook_world_center(
+                cmd.world_pos, cmd.world_size, cmd.pivot, cmd.flip_x);
+            const float half_w = cmd.world_size.x * 0.5f;
+            const float half_h = cmd.world_size.y * 0.5f;
+            const float min_x = center.x - half_w;
+            const float max_x = center.x + half_w;
+            const float min_y = center.y - half_h;
+            const float max_y = center.y + half_h;
+
+            float u0 = cmd.uv_rect.u;
+            float u1 = cmd.uv_rect.u + cmd.uv_rect.w;
+            if (cmd.flip_x) {
+                std::swap(u0, u1);
+            }
+            const float v0 = cmd.uv_rect.v;
+            const float v1 = cmd.uv_rect.v + cmd.uv_rect.h;
+
+            Vec4 tint{};
+            float hit_flash = 0.0f;
+            float is_ghost = 0.0f;
+            float rim_strength = 0.0f;
+            if (cmd.is_ghost) {
+                tint = {
+                    cmd.ghost_tint.x,
+                    cmd.ghost_tint.y,
+                    cmd.ghost_tint.z,
+                    saturate(cmd.tint.w * cmd.alpha)
+                };
+                is_ghost = 1.0f;
+            } else {
+                tint = {
+                    cmd.tint.x * cmd.material.albedo_tint.x,
+                    cmd.tint.y * cmd.material.albedo_tint.y,
+                    cmd.tint.z * cmd.material.albedo_tint.z,
+                    saturate(cmd.tint.w * cmd.material.albedo_tint.w * cmd.alpha)
+                };
+                hit_flash = saturate(cmd.material.hit_flash);
+                rim_strength = std::max(cmd.material.rim_intensity, 0.0f);
+            }
+
+            auto mk = [&](float x, float y, float u, float v) noexcept {
+                SpriteVertex25D sv{};
+                sv.pos[0] = x;
+                sv.pos[1] = y;
+                sv.pos[2] = cmd.z_layer;
+                sv.uv[0] = u;
+                sv.uv[1] = v;
+                sv.tint[0] = tint.x;
+                sv.tint[1] = tint.y;
+                sv.tint[2] = tint.z;
+                sv.tint[3] = tint.w;
+                sv.extra[0] = hit_flash;
+                sv.extra[1] = is_ghost;
+                sv.extra[2] = rim_strength;
+                sv.extra[3] = 0.0f;
+                return sv;
+            };
+
+            const uint32_t first_v = static_cast<uint32_t>(sprite_verts_cpu.size());
+            const SpriteVertex25D bl = mk(min_x, min_y, u0, v1);
+            const SpriteVertex25D br = mk(max_x, min_y, u1, v1);
+            const SpriteVertex25D tr = mk(max_x, max_y, u1, v0);
+            const SpriteVertex25D tl = mk(min_x, max_y, u0, v0);
+
+            sprite_verts_cpu.push_back(bl);
+            sprite_verts_cpu.push_back(br);
+            sprite_verts_cpu.push_back(tr);
+            sprite_verts_cpu.push_back(bl);
+            sprite_verts_cpu.push_back(tr);
+            sprite_verts_cpu.push_back(tl);
+
+            if (!flipbook_batches.empty() && flipbook_batches.back().atlas_slot == slot_idx) {
+                flipbook_batches.back().vertex_count += 6U;
+            } else {
+                flipbook_batches.push_back(FlipbookBatch{slot_idx, first_v, 6U});
+            }
+            queued_sprites += 1U;
+        }
+
+        if (!upload_queue.empty()) {
+            VkDeviceSize total_bytes = 0U;
+            for (const auto& [slot_idx, atlas_ptr] : upload_queue) {
+                (void)slot_idx;
+                const VkDeviceSize bytes = static_cast<VkDeviceSize>(atlas_ptr->albedo_rgba8.size());
+                total_bytes = ((total_bytes + 15U) & ~static_cast<VkDeviceSize>(15U)) + bytes;
+            }
+            if (!ensure_hud_staging_capacity(
+                    frame.atlas_staging,
+                    static_cast<std::size_t>(total_bytes))) {
+                for (const auto& [slot_idx, atlas_ptr] : upload_queue) {
+                    (void)atlas_ptr;
+                    atlas_cache[slot_idx].uploaded = false;
+                }
+                flipbook_batches.clear();
+                sprite_verts_cpu.clear();
+                return;
+            }
+            VkDeviceSize offset = 0U;
+            auto* dst_base = static_cast<uint8_t*>(frame.atlas_staging.mapped);
+            for (const auto& [slot_idx, atlas_ptr] : upload_queue) {
+                offset = (offset + 15U) & ~static_cast<VkDeviceSize>(15U);
+                const std::size_t bytes = atlas_ptr->albedo_rgba8.size();
+                std::memcpy(dst_base + offset, atlas_ptr->albedo_rgba8.data(), bytes);
+                pending_atlas_uploads.push_back(PendingAtlasUpload{
+                    slot_idx,
+                    atlas_ptr->width,
+                    atlas_ptr->height,
+                    offset
+                });
+                offset += static_cast<VkDeviceSize>(bytes);
+            }
+        }
+
+        last_stats.flipbook_sprites_drawn += queued_sprites;
+        last_stats.flipbook_vertices += queued_sprites * 6U;
+        last_stats.sprites_drawn += queued_sprites;
+    }
+
     void build_scene_batches(
         const RenderScene25D& scene,
         const Aabb2D& cam_aabb,
-        uint32_t active_lights) {
+        uint32_t active_lights,
+        FrameSyncData& frame) {
+        frame_counter += 1U;
+        legacy_texel_verts_frame = 0U;
         mesh_verts_cpu.clear();
         vfx_verts_cpu.clear();
 
@@ -2074,7 +2584,17 @@ struct VulkanWindowRenderer::Impl {
 
         // 2. Contact Shadows
         for (const SpriteDrawCmd& cmd : scene.sprites) {
-            if (!cmd.is_ghost && is_sprite_valid(cmd.sprite) && cmd.alpha > 0.05f) {
+            if (cmd.is_ghost || cmd.alpha <= 0.05f) {
+                continue;
+            }
+            if (cmd.atlas != nullptr && cmd.atlas->valid()) {
+                const Vec2 center = umbra::art::flipbook_world_center(
+                    cmd.world_pos, cmd.world_size, cmd.pivot, cmd.flip_x);
+                append_contact_shadow_at(
+                    {center.x, center.y - cmd.world_size.y * 0.5f},
+                    cmd.world_size.x * 0.42f,
+                    scene.platforms);
+            } else if (cmd.atlas == nullptr && is_sprite_valid(cmd.sprite)) {
                 append_contact_shadow_at(
                     {cmd.world_pos.x, cmd.world_pos.y - cmd.world_size.y * 0.5f},
                     cmd.world_size.x * 0.42f,
@@ -2087,9 +2607,9 @@ struct VulkanWindowRenderer::Impl {
             }
         }
 
-        // 3. Multi-Layer 2.5D Sprites
+        // 3. Multi-Layer 2.5D Sprites (legacy path: atlas == nullptr, capped per sprite & per frame)
         for (const SpriteDrawCmd& cmd : scene.sprites) {
-            if (cmd.is_ghost || !is_sprite_valid(cmd.sprite) || cmd.alpha <= 0.01f) {
+            if (cmd.atlas != nullptr || cmd.is_ghost || !is_sprite_valid(cmd.sprite) || cmd.alpha <= 0.01f) {
                 continue;
             }
             const Aabb2D sp_aabb = Aabb2D::from_center_extents(
@@ -2108,7 +2628,9 @@ struct VulkanWindowRenderer::Impl {
             const float top_y = cmd.world_pos.y + cmd.world_size.y * 0.5f;
             const float flash = saturate(mat.hit_flash);
 
-            for (uint32_t sy = 0U; sy < sp.height; sy += step) {
+            uint32_t sprite_verts = 0U;
+            bool cap_hit = false;
+            for (uint32_t sy = 0U; sy < sp.height && !cap_hit; sy += step) {
                 for (uint32_t sx = 0U; sx < sp.width; sx += step) {
                     const uint32_t sample_x = cmd.flip_x ? (sp.width - 1U - sx) : sx;
                     const std::size_t idx = static_cast<std::size_t>(sy) * sp.width + sample_x;
@@ -2116,6 +2638,17 @@ struct VulkanWindowRenderer::Impl {
                     const float eff_a = alb_s.w * mat.albedo_tint.w * cmd.alpha;
                     if (eff_a < 0.35f) {
                         continue;
+                    }
+                    if (sprite_verts + 6U > kLegacyTexelMaxVerticesPerSprite ||
+                        legacy_texel_verts_frame + 6U > kLegacyTexelMaxVerticesPerFrame) {
+                        last_stats.legacy_texel_cap_hits += 1U;
+                        warn_legacy_texel_cap_once(
+                            sp.width,
+                            sp.height,
+                            kLegacyTexelMaxVerticesPerSprite,
+                            kLegacyTexelMaxVerticesPerFrame);
+                        cap_hit = true;
+                        break;
                     }
 
                     Vec3 alb{
@@ -2158,10 +2691,18 @@ struct VulkanWindowRenderer::Impl {
                         {drmo_s.x, roughness, metallic, ao},
                         emissive,
                         mat.rim_intensity);
+                    sprite_verts += 6U;
+                    legacy_texel_verts_frame += 6U;
+                    last_stats.legacy_texel_vertices += 6U;
                 }
             }
-            last_stats.sprites_drawn += 1U;
+            if (sprite_verts > 0U) {
+                last_stats.sprites_drawn += 1U;
+            }
         }
+
+        // 3b. Flipbook 2D Sprites (6 vertices/sprite, grouped by atlas_id)
+        build_flipbook_batches(scene, cam_aabb, frame);
 
         // 4. 3D Skinned Meshes (glTF 2.0 LBS 4-bone)
         for (const SkinnedMeshDrawCmd& cmd : scene.skinned_meshes) {
@@ -2339,7 +2880,7 @@ struct VulkanWindowRenderer::Impl {
         }
 
         for (const SpriteDrawCmd& cmd : scene.sprites) {
-            if (!cmd.is_ghost || !is_sprite_valid(cmd.sprite) || cmd.alpha <= 0.01f) {
+            if (cmd.atlas != nullptr || !cmd.is_ghost || !is_sprite_valid(cmd.sprite) || cmd.alpha <= 0.01f) {
                 continue;
             }
             const umbra::art::MultiLayerSprite25D& sp = *cmd.sprite;
@@ -2349,13 +2890,26 @@ struct VulkanWindowRenderer::Impl {
             const float base_x = cmd.world_pos.x - cmd.world_size.x * 0.5f;
             const float top_y = cmd.world_pos.y + cmd.world_size.y * 0.5f;
 
-            for (uint32_t sy = 0U; sy < sp.height; sy += step) {
+            uint32_t sprite_verts = 0U;
+            bool cap_hit = false;
+            for (uint32_t sy = 0U; sy < sp.height && !cap_hit; sy += step) {
                 for (uint32_t sx = 0U; sx < sp.width; sx += step) {
                     const uint32_t sample_x = cmd.flip_x ? (sp.width - 1U - sx) : sx;
                     const std::size_t idx = static_cast<std::size_t>(sy) * sp.width + sample_x;
                     const float a = sp.albedo_rgba[idx].w * cmd.alpha;
                     if (a <= 0.05f) {
                         continue;
+                    }
+                    if (sprite_verts + 6U > kLegacyTexelMaxVerticesPerSprite ||
+                        legacy_texel_verts_frame + 6U > kLegacyTexelMaxVerticesPerFrame) {
+                        last_stats.legacy_texel_cap_hits += 1U;
+                        warn_legacy_texel_cap_once(
+                            sp.width,
+                            sp.height,
+                            kLegacyTexelMaxVerticesPerSprite,
+                            kLegacyTexelMaxVerticesPerFrame);
+                        cap_hit = true;
+                        break;
                     }
                     const float edge = std::pow(1.0f - saturate(std::abs(sp.normal_xyz[idx].z)), 1.6f);
                     const Vec3 ghost_col = cmd.ghost_tint * (0.45f + 1.45f * edge);
@@ -2368,9 +2922,14 @@ struct VulkanWindowRenderer::Impl {
                         {x0, y1, cmd.z_layer}, {0.0f, 1.0f},
                         {ghost_col.x, ghost_col.y, ghost_col.z, saturate(a * 0.65f)},
                         3.0f);
+                    sprite_verts += 6U;
+                    legacy_texel_verts_frame += 6U;
+                    last_stats.legacy_texel_vertices += 6U;
                 }
             }
-            last_stats.sprites_drawn += 1U;
+            if (sprite_verts > 0U) {
+                last_stats.sprites_drawn += 1U;
+            }
         }
 
         for (std::size_t i = 0U; i + 1U < scene.slash_points.size(); ++i) {
@@ -2524,10 +3083,11 @@ struct VulkanWindowRenderer::Impl {
         last_stats.lights_evaluated = active_lights;
 
         std::memcpy(frame.ubo_buf.mapped, &ubo, sizeof(SceneLightingUBO));
-        build_scene_batches(scene, cam_aabb, active_lights);
+        build_scene_batches(scene, cam_aabb, active_lights, frame);
 
         if (!ensure_vb_capacity(frame.mesh_vb, mesh_verts_cpu.size() * sizeof(MeshVertex25D)) ||
-            !ensure_vb_capacity(frame.vfx_vb, vfx_verts_cpu.size() * sizeof(VfxVertex25D))) {
+            !ensure_vb_capacity(frame.vfx_vb, vfx_verts_cpu.size() * sizeof(VfxVertex25D)) ||
+            !ensure_vb_capacity(frame.sprite_vb, sprite_verts_cpu.size() * sizeof(SpriteVertex25D))) {
             last_error_str = "Failed resizing dynamic vertex buffers";
             return false;
         }
@@ -2542,6 +3102,12 @@ struct VulkanWindowRenderer::Impl {
                 frame.vfx_vb.mapped,
                 vfx_verts_cpu.data(),
                 vfx_verts_cpu.size() * sizeof(VfxVertex25D));
+        }
+        if (!sprite_verts_cpu.empty()) {
+            std::memcpy(
+                frame.sprite_vb.mapped,
+                sprite_verts_cpu.data(),
+                sprite_verts_cpu.size() * sizeof(SpriteVertex25D));
         }
 
         // Prepare optional Pass 5 RGBA8 HUD / custom overlay staging upload
@@ -2795,6 +3361,160 @@ struct VulkanWindowRenderer::Impl {
                 const VkDeviceSize vb_off = 0U;
                 vkCmdBindVertexBuffers(frame.cmd_buf, 0U, 1U, &frame.mesh_vb.buffer, &vb_off);
                 vkCmdDraw(frame.cmd_buf, static_cast<uint32_t>(mesh_verts_cpu.size()), 1U, 0U, 0U);
+                last_stats.draw_calls += 1U;
+            }
+            vkCmdEndRendering(frame.cmd_buf);
+        }
+
+        // Pass 2b: Flipbook 2D Textured Quads (6 verts/sprite, grouped by atlas) -> per-frame HDR
+        if (!flipbook_batches.empty() && pipe_sprite25d != VK_NULL_HANDLE) {
+            if (!pending_atlas_uploads.empty()) {
+                std::vector<VkImageMemoryBarrier2> to_dst;
+                to_dst.reserve(pending_atlas_uploads.size());
+                for (const PendingAtlasUpload& up : pending_atlas_uploads) {
+                    to_dst.push_back(make_image_barrier(
+                        atlas_cache[up.atlas_slot].image.image,
+                        VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+                        0U,
+                        VK_PIPELINE_STAGE_2_COPY_BIT,
+                        VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                        VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL));
+                }
+                VkDependencyInfo dep_dst{};
+                dep_dst.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                dep_dst.imageMemoryBarrierCount = static_cast<uint32_t>(to_dst.size());
+                dep_dst.pImageMemoryBarriers = to_dst.data();
+                vkCmdPipelineBarrier2(frame.cmd_buf, &dep_dst);
+
+                for (const PendingAtlasUpload& up : pending_atlas_uploads) {
+                    VkBufferImageCopy region{};
+                    region.bufferOffset = up.staging_offset;
+                    region.bufferRowLength = 0U;
+                    region.bufferImageHeight = 0U;
+                    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                    region.imageSubresource.mipLevel = 0U;
+                    region.imageSubresource.baseArrayLayer = 0U;
+                    region.imageSubresource.layerCount = 1U;
+                    region.imageOffset = {0, 0, 0};
+                    region.imageExtent = {up.width, up.height, 1U};
+
+                    vkCmdCopyBufferToImage(
+                        frame.cmd_buf,
+                        frame.atlas_staging.buffer,
+                        atlas_cache[up.atlas_slot].image.image,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        1U,
+                        &region);
+                }
+
+                std::vector<VkImageMemoryBarrier2> to_read;
+                to_read.reserve(pending_atlas_uploads.size());
+                for (const PendingAtlasUpload& up : pending_atlas_uploads) {
+                    to_read.push_back(make_image_barrier(
+                        atlas_cache[up.atlas_slot].image.image,
+                        VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_PIPELINE_STAGE_2_COPY_BIT,
+                        VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
+                }
+                VkDependencyInfo dep_read{};
+                dep_read.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                dep_read.imageMemoryBarrierCount = static_cast<uint32_t>(to_read.size());
+                dep_read.pImageMemoryBarriers = to_read.data();
+                vkCmdPipelineBarrier2(frame.cmd_buf, &dep_read);
+            }
+
+            // Sync HDR + Depth writes from Pass 2 before Pass 2b alpha-blended flipbook quads
+            {
+                std::array<VkImageMemoryBarrier2, 2> barriers{};
+                barriers[0] = make_image_barrier(
+                    frame.hdr_img.image,
+                    VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                barriers[1] = make_image_barrier(
+                    frame.depth_img.image,
+                    VK_IMAGE_ASPECT_DEPTH_BIT,
+                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+                VkDependencyInfo dep{};
+                dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                dep.imageMemoryBarrierCount = static_cast<uint32_t>(barriers.size());
+                dep.pImageMemoryBarriers = barriers.data();
+                vkCmdPipelineBarrier2(frame.cmd_buf, &dep);
+            }
+
+            VkRenderingAttachmentInfo color_att{};
+            color_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            color_att.imageView = frame.hdr_img.view;
+            color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+            VkRenderingAttachmentInfo depth_att{};
+            depth_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            depth_att.imageView = frame.depth_img.view;
+            depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            depth_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            depth_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+            VkRenderingInfo ri{};
+            ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            ri.renderArea = scissor;
+            ri.layerCount = 1U;
+            ri.colorAttachmentCount = 1U;
+            ri.pColorAttachments = &color_att;
+            ri.pDepthAttachment = &depth_att;
+
+            vkCmdBeginRendering(frame.cmd_buf, &ri);
+            vkCmdSetViewport(frame.cmd_buf, 0U, 1U, &viewport);
+            vkCmdSetScissor(frame.cmd_buf, 0U, 1U, &scissor);
+            vkCmdBindPipeline(frame.cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_sprite25d);
+
+            SpritePushConstants spc{};
+            spc.cam_pos[0] = scene.camera_pos.x;
+            spc.cam_pos[1] = scene.camera_pos.y;
+            spc.viewport_h = world_h;
+            spc.aspect = aspect;
+            vkCmdPushConstants(
+                frame.cmd_buf,
+                layout_sprite25d,
+                VK_SHADER_STAGE_VERTEX_BIT,
+                0U,
+                sizeof(SpritePushConstants),
+                &spc);
+
+            const VkDeviceSize vb_off = 0U;
+            vkCmdBindVertexBuffers(frame.cmd_buf, 0U, 1U, &frame.sprite_vb.buffer, &vb_off);
+
+            for (const FlipbookBatch& batch : flipbook_batches) {
+                vkCmdBindDescriptorSets(
+                    frame.cmd_buf,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    layout_sprite25d,
+                    0U,
+                    1U,
+                    &atlas_cache[batch.atlas_slot].desc_set,
+                    0U,
+                    nullptr);
+                vkCmdDraw(frame.cmd_buf, batch.vertex_count, 1U, batch.first_vertex, 0U);
+                last_stats.atlas_binds += 1U;
                 last_stats.draw_calls += 1U;
             }
             vkCmdEndRendering(frame.cmd_buf);

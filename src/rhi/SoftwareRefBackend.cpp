@@ -114,6 +114,102 @@ constexpr uint8_t kMaskSprite = 2;
     return kLut[idx];
 }
 
+[[nodiscard]] inline float srgb_u8_to_linear_lut(uint8_t srgb) noexcept {
+    static const auto kLut = []() {
+        std::array<float, 256> lut{};
+        for (std::size_t i = 0; i < lut.size(); ++i) {
+            const float c = static_cast<float>(i) / 255.0f;
+            lut[i] = c <= 0.04045f ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+        }
+        return lut;
+    }();
+    return kLut[static_cast<std::size_t>(srgb)];
+}
+
+[[nodiscard]] inline Vec4 sample_flipbook_atlas_bilinear(
+    const umbra::art::FlipbookAtlas& atlas,
+    const umbra::art::UvRect& uv_rect,
+    float local_u,
+    float local_v) noexcept {
+    const float fw = static_cast<float>(atlas.width);
+    const float fh = static_cast<float>(atlas.height);
+    const float u_min = clamp(uv_rect.u, 0.0f, 1.0f);
+    const float u_max = clamp(uv_rect.u + uv_rect.w, u_min, 1.0f);
+    const float v_min = clamp(uv_rect.v, 0.0f, 1.0f);
+    const float v_max = clamp(uv_rect.v + uv_rect.h, v_min, 1.0f);
+
+    const uint32_t rect_x0 = std::min(static_cast<uint32_t>(std::floor(u_min * fw)), atlas.width - 1U);
+    const uint32_t rect_y0 = std::min(static_cast<uint32_t>(std::floor(v_min * fh)), atlas.height - 1U);
+    const uint32_t rect_x1 = std::max(
+        rect_x0,
+        std::min(static_cast<uint32_t>(std::ceil(u_max * fw)) > 0U
+                     ? static_cast<uint32_t>(std::ceil(u_max * fw)) - 1U
+                     : 0U,
+                 atlas.width - 1U));
+    const uint32_t rect_y1 = std::max(
+        rect_y0,
+        std::min(static_cast<uint32_t>(std::ceil(v_max * fh)) > 0U
+                     ? static_cast<uint32_t>(std::ceil(v_max * fh)) - 1U
+                     : 0U,
+                 atlas.height - 1U));
+
+    const float fx0 = static_cast<float>(rect_x0);
+    const float fy0 = static_cast<float>(rect_y0);
+    const float fx1 = static_cast<float>(rect_x1);
+    const float fy1 = static_cast<float>(rect_y1);
+
+    const float sx = lerp(fx0, fx1, clamp(local_u, 0.0f, 1.0f));
+    const float sy = lerp(fy0, fy1, clamp(local_v, 0.0f, 1.0f));
+
+    const uint32_t x0 = std::clamp(static_cast<uint32_t>(std::floor(sx)), rect_x0, rect_x1);
+    const uint32_t y0 = std::clamp(static_cast<uint32_t>(std::floor(sy)), rect_y0, rect_y1);
+    const uint32_t x1 = std::min(x0 + 1U, rect_x1);
+    const uint32_t y1 = std::min(y0 + 1U, rect_y1);
+
+    const float tx = sx - static_cast<float>(x0);
+    const float ty = sy - static_cast<float>(y0);
+
+    const float w00 = (1.0f - tx) * (1.0f - ty);
+    const float w10 = tx * (1.0f - ty);
+    const float w01 = (1.0f - tx) * ty;
+    const float w11 = tx * ty;
+
+    const std::size_t stride = static_cast<std::size_t>(atlas.width);
+    const uint8_t* data = atlas.albedo_rgba8.data();
+
+    auto fetch = [&](uint32_t x, uint32_t y) noexcept -> Vec4 {
+        const std::size_t off = (static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x)) * 4U;
+        return {
+            srgb_u8_to_linear_lut(data[off + 0U]),
+            srgb_u8_to_linear_lut(data[off + 1U]),
+            srgb_u8_to_linear_lut(data[off + 2U]),
+            static_cast<float>(data[off + 3U]) * (1.0f / 255.0f)
+        };
+    };
+
+    const Vec4 c00 = fetch(x0, y0);
+    const Vec4 c10 = fetch(x1, y0);
+    const Vec4 c01 = fetch(x0, y1);
+    const Vec4 c11 = fetch(x1, y1);
+
+    const float a00 = c00.w * w00;
+    const float a10 = c10.w * w10;
+    const float a01 = c01.w * w01;
+    const float a11 = c11.w * w11;
+    const float a_sum = a00 + a10 + a01 + a11;
+
+    if (a_sum > 1e-4f) {
+        const float inv_a = 1.0f / a_sum;
+        return {
+            (c00.x * a00 + c10.x * a10 + c01.x * a01 + c11.x * a11) * inv_a,
+            (c00.y * a00 + c10.y * a10 + c01.y * a01 + c11.y * a11) * inv_a,
+            (c00.z * a00 + c10.z * a10 + c01.z * a01 + c11.z * a11) * inv_a,
+            a_sum
+        };
+    }
+    return {0.0f, 0.0f, 0.0f, a_sum};
+}
+
 [[nodiscard]] inline Vec3 max_vec3(Vec3 a, Vec3 b) noexcept {
     return {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)};
 }
@@ -634,11 +730,18 @@ private:
 
         // 2B. Soft Contact Shadows cast by foreground sprites and 3D skinned meshes
         for (const SpriteDrawCmd& cmd : scene.sprites) {
-            if (cmd.is_ghost || !is_sprite_valid(cmd.sprite) || cmd.alpha <= 0.05f) {
+            if (cmd.is_ghost || cmd.alpha <= 0.05f) {
                 continue;
             }
-            const Vec2 feet_pos{cmd.world_pos.x, cmd.world_pos.y - cmd.world_size.y * 0.5f};
-            apply_contact_shadow_at(feet_pos, cmd.world_size.x * 0.42f, scene.platforms, cam);
+            if (cmd.atlas != nullptr && cmd.atlas->valid()) {
+                const Vec2 center = umbra::art::flipbook_world_center(
+                    cmd.world_pos, cmd.world_size, cmd.pivot, cmd.flip_x);
+                const Vec2 feet_pos{center.x, center.y - cmd.world_size.y * 0.5f};
+                apply_contact_shadow_at(feet_pos, cmd.world_size.x * 0.42f, scene.platforms, cam);
+            } else if (cmd.atlas == nullptr && is_sprite_valid(cmd.sprite)) {
+                const Vec2 feet_pos{cmd.world_pos.x, cmd.world_pos.y - cmd.world_size.y * 0.5f};
+                apply_contact_shadow_at(feet_pos, cmd.world_size.x * 0.42f, scene.platforms, cam);
+            }
         }
         for (const SkinnedMeshDrawCmd& cmd : scene.skinned_meshes) {
             if (cmd.model == nullptr || cmd.model->primitives.empty() || cmd.world_scale <= 1e-4f) {
@@ -647,11 +750,11 @@ private:
             apply_contact_shadow_at(cmd.world_pos, 0.62f * cmd.world_scale, scene.platforms, cam);
         }
 
-        // 2C. Stable sort non-ghost sprites back-to-front by z_layer
+        // 2C. Stable sort legacy non-ghost sprites back-to-front by z_layer
         sorted_sprites_.clear();
         for (std::size_t i = 0; i < scene.sprites.size(); ++i) {
             const SpriteDrawCmd& cmd = scene.sprites[i];
-            if (cmd.is_ghost || !is_sprite_valid(cmd.sprite) || cmd.alpha <= 0.01f) {
+            if (cmd.atlas != nullptr || cmd.is_ghost || !is_sprite_valid(cmd.sprite) || cmd.alpha <= 0.01f) {
                 continue;
             }
             const Aabb2D sprite_aabb = Aabb2D::from_center_extents(
@@ -1427,9 +1530,54 @@ private:
         }
         stats_.draw_calls += 1;
 
-        // 4B. Symphony of the Night Afterimages (is_ghost == true)
+        // 4A2. Direct RGBA8 Flipbook 2D Sprites (normal & ghost, grouped by atlas_id)
+        sorted_flipbooks_.clear();
+        for (std::size_t i = 0; i < scene.sprites.size(); ++i) {
+            const SpriteDrawCmd& cmd = scene.sprites[i];
+            if (cmd.atlas == nullptr || !cmd.atlas->valid() || cmd.alpha <= 0.01f) {
+                continue;
+            }
+            const Vec2 center = umbra::art::flipbook_world_center(
+                cmd.world_pos, cmd.world_size, cmd.pivot, cmd.flip_x);
+            const Aabb2D sprite_aabb = Aabb2D::from_center_extents(
+                center,
+                {cmd.world_size.x * 0.55f, cmd.world_size.y * 0.55f});
+            if (!sprite_aabb.overlaps(cam.world_bounds)) {
+                continue;
+            }
+            sorted_flipbooks_.push_back(i);
+        }
+        std::stable_sort(
+            sorted_flipbooks_.begin(),
+            sorted_flipbooks_.end(),
+            [&](std::size_t a, std::size_t b) noexcept {
+                const SpriteDrawCmd& ca = scene.sprites[a];
+                const SpriteDrawCmd& cb = scene.sprites[b];
+                if (ca.atlas->atlas_id != cb.atlas->atlas_id) {
+                    return ca.atlas->atlas_id < cb.atlas->atlas_id;
+                }
+                return ca.z_layer < cb.z_layer;
+            });
+
+        bool has_last_atlas = false;
+        uint64_t last_atlas_id = 0U;
+        for (const std::size_t idx : sorted_flipbooks_) {
+            const SpriteDrawCmd& cmd = scene.sprites[idx];
+            if (!has_last_atlas || last_atlas_id != cmd.atlas->atlas_id) {
+                stats_.atlas_binds += 1U;
+                last_atlas_id = cmd.atlas->atlas_id;
+                has_last_atlas = true;
+            }
+            rasterize_flipbook_sprite(cmd, cam);
+            stats_.flipbook_sprites_drawn += 1U;
+            stats_.flipbook_vertices += 6U;
+            stats_.sprites_drawn += 1U;
+            stats_.draw_calls += 1U;
+        }
+
+        // 4B. Symphony of the Night Afterimages (legacy sprite path: atlas == nullptr, is_ghost == true)
         for (const SpriteDrawCmd& cmd : scene.sprites) {
-            if (!cmd.is_ghost || !is_sprite_valid(cmd.sprite) || cmd.alpha <= 0.01f) {
+            if (cmd.atlas != nullptr || !cmd.is_ghost || !is_sprite_valid(cmd.sprite) || cmd.alpha <= 0.01f) {
                 continue;
             }
             const Aabb2D sprite_aabb = Aabb2D::from_center_extents(
@@ -1453,6 +1601,100 @@ private:
         if (!scene.sparks.empty()) {
             rasterize_sparks(scene.sparks, cam);
             stats_.draw_calls += 1;
+        }
+    }
+
+    void rasterize_flipbook_sprite(const SpriteDrawCmd& cmd, const CameraView& cam) noexcept {
+        const umbra::art::FlipbookAtlas& atlas = *cmd.atlas;
+        const Vec2 center = umbra::art::flipbook_world_center(
+            cmd.world_pos, cmd.world_size, cmd.pivot, cmd.flip_x);
+        const Vec2 half_sz{cmd.world_size.x * 0.5f, cmd.world_size.y * 0.5f};
+        const Vec2 tl = cam.world_to_screen({center.x - half_sz.x, center.y + half_sz.y});
+        const Vec2 br = cam.world_to_screen({center.x + half_sz.x, center.y - half_sz.y});
+
+        const float span_x = br.x - tl.x;
+        const float span_y = br.y - tl.y;
+        if (span_x < 0.5f || span_y < 0.5f) {
+            return;
+        }
+
+        const int32_t max_w_i = static_cast<int32_t>(width_) - 1;
+        const int32_t max_h_i = static_cast<int32_t>(height_) - 1;
+        const int32_t x0 = static_cast<int32_t>(std::clamp(std::floor(tl.x), 0.0f, static_cast<float>(max_w_i)));
+        const int32_t y0 = static_cast<int32_t>(std::clamp(std::floor(tl.y), 0.0f, static_cast<float>(max_h_i)));
+        const int32_t x1 = static_cast<int32_t>(std::clamp(std::ceil(br.x), -1.0f, static_cast<float>(max_w_i)));
+        const int32_t y1 = static_cast<int32_t>(std::clamp(std::ceil(br.y), -1.0f, static_cast<float>(max_h_i)));
+        if (x0 > x1 || y0 > y1) {
+            return;
+        }
+
+        const float inv_span_x = 1.0f / span_x;
+        const float inv_span_y = 1.0f / span_y;
+        const float flash = saturate(cmd.material.hit_flash);
+        const Vec3 rgb_tint{
+            cmd.tint.x * cmd.material.albedo_tint.x,
+            cmd.tint.y * cmd.material.albedo_tint.y,
+            cmd.tint.z * cmd.material.albedo_tint.z
+        };
+        const float base_alpha = cmd.is_ghost
+            ? saturate(cmd.tint.w * cmd.alpha)
+            : saturate(cmd.tint.w * cmd.material.albedo_tint.w * cmd.alpha);
+
+        for (int32_t py = y0; py <= y1; ++py) {
+            const float local_v = (static_cast<float>(py) + 0.5f - tl.y) * inv_span_y;
+            if (local_v < 0.0f || local_v > 1.0f) {
+                continue;
+            }
+            const std::size_t row_off = static_cast<std::size_t>(py) * width_;
+
+            for (int32_t px = x0; px <= x1; ++px) {
+                float local_u = (static_cast<float>(px) + 0.5f - tl.x) * inv_span_x;
+                if (local_u < 0.0f || local_u > 1.0f) {
+                    continue;
+                }
+                if (cmd.flip_x) {
+                    local_u = 1.0f - local_u;
+                }
+
+                const std::size_t idx = row_off + static_cast<std::size_t>(px);
+                if (cmd.is_ghost) {
+                    if (gb_mask_[idx] == kMaskSprite && cmd.z_layer < gb_depth_[idx] - 0.05f) {
+                        continue;
+                    }
+                } else {
+                    if (cmd.z_layer < gb_depth_[idx]) {
+                        continue;
+                    }
+                }
+
+                const Vec4 tex = sample_flipbook_atlas_bilinear(atlas, cmd.uv_rect, local_u, local_v);
+                const float eff_a = saturate(tex.w * base_alpha);
+                if (eff_a < 0.02f) {
+                    continue;
+                }
+
+                Vec3 color{tex.x, tex.y, tex.z};
+                if (cmd.is_ghost) {
+                    const float luma = luminance(color);
+                    color = cmd.ghost_tint * (0.55f + 1.15f * luma);
+                } else {
+                    color = color * rgb_tint;
+                    if (cmd.material.rim_intensity > 0.01f) {
+                        const float edge_lift = saturate(1.0f - tex.w);
+                        color += rgb_tint * (edge_lift * cmd.material.rim_intensity * 0.35f);
+                    }
+                    if (flash > 0.001f) {
+                        color = lerp(color, Vec3{1.0f, 0.94f, 0.85f}, flash * 0.85f);
+                        color += Vec3{1.8f, 1.5f, 1.15f} * flash;
+                    }
+                }
+
+                hdr_color_[idx] = lerp(hdr_color_[idx], color, eff_a);
+                if (!cmd.is_ghost && eff_a >= 0.5f) {
+                    gb_depth_[idx] = cmd.z_layer;
+                    gb_mask_[idx] = kMaskSprite;
+                }
+            }
         }
     }
 
@@ -1846,6 +2088,7 @@ private:
     std::vector<ParallaxColumnCache> parallax_cols_;
 
     std::vector<std::size_t> sorted_sprites_;
+    std::vector<std::size_t> sorted_flipbooks_;
     std::vector<CulledPointLight> culled_lights_;
     std::vector<TransformedSkinnedVertex> skinned_verts_;
     RenderStats stats_{};
