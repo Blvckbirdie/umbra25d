@@ -163,6 +163,37 @@ struct PointerSample {
     bool down = false;
 };
 
+struct VirtualJoystick {
+    static constexpr float kMinBaseRadiusPx = 72.0f;
+    static constexpr float kDefaultDeadzone = 0.18f;
+
+    float base_center_x = 0.0f;
+    float base_center_y = 0.0f;
+    float base_radius = 96.0f;       // visual radius in 1920x1080 logical space
+    float hit_radius = 132.0f;       // strictly larger than visual radius
+    float deadzone_ratio = kDefaultDeadzone;
+
+    bool active = false;
+    std::uint32_t active_pointer_id = 0u;
+    float knob_offset_x = 0.0f;      // clamped inside base_radius
+    float knob_offset_y = 0.0f;
+    float value_x = 0.0f;            // [-1..1] normalized analog output (post-deadzone)
+    float value_y = 0.0f;            // [-1..1] normalized analog output (+down in UI coords)
+    float magnitude = 0.0f;          // [0..1]
+
+    void reset() noexcept {
+        active = false;
+        active_pointer_id = 0u;
+        knob_offset_x = 0.0f;
+        knob_offset_y = 0.0f;
+        value_x = 0.0f;
+        value_y = 0.0f;
+        magnitude = 0.0f;
+    }
+
+    void update(std::span<const PointerSample> pointers) noexcept;
+};
+
 class VirtualTouchPad {
 public:
     static constexpr float kMinButtonSizePx = 64.0f;
@@ -171,10 +202,13 @@ public:
     void set_config(const TouchControlsConfig& cfg) noexcept;
     [[nodiscard]] const TouchControlsConfig& config() const noexcept { return config_; }
 
-    /// Computes responsive 1920x1080-anchored layout (D-pad left, arc + Attack + Potion right; mirrored when left-handed).
+    /// Computes responsive 1920x1080-anchored layout: analog joystick left (no arrow D-pad!),
+    /// circular action arc + larger Attack + Potion right; mirrored when left-handed.
     void rebuild_layout(float logical_width, float logical_height);
 
     [[nodiscard]] const std::vector<VirtualTouchButton>& buttons() const noexcept { return buttons_; }
+    [[nodiscard]] const VirtualJoystick& joystick() const noexcept { return joystick_; }
+    [[nodiscard]] VirtualJoystick& joystick_mut() noexcept { return joystick_; }
     [[nodiscard]] bool should_render(InputDeviceKind active_device) const noexcept {
         return !config_.show_only_on_touch || active_device == InputDeviceKind::Touch;
     }
@@ -187,8 +221,14 @@ public:
         std::span<const PointerSample> pointers,
         std::uint32_t prev_held_mask) const noexcept;
 
+    /// Evaluates both the analog virtual joystick AND circular action buttons from active pointers.
+    [[nodiscard]] SemanticInputState evaluate_state_with_joystick(
+        std::span<const PointerSample> pointers,
+        std::uint32_t prev_held_mask) noexcept;
+
 private:
     TouchControlsConfig config_{};
+    VirtualJoystick joystick_{};
     std::vector<VirtualTouchButton> buttons_{};
 };
 

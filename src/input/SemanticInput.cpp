@@ -113,7 +113,6 @@ void VirtualTouchPad::rebuild_layout(float logical_width, float logical_height) 
     const float margin = kSafeMarginPx;
     constexpr float kHitPad = 12.0f;
 
-    const float dpad_sz   = std::max(kMinButtonSizePx, 80.0f * s);
     const float attack_sz = std::max(kMinButtonSizePx, 116.0f * s);
     const float jump_sz   = std::max(kMinButtonSizePx, 82.0f * s);
     const float dodge_sz  = std::max(kMinButtonSizePx, 82.0f * s);
@@ -141,19 +140,20 @@ void VirtualTouchPad::rebuild_layout(float logical_width, float logical_height) 
         buttons_.push_back(btn);
     };
 
-    // 1) D-pad cluster (left side by default; moves as a cohesive cluster to right when left-handed
-    //    so MoveLeft stays to the left of MoveRight).
-    const float dpad_step = dpad_sz + 18.0f * s;
-    float dpad_cx = margin + dpad_step + dpad_sz * 0.5f;
+    // 1) Analog Virtual Joystick (left side by default; mirrors to right when left-handed).
+    //    Replaces the 4-button arrow D-pad per author direction (Prompt 3.2, §7.2).
+    const float joy_radius = std::max(VirtualJoystick::kMinBaseRadiusPx, 108.0f * s);
+    float joy_cx = margin + joy_radius + 42.0f * s;
     if (config_.mirrored_left_handed) {
-        dpad_cx = lw - dpad_cx;
+        joy_cx = lw - joy_cx;
     }
-    const float dpad_cy = lh - margin - dpad_step - dpad_sz * 0.5f;
-
-    push_button(SemanticAction::MoveLeft,  "toque.esq",   make_centered_rect(dpad_cx - dpad_step, dpad_cy, dpad_sz, dpad_sz), false, false, false);
-    push_button(SemanticAction::MoveRight, "toque.dir",   make_centered_rect(dpad_cx + dpad_step, dpad_cy, dpad_sz, dpad_sz), false, false, false);
-    push_button(SemanticAction::MoveUp,    "toque.cima",  make_centered_rect(dpad_cx, dpad_cy - dpad_step, dpad_sz, dpad_sz), false, false, false);
-    push_button(SemanticAction::MoveDown,  "toque.baixo", make_centered_rect(dpad_cx, dpad_cy + dpad_step, dpad_sz, dpad_sz), false, false, false);
+    const float joy_cy = lh - margin - joy_radius - 36.0f * s;
+    joystick_.base_center_x = joy_cx;
+    joystick_.base_center_y = joy_cy;
+    joystick_.base_radius = joy_radius;
+    joystick_.hit_radius = joy_radius * 1.35f; // strictly larger than visual radius
+    joystick_.deadzone_ratio = VirtualJoystick::kDefaultDeadzone;
+    joystick_.reset();
 
     // 2) Right-hand combat cluster (mirrored around lw when left-handed)
     const float atk_cx = lw - margin - attack_sz * 0.5f - 24.0f * s;
@@ -277,6 +277,81 @@ SemanticInputState VirtualTouchPad::evaluate_state(
     state.move_y = down - up;
 
     state.compute_edges(prev_held_mask);
+    return state;
+}
+
+void VirtualJoystick::update(std::span<const PointerSample> pointers) noexcept {
+    const PointerSample* matched = nullptr;
+    if (active) {
+        for (const PointerSample& pt : pointers) {
+            if (pt.down && pt.pointer_id == active_pointer_id) {
+                matched = &pt;
+                break;
+            }
+        }
+    }
+    if (matched == nullptr) {
+        for (const PointerSample& pt : pointers) {
+            if (!pt.down) {
+                continue;
+            }
+            const float dx = pt.logical_x - base_center_x;
+            const float dy = pt.logical_y - base_center_y;
+            if ((dx * dx + dy * dy) <= (hit_radius * hit_radius)) {
+                matched = &pt;
+                active = true;
+                active_pointer_id = pt.pointer_id;
+                break;
+            }
+        }
+    }
+    if (matched == nullptr) {
+        reset();
+        return;
+    }
+
+    const float dx = matched->logical_x - base_center_x;
+    const float dy = matched->logical_y - base_center_y;
+    const float dist = std::sqrt(dx * dx + dy * dy);
+    const float r = std::max(base_radius, 1.0f);
+    if (dist > r) {
+        const float inv = r / dist;
+        knob_offset_x = dx * inv;
+        knob_offset_y = dy * inv;
+    } else {
+        knob_offset_x = dx;
+        knob_offset_y = dy;
+    }
+
+    const float raw_mag = std::min(1.0f, dist / r);
+    if (raw_mag <= deadzone_ratio) {
+        value_x = 0.0f;
+        value_y = 0.0f;
+        magnitude = 0.0f;
+    } else {
+        const float remapped = (raw_mag - deadzone_ratio) / std::max(1.0f - deadzone_ratio, 0.001f);
+        const float inv_dist = (dist > 1e-5f) ? (1.0f / dist) : 0.0f;
+        value_x = dx * inv_dist * remapped;
+        value_y = dy * inv_dist * remapped;
+        magnitude = std::min(1.0f, remapped);
+    }
+}
+
+SemanticInputState VirtualTouchPad::evaluate_state_with_joystick(
+    std::span<const PointerSample> pointers,
+    std::uint32_t prev_held_mask) noexcept {
+    joystick_.update(pointers);
+    SemanticInputState state = evaluate_state(pointers, prev_held_mask);
+    if (joystick_.magnitude > 0.0f) {
+        state.active_device = InputDeviceKind::Touch;
+        state.move_x = joystick_.value_x;
+        state.move_y = joystick_.value_y;
+        state.set_held(SemanticAction::MoveRight, joystick_.value_x > 0.25f);
+        state.set_held(SemanticAction::MoveLeft, joystick_.value_x < -0.25f);
+        state.set_held(SemanticAction::MoveDown, joystick_.value_y > 0.25f);
+        state.set_held(SemanticAction::MoveUp, joystick_.value_y < -0.25f);
+        state.compute_edges(prev_held_mask);
+    }
     return state;
 }
 

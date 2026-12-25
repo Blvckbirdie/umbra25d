@@ -355,6 +355,15 @@ std::string serialize_save_text(const SaveData& data) {
     append_f32_line(payload, "touch_opacity", safe_touch_opacity);
     append_u32_line(payload, "touch_mirrored", data.touch_mirrored ? 1u : 0u);
     append_u32_line(payload, "blood_accessibility", safe_blood_mode);
+    append_u32_line(payload, "profile_portrait_id", static_cast<uint32_t>(std::min<uint8_t>(data.profile_portrait_id, 4u)));
+    append_u32_line(payload, "selected_hero_id", static_cast<uint32_t>(std::min<uint8_t>(data.selected_hero_id, 4u)));
+    append_u32_line(payload, "rune_focus", static_cast<uint32_t>(std::min<uint8_t>(data.rune_focus, 2u)));
+    if (!data.selected_rune_node_id.empty()) {
+        append_str_line(payload, "selected_rune_node_id", data.selected_rune_node_id);
+    }
+    if (!data.equipped_loadout.empty()) {
+        append_str_line(payload, "equipped_loadout", data.equipped_loadout);
+    }
 
     const std::span<const uint8_t> bytes{
         reinterpret_cast<const uint8_t*>(payload.data()),
@@ -510,6 +519,28 @@ std::expected<SaveData, std::string> deserialize_save_text(std::string_view text
                 return std::unexpected("Invalid blood_accessibility value in save file (expected 0..2)");
             }
             data.blood_accessibility = static_cast<uint8_t>(mode);
+        } else if (key == "profile_portrait_id") {
+            uint32_t pid = 0u;
+            if (!parse_u32(val, pid) || pid > 4u) {
+                return std::unexpected("Invalid profile_portrait_id in save file (expected 0..4)");
+            }
+            data.profile_portrait_id = static_cast<uint8_t>(pid);
+        } else if (key == "selected_hero_id") {
+            uint32_t hid = 0u;
+            if (!parse_u32(val, hid) || hid > 4u) {
+                return std::unexpected("Invalid selected_hero_id in save file (expected 0..4)");
+            }
+            data.selected_hero_id = static_cast<uint8_t>(hid);
+        } else if (key == "rune_focus") {
+            uint32_t rf = 0u;
+            if (!parse_u32(val, rf) || rf > 2u) {
+                return std::unexpected("Invalid rune_focus in save file (expected 0..2)");
+            }
+            data.rune_focus = static_cast<uint8_t>(rf);
+        } else if (key == "selected_rune_node_id") {
+            data.selected_rune_node_id = std::string(val);
+        } else if (key == "equipped_loadout") {
+            data.equipped_loadout = std::string(val);
         } else {
             return std::unexpected("Unknown key in save file: " + std::string(key));
         }

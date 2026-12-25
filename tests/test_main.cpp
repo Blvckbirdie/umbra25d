@@ -3970,27 +3970,25 @@ void test_text_ui_localization_p3() {
         pad.rebuild_layout(1920.0f, 1080.0f);
         UMBRA_CHECK(!pad.buttons().empty());
 
-        const VirtualTouchButton* btn_right = nullptr;
         const VirtualTouchButton* btn_jump = nullptr;
         const VirtualTouchButton* btn_atk = nullptr;
         const VirtualTouchButton* btn_potion = nullptr;
         for (const VirtualTouchButton& b : pad.buttons()) {
             UMBRA_CHECK(b.visual_rect.w >= 64.0f && b.visual_rect.h >= 64.0f);
             UMBRA_CHECK(b.hit_rect.w > b.visual_rect.w && b.hit_rect.h > b.visual_rect.h);
-            if (b.action == SemanticAction::MoveRight) btn_right = &b;
             if (b.action == SemanticAction::Jump) btn_jump = &b;
             if (b.action == SemanticAction::Attack) btn_atk = &b;
             if (b.action == SemanticAction::Potion) btn_potion = &b;
         }
-        UMBRA_CHECK(btn_right != nullptr && btn_jump != nullptr && btn_atk != nullptr && btn_potion != nullptr);
+        UMBRA_CHECK(btn_jump != nullptr && btn_atk != nullptr && btn_potion != nullptr);
 
-        // 3 simultaneous touches: MoveRight + Jump + Attack
+        // 3 simultaneous touches: Analog Joystick Right + Jump + Attack
         const std::array<PointerSample, 3> multi = {{
-            {1u, btn_right->hit_rect.x + btn_right->hit_rect.w * 0.5f, btn_right->hit_rect.y + btn_right->hit_rect.h * 0.5f, true},
+            {1u, pad.joystick().base_center_x + pad.joystick().base_radius * 0.9f, pad.joystick().base_center_y, true},
             {2u, btn_jump->hit_rect.x + btn_jump->hit_rect.w * 0.5f, btn_jump->hit_rect.y + btn_jump->hit_rect.h * 0.5f, true},
             {3u, btn_atk->hit_rect.x + btn_atk->hit_rect.w * 0.5f, btn_atk->hit_rect.y + btn_atk->hit_rect.h * 0.5f, true}
         }};
-        const SemanticInputState st_multi = pad.evaluate_state(multi, 0u);
+        const SemanticInputState st_multi = pad.evaluate_state_with_joystick(multi, 0u);
         UMBRA_CHECK(st_multi.active_device == InputDeviceKind::Touch);
         UMBRA_CHECK(st_multi.move_x > 0.5f);
         UMBRA_CHECK(st_multi.was_pressed(SemanticAction::Jump));
@@ -4242,6 +4240,231 @@ void test_ui_art_pass_p31() {
     UMBRA_CHECK(loc.missing_key_count() == 0u);
 }
 
+void test_prompt32_hud_and_proposals() {
+    using namespace umbra::ui;
+    using namespace umbra::input;
+    using namespace umbra::rhi;
+    using namespace umbra::game;
+
+    const std::filesystem::path repo_root =
+        std::filesystem::path(__FILE__).parent_path().parent_path();
+    const std::filesystem::path assets_dir = repo_root / "assets";
+
+    // 1. Virtual Analog Joystick (no arrow buttons, deadzone, magnitude, clamp, center return, mirror)
+    {
+        VirtualTouchPad pad{};
+        TouchControlsConfig cfg{};
+        cfg.scale = 1.0f;
+        cfg.opacity = 0.85f;
+        cfg.mirrored_left_handed = false;
+        pad.set_config(cfg);
+        pad.rebuild_layout(1920.0f, 1080.0f);
+
+        // Zero arrow D-pad buttons must remain
+        for (const VirtualTouchButton& b : pad.buttons()) {
+            UMBRA_CHECK(b.action != SemanticAction::MoveLeft);
+            UMBRA_CHECK(b.action != SemanticAction::MoveRight);
+            UMBRA_CHECK(b.action != SemanticAction::MoveUp);
+            UMBRA_CHECK(b.action != SemanticAction::MoveDown);
+            UMBRA_CHECK(b.visual_rect.w >= 64.0f && b.visual_rect.h >= 64.0f);
+            UMBRA_CHECK(b.hit_rect.w > b.visual_rect.w);
+        }
+        UMBRA_CHECK(pad.joystick().base_radius >= VirtualJoystick::kMinBaseRadiusPx);
+        UMBRA_CHECK(pad.joystick().hit_radius > pad.joystick().base_radius);
+        const float normal_cx = pad.joystick().base_center_x;
+
+        // Deadzone check (tiny movement near center produces zero magnitude)
+        PointerSample inside_dz{1u, pad.joystick().base_center_x + 8.0f, pad.joystick().base_center_y, true};
+        auto st_dz = pad.evaluate_state_with_joystick(std::span(&inside_dz, 1u), 0u);
+        UMBRA_CHECK(pad.joystick().magnitude == 0.0f);
+        UMBRA_CHECK(st_dz.move_x == 0.0f && st_dz.move_y == 0.0f);
+
+        // Full right drag (clamped to base_radius, magnitude == 1.0)
+        PointerSample full_right{1u, pad.joystick().base_center_x + 250.0f, pad.joystick().base_center_y, true};
+        auto st_r = pad.evaluate_state_with_joystick(std::span(&full_right, 1u), st_dz.held_mask);
+        UMBRA_CHECK(pad.joystick().active);
+        UMBRA_CHECK(pad.joystick().knob_offset_x <= pad.joystick().base_radius + 0.01f);
+        UMBRA_CHECK(pad.joystick().magnitude > 0.99f);
+        UMBRA_CHECK(st_r.move_x > 0.95f);
+        UMBRA_CHECK(st_r.is_held(SemanticAction::MoveRight));
+
+        // Release returns knob to exact center
+        PointerSample release{1u, pad.joystick().base_center_x + 250.0f, pad.joystick().base_center_y, false};
+        (void)pad.evaluate_state_with_joystick(std::span(&release, 1u), st_r.held_mask);
+        UMBRA_CHECK(!pad.joystick().active);
+        UMBRA_CHECK(pad.joystick().knob_offset_x == 0.0f && pad.joystick().knob_offset_y == 0.0f);
+        UMBRA_CHECK(pad.joystick().magnitude == 0.0f);
+
+        // Left-handed mirror moves joystick to right half
+        cfg.mirrored_left_handed = true;
+        pad.set_config(cfg);
+        pad.rebuild_layout(1920.0f, 1080.0f);
+        UMBRA_CHECK(pad.joystick().base_center_x > 960.0f);
+        UMBRA_CHECK(std::abs((pad.joystick().base_center_x + normal_cx) - 1920.0f) < 1.0f);
+    }
+
+    // 2. Stage Title Banner (visible at start, auto-fades out, never blocks input)
+    {
+        StageBannerState banner{};
+        banner.reset("fase.titulo_1");
+        UMBRA_CHECK(banner.visible());
+        UMBRA_CHECK(!banner.blocks_input);
+        UMBRA_CHECK(banner.alpha() == 1.0f);
+        banner.tick(banner.hold_sec + banner.fade_sec * 0.5f);
+        UMBRA_CHECK(banner.visible());
+        UMBRA_CHECK(banner.alpha() < 0.6f && banner.alpha() > 0.4f);
+        banner.tick(banner.fade_sec);
+        UMBRA_CHECK(!banner.visible());
+        UMBRA_CHECK(banner.alpha() == 0.0f);
+        UMBRA_CHECK(!banner.blocks_input);
+    }
+
+    // 3. Versioned Metadata Schemas (Equipment, Wallet, Runes, 3-4 Room Stage Graph)
+    {
+        EquipmentItem eq{};
+        eq.id = "blade_ash_01";
+        eq.name_key = "equip.arma";
+        eq.slot = EquipSlot::Weapon;
+        eq.rarity = ItemRarity::Relic;
+        UMBRA_CHECK(eq.validate().has_value());
+        EquipmentItem bad_eq = eq;
+        bad_eq.schema_version = 99u;
+        UMBRA_CHECK(!bad_eq.validate().has_value());
+
+        Loadout6 loadout{};
+        loadout.equip(eq);
+        UMBRA_CHECK(loadout.equipped_id(EquipSlot::Weapon) == "blade_ash_01");
+        loadout.unequip(EquipSlot::Weapon);
+        UMBRA_CHECK(loadout.equipped_id(EquipSlot::Weapon).empty());
+
+        WalletState wallet{};
+        wallet.gold_example = 4200u;
+        wallet.raw_material_example = 185u;
+        wallet.mystic_currency_example = 70u;
+        UMBRA_CHECK(wallet.validate().has_value());
+
+        RuneTreeState tree = RuneTreeState::make_default();
+        UMBRA_CHECK(tree.validate().has_value());
+        tree.select_focus(RuneFocus::Drop, true);
+        UMBRA_CHECK(tree.active_focus == RuneFocus::Drop && tree.full_focus_committed);
+        tree.select_node("def_res");
+        UMBRA_CHECK(tree.active_focus == RuneFocus::Defense && tree.selected_node_id == "def_res");
+
+        StageRoomGraph graph = StageRoomGraph::make_sample_4room();
+        UMBRA_CHECK(graph.validate().has_value());
+        StageRoomGraph bad_graph = graph;
+        bad_graph.rooms.resize(2u);
+        UMBRA_CHECK(!bad_graph.validate().has_value());
+    }
+
+    // 4. Seamless Room Traversal Structural Proof (zero loading/fade, momentum/timer/HUD preserved, GO clears)
+    {
+        StageRoomGraph graph = StageRoomGraph::make_sample_4room();
+        RoomTraversalState trav{};
+        trav.stage_elapsed_sec = 42.5f;
+        trav.player_vx = 7.4f;
+        trav.player_vy = 2.1f;
+        trav.player_x = 18.2f;
+        UMBRA_CHECK(!trav.try_cross_threshold(graph)); // locked until cleared
+        trav.mark_room_cleared(graph);
+        UMBRA_CHECK(trav.go_indicator_visible);
+        UMBRA_CHECK(trav.try_cross_threshold(graph));
+        UMBRA_CHECK(trav.active_room_idx == 1u);
+        UMBRA_CHECK(!trav.go_indicator_visible);
+        UMBRA_CHECK(trav.hud_visible);
+        UMBRA_CHECK(trav.loading_screens_triggered == 0u);
+        UMBRA_CHECK(trav.fade_transitions_triggered == 0u);
+        UMBRA_CHECK(std::abs(trav.stage_elapsed_sec - 42.5f) < 1e-4f);
+        UMBRA_CHECK(std::abs(trav.player_vx - 7.4f) < 1e-4f);
+        UMBRA_CHECK(std::abs(trav.player_vy - 2.1f) < 1e-4f);
+
+        // Advance to boss room (room 3): HUD hides for boss intro cinematic, zero loading/fade
+        trav.active_room_idx = 2u;
+        trav.mark_room_cleared(graph);
+        trav.player_x = 55.0f;
+        UMBRA_CHECK(trav.try_cross_threshold(graph));
+        UMBRA_CHECK(trav.active_room_idx == 3u);
+        UMBRA_CHECK(trav.boss_cinematic_active);
+        UMBRA_CHECK(!trav.hud_visible);
+        UMBRA_CHECK(trav.loading_screens_triggered == 0u);
+        UMBRA_CHECK(trav.fade_transitions_triggered == 0u);
+    }
+
+    // 5. Save v2 backwards-compatible persistence of profile portrait, hero, rune focus/node, loadout
+    {
+        SaveData s{};
+        s.version = 2u;
+        s.profile_portrait_id = 1u;
+        s.selected_hero_id = 1u;
+        s.rune_focus = 2u;
+        s.selected_rune_node_id = "drp_luck";
+        s.equipped_loadout = "5:blade_ash_01";
+        const std::string blob = serialize_save_text(s);
+        auto loaded = deserialize_save_text(blob);
+        UMBRA_CHECK(loaded.has_value());
+        UMBRA_CHECK(loaded->version == 2u);
+        UMBRA_CHECK(loaded->profile_portrait_id == 1u);
+        UMBRA_CHECK(loaded->selected_hero_id == 1u);
+        UMBRA_CHECK(loaded->rune_focus == 2u);
+        UMBRA_CHECK(loaded->selected_rune_node_id == "drp_luck");
+        UMBRA_CHECK(loaded->equipped_loadout == "5:blade_ash_01");
+    }
+
+    // 6. UiP32Atlas + HUD v3.2 + All 6 new proposal screens emit pure GPU quads with zero missing keys
+    {
+        UiAtlas uia{};
+        UiP32Atlas p32{};
+        FontAtlas tf{};
+        FontAtlas bf{};
+        LocalizationTable loc{};
+        UMBRA_CHECK(uia.load_from_files((assets_dir / "ui/ui_atlas.png").string(), (assets_dir / "ui/ui_atlas.json").string()).has_value());
+        UMBRA_CHECK(p32.load_from_files((assets_dir / "ui/ui_p32_atlas.png").string(), (assets_dir / "ui/ui_p32_atlas.json").string()).has_value());
+        UMBRA_CHECK(p32.atlas.width <= 2048u && p32.atlas.height <= 2048u);
+        UMBRA_CHECK(tf.load_from_files((assets_dir / "fonts/title_gothic.png").string(), (assets_dir / "fonts/title_gothic.json").string()).has_value());
+        UMBRA_CHECK(bf.load_from_files((assets_dir / "fonts/body_ui.png").string(), (assets_dir / "fonts/body_ui.json").string()).has_value());
+        UMBRA_CHECK(loc.load_csv_file((assets_dir / "localization/strings.csv").string(), "pt-BR").has_value());
+        UMBRA_CHECK(loc.entry_count() >= 165u);
+
+        UiContext ui{};
+        ui.set_fonts(&tf, &bf);
+        ui.set_ui_atlas(&uia);
+        ui.set_p32_atlas(&p32);
+        ui.set_localization(&loc);
+        const UiViewport vp = UiViewport::compute(1920u, 1080u);
+        VirtualTouchPad pad{};
+        pad.rebuild_layout(vp.logical_w, vp.logical_h);
+        SliceHudData hud{};
+        hud.boss_active = true;
+        hud.combo_count = 50u;
+        Loadout6 loadout{};
+        WalletState wallet{};
+        RuneTreeState tree = RuneTreeState::make_default();
+        StageBannerState banner{};
+        const std::array<std::array<float, 3>, 2> ebars = {{{1100.0f, 440.0f, 0.65f}, {1360.0f, 460.0f, 0.35f}}};
+
+        loc.reset_missing_key_count();
+        for (int idx = 0; idx < 7; ++idx) {
+            SemanticInputState sem{};
+            RenderScene25D sc{};
+            ui.begin_frame(sc, vp, sem);
+            if (idx == 0) ui.draw_combat_hud_p32(hud, &pad, true, 0u, 12u, 1u, 42.0f, 0u, 4u, true, false, &banner, ebars);
+            else if (idx == 1) ui.draw_hero_select_screen(HeroId::Alaric);
+            else if (idx == 2) ui.draw_equipment_screen(HeroId::Alaric, loadout, wallet);
+            else if (idx == 3) ui.draw_mystic_shop_screen(wallet);
+            else if (idx == 4) ui.draw_pvp_arena_screen(HeroId::Alaric, HeroId::Roderick);
+            else if (idx == 5) ui.draw_runes_orbit_screen(tree);
+            else ui.draw_combat_hud_p32(hud, &pad, false, 0u, 12u, 1u, 95.0f, 3u, 4u, false, true, nullptr, {});
+            ui.end_frame();
+            UMBRA_CHECK(!sc.sprites.empty());
+            for (const SpriteDrawCmd& cmd : sc.sprites) {
+                UMBRA_CHECK(cmd.atlas != nullptr);
+                UMBRA_CHECK(cmd.z_layer >= 7.0f);
+            }
+        }
+        UMBRA_CHECK(loc.missing_key_count() == 0u);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4288,6 +4511,7 @@ int main() {
     test_flipbook_2d_extension();
     test_text_ui_localization_p3();
     test_ui_art_pass_p31();
+    test_prompt32_hud_and_proposals();
 
     if (g_failures == 0) {
         std::cout << "[PASS] Umbra25D test suite passed (" << g_checks << " checks, 0 failures)\n";
