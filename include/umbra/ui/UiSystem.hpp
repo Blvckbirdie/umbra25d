@@ -43,20 +43,50 @@ struct UiViewport {
     }
 };
 
+enum class ButtonVisualState : std::uint8_t {
+    Normal = 0u,
+    Focus = 1u,
+    Pressed = 2u,
+    Disabled = 3u
+};
+
 struct UiAtlas {
     art::FlipbookAtlas atlas{};
     art::UvRect uv_white{0.0f, 0.0f, 1.0f, 1.0f};
     art::UvRect uv_panel{0.0f, 0.0f, 1.0f, 1.0f};
     art::UvRect uv_button{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_button_normal{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_button_focus{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_button_pressed{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_button_disabled{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_bar_fill{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_bar_frame{0.0f, 0.0f, 1.0f, 1.0f};
     art::UvRect uv_touch_circle{0.0f, 0.0f, 1.0f, 1.0f};
     art::UvRect uv_potion_icon{0.0f, 0.0f, 1.0f, 1.0f};
     art::UvRect uv_portrait{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_slot1{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_slot2{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_slot3{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_slot4{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_lock_icon{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_coin_icon{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_rune_icon{0.0f, 0.0f, 1.0f, 1.0f};
+    bool has_button_states = false;
+    bool has_slot_icons = false;
 
     [[nodiscard]] std::expected<void, std::string> load_from_files(
         const std::string& png_path,
         const std::string& json_path);
 
     [[nodiscard]] bool valid() const noexcept { return atlas.valid(); }
+    [[nodiscard]] art::UvRect slot_uv(std::size_t idx) const noexcept {
+        switch (idx) {
+            case 0u: return uv_slot1;
+            case 1u: return uv_slot2;
+            case 2u: return uv_slot3;
+            default: return uv_slot4;
+        }
+    }
 };
 
 struct PanelStyle {
@@ -91,6 +121,7 @@ public:
         body_font_ = body_font;
     }
     void set_ui_atlas(const UiAtlas* ui_atlas) noexcept { ui_atlas_ = ui_atlas; }
+    void set_menu_backdrop(const art::FlipbookAtlas* bg) noexcept { menu_bg_ = bg; }
     void set_localization(LocalizationTable* loc) noexcept { loc_ = loc; }
 
     void begin_frame(
@@ -108,8 +139,10 @@ public:
     void set_focused_index(int idx) noexcept { focus_index_ = idx; }
     [[nodiscard]] int item_count() const noexcept { return current_item_index_; }
 
+    void draw_menu_backdrop(float dim_alpha = 0.34f);
     void panel(const input::LogicalRect& rect, const PanelStyle& style = {}, float z_layer = 8.0f);
     void solid_rect(const input::LogicalRect& rect, const math::Vec4& color, float z_layer = 8.2f);
+    void icon(const input::LogicalRect& rect, const art::UvRect& uv, const math::Vec4& tint = {1.0f, 1.0f, 1.0f, 1.0f}, float z_layer = 8.6f);
     void label(
         math::Vec2 pos,
         std::string_view key,
@@ -131,9 +164,22 @@ public:
         std::string_view label_key,
         const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
 
+    /// Button with explicit visual state (Normal / Focus / Pressed / Disabled) for art-review & disabled items.
+    [[nodiscard]] bool button_ex(
+        const input::LogicalRect& rect,
+        std::string_view label_key,
+        ButtonVisualState state_override,
+        const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f},
+        bool use_override = false);
+
     /// High-level slice screens built strictly from the immediate-mode primitives above.
     [[nodiscard]] int draw_title_menu(const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
     [[nodiscard]] int draw_pause_menu(const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
+    [[nodiscard]] int draw_options_menu(const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
+    [[nodiscard]] int draw_skill_prep_screen(int selected_slot = 0, const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
+    [[nodiscard]] int draw_shop_screen(std::uint32_t coins = 1250u, const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
+    [[nodiscard]] int draw_death_screen(const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
+    [[nodiscard]] int draw_victory_screen(const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
     bool draw_dialogue_box(
         std::string_view speaker_key,
         std::string_view text_key,
@@ -160,6 +206,7 @@ private:
     const FontAtlas* title_font_ = nullptr;
     const FontAtlas* body_font_ = nullptr;
     const UiAtlas* ui_atlas_ = nullptr;
+    const art::FlipbookAtlas* menu_bg_ = nullptr;
     LocalizationTable* loc_ = nullptr;
     UiViewport vp_{};
     input::SemanticInputState input_{};

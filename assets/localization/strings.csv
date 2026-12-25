@@ -52,3 +52,41 @@ toque.dir,>
 chefe.guardiao_floresta,Guardião da Floresta
 dialogo.alaric.nome,Alaric
 dialogo.alaric.intro.01,"Ação nenhuma me trará de volta, Lúcifer."
+menu.principal.habilidades,Habilidades
+menu.principal.loja,Loja
+opcoes.titulo,Opções
+opcoes.idioma,Idioma: Português (BR)
+opcoes.controles,Controles e Teclas
+opcoes.toque_tamanho,Tamanho do Toque: 100%
+opcoes.toque_opacidade,Opacidade do Toque: 85%
+opcoes.toque_espelho,Modo Canhoto: Desligado
+opcoes.flashes,Reduzir Flashes: Desligado
+opcoes.voltar,Voltar
+habilidades.titulo,Preparação de Slots
+habilidades.subtitulo,Selecione um slot para equipar ou pré-visualizar
+habilidades.slot_ativo,Slot Ativo
+habilidades.equipado,Equipado
+habilidades.bloqueado,Bloqueado
+habilidades.preview,Prévia do Golpe
+habilidades.desc_slot1,Corte Reto — Lâmina Incandescente
+habilidades.desc_slot2,Arco de Cinzas — Varredura Rápida
+habilidades.desc_slot3,Quebra-Chão — Impacto Vertical
+habilidades.desc_slot4,Selo de Sangue — Suprema
+loja.titulo,Relicário da Catedral
+loja.moedas_fmt,Moedas: {qtd}
+loja.item_pocao,Frasco de Sangue
+loja.item_runa,Fragmento de Runa
+loja.item_reliquia,Selo Antigo
+loja.item_bloqueado,Relíquia Selada
+loja.comprar,Adquirir
+loja.indisponivel,Indisponível
+morte.titulo,A Aura se Apagou
+morte.subtitulo,O abismo reclama mais uma vez
+morte.tentar_novamente,Tentar Novamente
+morte.menu,Menu Principal
+vitoria.titulo,Vitória
+vitoria.subtitulo,A noite recua por um instante
+vitoria.continuar,Continuar
+vitoria.menu,Menu Principal
+estado.pressionado,Pressionado
+estado.desabilitado,Desabilitado
