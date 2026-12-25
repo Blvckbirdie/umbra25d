@@ -2399,10 +2399,10 @@ struct VulkanWindowRenderer::Impl {
             [&](std::size_t a, std::size_t b) noexcept {
                 const SpriteDrawCmd& ca = scene.sprites[a];
                 const SpriteDrawCmd& cb = scene.sprites[b];
-                if (ca.atlas->atlas_id != cb.atlas->atlas_id) {
-                    return ca.atlas->atlas_id < cb.atlas->atlas_id;
+                if (ca.z_layer != cb.z_layer) {
+                    return ca.z_layer < cb.z_layer;
                 }
-                return ca.z_layer < cb.z_layer;
+                return ca.atlas->atlas_id < cb.atlas->atlas_id;
             });
 
         std::vector<std::pair<uint32_t, const umbra::art::FlipbookAtlas*>> upload_queue;

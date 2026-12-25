@@ -134,6 +134,17 @@ void append_hex32_line(std::string& out, std::string_view key, uint32_t value) {
     out.push_back('\n');
 }
 
+void append_str_line(std::string& out, std::string_view key, std::string_view value) {
+    out.append(key);
+    out.append(" = ");
+    for (char ch : value) {
+        if (ch != '\r' && ch != '\n') {
+            out.push_back(ch);
+        }
+    }
+    out.push_back('\n');
+}
+
 enum class BossStage : uint8_t {
     Approach = 0,
     Telegraph = 1,
@@ -316,10 +327,19 @@ uint32_t compute_crc32(std::span<const uint8_t> data) noexcept {
 
 std::string serialize_save_text(const SaveData& data) {
     std::string payload;
-    payload.reserve(320u);
+    payload.reserve(448u);
 
-    payload.append("# Umbra25D Save v1\n");
-    append_u32_line(payload, "version", data.version);
+    const std::string_view locale_sv = data.locale.empty() ? std::string_view("pt-BR") : std::string_view(data.locale);
+    const float safe_touch_scale = std::isfinite(data.touch_scale)
+        ? umbra::math::clamp(data.touch_scale, 0.8f, 1.4f)
+        : 1.0f;
+    const float safe_touch_opacity = std::isfinite(data.touch_opacity)
+        ? umbra::math::clamp(data.touch_opacity, 0.2f, 1.0f)
+        : 0.78f;
+    const uint32_t safe_blood_mode = std::min<uint32_t>(static_cast<uint32_t>(data.blood_accessibility), 2u);
+
+    payload.append("# Umbra25D Save v2\n");
+    append_u32_line(payload, "version", 2u);
     append_u32_line(payload, "current_room_id", data.current_room_id);
     append_f32_line(payload, "checkpoint_x", data.checkpoint_pos.x);
     append_f32_line(payload, "checkpoint_y", data.checkpoint_pos.y);
@@ -330,6 +350,11 @@ std::string serialize_save_text(const SaveData& data) {
     append_u32_line(payload, "enemies_defeated", data.enemies_defeated);
     append_u32_line(payload, "perfect_dodges", data.perfect_dodges);
     append_u32_line(payload, "boss_defeated", data.boss_defeated ? 1u : 0u);
+    append_str_line(payload, "locale", locale_sv);
+    append_f32_line(payload, "touch_scale", safe_touch_scale);
+    append_f32_line(payload, "touch_opacity", safe_touch_opacity);
+    append_u32_line(payload, "touch_mirrored", data.touch_mirrored ? 1u : 0u);
+    append_u32_line(payload, "blood_accessibility", safe_blood_mode);
 
     const std::span<const uint8_t> bytes{
         reinterpret_cast<const uint8_t*>(payload.data()),
@@ -460,18 +485,57 @@ std::expected<SaveData, std::string> deserialize_save_text(std::string_view text
                 return std::unexpected("Invalid boss_defeated flag in save file");
             }
             data.boss_defeated = (flag != 0u);
+        } else if (key == "locale") {
+            if (val.empty()) {
+                return std::unexpected("Invalid empty locale in save file");
+            }
+            data.locale = std::string(val);
+        } else if (key == "touch_scale") {
+            if (!parse_f32(val, data.touch_scale)) {
+                return std::unexpected("Invalid touch_scale in save file");
+            }
+        } else if (key == "touch_opacity") {
+            if (!parse_f32(val, data.touch_opacity)) {
+                return std::unexpected("Invalid touch_opacity in save file");
+            }
+        } else if (key == "touch_mirrored") {
+            uint32_t flag = 0u;
+            if (!parse_u32(val, flag) || flag > 1u) {
+                return std::unexpected("Invalid touch_mirrored flag in save file");
+            }
+            data.touch_mirrored = (flag != 0u);
+        } else if (key == "blood_accessibility") {
+            uint32_t mode = 0u;
+            if (!parse_u32(val, mode) || mode > 2u) {
+                return std::unexpected("Invalid blood_accessibility value in save file (expected 0..2)");
+            }
+            data.blood_accessibility = static_cast<uint8_t>(mode);
         } else {
             return std::unexpected("Unknown key in save file: " + std::string(key));
         }
     }
 
-    if (!saw_version || data.version != 1u) {
+    if (!saw_version || data.version == 0u || data.version > 2u) {
         return std::unexpected("Unsupported or missing save file version");
+    }
+    if (data.version == 1u) {
+        // Automatic v1 -> v2 migration with canonical defaults for persisted user settings.
+        data.locale = "pt-BR";
+        data.touch_scale = 1.0f;
+        data.touch_opacity = 0.78f;
+        data.touch_mirrored = false;
+        data.blood_accessibility = 0u;
+        data.version = 2u;
     }
     if (data.player_max_hp <= 0.0f) {
         return std::unexpected("Invalid player_max_hp <= 0 in save file");
     }
     data.player_hp = umbra::math::clamp(data.player_hp, 0.0f, data.player_max_hp);
+    data.touch_scale = umbra::math::clamp(data.touch_scale, 0.8f, 1.4f);
+    data.touch_opacity = umbra::math::clamp(data.touch_opacity, 0.2f, 1.0f);
+    if (data.locale.empty()) {
+        data.locale = "pt-BR";
+    }
     return data;
 }
 
@@ -558,7 +622,7 @@ SaveData capture_save(
     uint32_t perfect_dodges,
     bool boss_defeated) noexcept {
     SaveData save{};
-    save.version = 1u;
+    save.version = 2u;
     save.current_room_id = map.current_room_id();
     save.checkpoint_pos = {
         std::isfinite(spawn.x) ? spawn.x : 0.0f,

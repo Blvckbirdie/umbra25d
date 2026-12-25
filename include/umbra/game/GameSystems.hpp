@@ -81,7 +81,7 @@ private:
 };
 
 struct SaveData {
-    uint32_t version = 1;
+    uint32_t version = 2;
     uint32_t current_room_id = 0;
     umbra::math::Vec2 checkpoint_pos{-5.0f, 0.9f};
     float player_hp = 100.0f;
@@ -91,6 +91,13 @@ struct SaveData {
     uint32_t enemies_defeated = 0;
     uint32_t perfect_dodges = 0;
     bool boss_defeated = false;
+
+    // v2 persisted user settings (auto-defaulted when migrating from v1)
+    std::string locale = "pt-BR";
+    float touch_scale = 1.0f;
+    float touch_opacity = 0.78f;
+    bool touch_mirrored = false;
+    uint8_t blood_accessibility = 0; // 0=Full, 1=Reduced, 2=Off
 };
 
 [[nodiscard]] uint32_t compute_crc32(std::span<const uint8_t> data) noexcept;

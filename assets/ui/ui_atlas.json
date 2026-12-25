@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "atlas_file": "ui_atlas.png",
+  "atlas_width": 256,
+  "atlas_height": 128,
+  "regions": {
+    "white": [
+      4,
+      4,
+      12,
+      12
+    ],
+    "panel": [
+      24,
+      2,
+      64,
+      64
+    ],
+    "button": [
+      96,
+      2,
+      64,
+      48
+    ],
+    "touch_circle": [
+      168,
+      2,
+      64,
+      64
+    ],
+    "potion_icon": [
+      2,
+      28,
+      32,
+      32
+    ],
+    "portrait": [
+      40,
+      72,
+      48,
+      48
+    ]
+  }
+}

@@ -1,0 +1,176 @@
+#pragma once
+
+#include "umbra/art/Flipbook.hpp"
+#include "umbra/input/SemanticInput.hpp"
+#include "umbra/math/Math.hpp"
+#include "umbra/rhi/Rhi.hpp"
+#include "umbra/ui/BitmapFont.hpp"
+#include "umbra/ui/Localization.hpp"
+
+#include <cstdint>
+#include <expected>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace umbra::ui {
+
+inline constexpr float kUiBaseWidth = 1920.0f;
+inline constexpr float kUiBaseHeight = 1080.0f;
+inline constexpr float kUiSafeMarginPx = 48.0f;
+inline constexpr float kUiMinTextPx1080p = 20.0f;
+
+struct UiViewport {
+    float screen_w = 1920.0f;
+    float screen_h = 1080.0f;
+    float logical_w = 1920.0f;
+    float logical_h = 1080.0f;
+    float safe_margin_x = kUiSafeMarginPx;
+    float safe_margin_y = kUiSafeMarginPx;
+    bool is_portrait = false;
+
+    /// Computes responsive logical canvas preserving 1080p vertical reference on 16:9, ~19.5:9, and portrait.
+    [[nodiscard]] static UiViewport compute(std::uint32_t fb_w, std::uint32_t fb_h) noexcept;
+
+    [[nodiscard]] input::LogicalRect safe_bounds() const noexcept {
+        return {
+            safe_margin_x,
+            safe_margin_y,
+            std::max(0.0f, logical_w - 2.0f * safe_margin_x),
+            std::max(0.0f, logical_h - 2.0f * safe_margin_y)
+        };
+    }
+};
+
+struct UiAtlas {
+    art::FlipbookAtlas atlas{};
+    art::UvRect uv_white{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_panel{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_button{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_touch_circle{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_potion_icon{0.0f, 0.0f, 1.0f, 1.0f};
+    art::UvRect uv_portrait{0.0f, 0.0f, 1.0f, 1.0f};
+
+    [[nodiscard]] std::expected<void, std::string> load_from_files(
+        const std::string& png_path,
+        const std::string& json_path);
+
+    [[nodiscard]] bool valid() const noexcept { return atlas.valid(); }
+};
+
+struct PanelStyle {
+    math::Vec4 tint{1.0f, 1.0f, 1.0f, 0.92f};
+    math::Vec4 accent_color{0.90f, 0.18f, 0.24f, 1.0f}; // hero aura accent
+    bool draw_border = true;
+};
+
+struct SliceHudData {
+    float hp = 100.0f;
+    float max_hp = 100.0f;
+    float aura = 60.0f;
+    float max_aura = 100.0f;
+    std::uint32_t combo_count = 0u;
+    std::uint32_t potions = 3u;
+    std::array<float, 4> slot_cooldown_ratio{0.0f, 0.0f, 0.0f, 0.0f}; // 0=ready, 1=full cooldown
+    std::array<bool, 4> slot_unlocked{true, true, true, true};
+    bool boss_active = false;
+    std::string_view boss_name_key = "chefe.guardiao_floresta";
+    float boss_hp = 850.0f;
+    float boss_max_hp = 850.0f;
+    std::uint8_t boss_phase = 1u;
+    math::Vec4 hero_aura_color{0.90f, 0.18f, 0.24f, 1.0f};
+};
+
+class UiContext {
+public:
+    UiContext() = default;
+
+    void set_fonts(const FontAtlas* title_font, const FontAtlas* body_font) noexcept {
+        title_font_ = title_font;
+        body_font_ = body_font;
+    }
+    void set_ui_atlas(const UiAtlas* ui_atlas) noexcept { ui_atlas_ = ui_atlas; }
+    void set_localization(LocalizationTable* loc) noexcept { loc_ = loc; }
+
+    void begin_frame(
+        rhi::RenderScene25D& scene,
+        const UiViewport& viewport,
+        const input::SemanticInputState& sem_input,
+        bool pointer_present = false,
+        float pointer_logical_x = 0.0f,
+        float pointer_logical_y = 0.0f,
+        bool pointer_pressed = false) noexcept;
+
+    void end_frame() noexcept;
+
+    [[nodiscard]] int focused_index() const noexcept { return focus_index_; }
+    void set_focused_index(int idx) noexcept { focus_index_ = idx; }
+    [[nodiscard]] int item_count() const noexcept { return current_item_index_; }
+
+    void panel(const input::LogicalRect& rect, const PanelStyle& style = {}, float z_layer = 8.0f);
+    void solid_rect(const input::LogicalRect& rect, const math::Vec4& color, float z_layer = 8.2f);
+    void label(
+        math::Vec2 pos,
+        std::string_view key,
+        const TextStyle& style,
+        TextAlign align = TextAlign::Left,
+        float max_width_px = 0.0f,
+        float z_layer = 9.0f);
+    void label_raw(
+        math::Vec2 pos,
+        std::string_view utf8_text,
+        const TextStyle& style,
+        TextAlign align = TextAlign::Left,
+        float max_width_px = 0.0f,
+        float z_layer = 9.0f);
+
+    /// Focusable button driven by keyboard/gamepad (MoveUp/MoveDown/Confirm) AND simulated touch/pointer.
+    [[nodiscard]] bool button(
+        const input::LogicalRect& rect,
+        std::string_view label_key,
+        const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
+
+    /// High-level slice screens built strictly from the immediate-mode primitives above.
+    [[nodiscard]] int draw_title_menu(const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
+    [[nodiscard]] int draw_pause_menu(const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
+    bool draw_dialogue_box(
+        std::string_view speaker_key,
+        std::string_view text_key,
+        bool has_portrait = true,
+        const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
+    void draw_landscape_warning();
+    void draw_slice_hud(
+        const SliceHudData& hud,
+        const input::VirtualTouchPad* touch_pad = nullptr,
+        bool force_show_touch = false);
+
+private:
+    void emit_ui_quad(
+        const input::LogicalRect& rect,
+        const art::UvRect& uv,
+        const math::Vec4& tint,
+        float z_layer);
+
+    [[nodiscard]] const FontAtlas* font_for(FontId id) const noexcept {
+        return (id == FontId::TitleGothic && title_font_ != nullptr) ? title_font_ : body_font_;
+    }
+
+    rhi::RenderScene25D* scene_ = nullptr;
+    const FontAtlas* title_font_ = nullptr;
+    const FontAtlas* body_font_ = nullptr;
+    const UiAtlas* ui_atlas_ = nullptr;
+    LocalizationTable* loc_ = nullptr;
+    UiViewport vp_{};
+    input::SemanticInputState input_{};
+    bool pointer_present_ = false;
+    float pointer_x_ = 0.0f;
+    float pointer_y_ = 0.0f;
+    bool pointer_pressed_ = false;
+
+    int focus_index_ = 0;
+    int current_item_index_ = 0;
+    int last_frame_item_count_ = 0;
+};
+
+} // namespace umbra::ui
