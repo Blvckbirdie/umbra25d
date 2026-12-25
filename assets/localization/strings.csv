@@ -1,0 +1,54 @@
+chave,pt-BR
+app.titulo,Blood Song
+menu.principal.jogar,Jogar
+menu.principal.selecionar,Mapa de Fases
+menu.principal.opcoes,Opções
+menu.principal.sair,Sair
+menu.pausa.titulo,Pausado
+menu.pausa.continuar,Continuar
+menu.pausa.opcoes,Opções
+menu.pausa.reiniciar,Reiniciar
+menu.pausa.menu,Menu Principal
+menu.opcoes.titulo,Opções
+menu.opcoes.idioma,Idioma: {idioma}
+menu.opcoes.toque_escala,Escala de toque: {valor}
+menu.opcoes.toque_opacidade,Opacidade de toque: {valor}
+menu.opcoes.toque_espelhado,Modo canhoto: {estado}
+menu.opcoes.sangue,Sangue: {modo}
+menu.opcoes.voltar,Voltar
+menu.selecao.titulo,Seleção de Fase
+menu.selecao.fase_item,Fase {num} — {nome}
+menu.morte.titulo,Você Caiu
+menu.vitoria.titulo,Vitória
+menu.comum.confirmar,Confirmar
+menu.comum.cancelar,Cancelar
+menu.comum.avancar,Avançar
+aviso.paisagem,Gire o aparelho para o modo paisagem
+hud.hp_fmt,HP {cur}/{max}
+hud.aura_fmt,AURA {cur}/{max}
+hud.combo_fmt,COMBO {hits}×
+hud.dodge_fmt,ESQUIVA {count}
+hud.pocao,Poção
+hud.pocao_fmt,Poção {count}
+hud.slot_label,Slot {num}
+hud.boss_default,Chefão
+hud.boss_phase_fmt,{nome} — Fase {fase}
+hud.victory,Vitória
+hud.game_over,Fim de Jogo
+hud.paused,Pausado
+hud.roman.1,I
+hud.roman.2,II
+hud.roman.3,III
+hud.roman.4,IV
+toque.atacar,Atacar
+toque.pular,Pular
+toque.esquivar,Esquivar
+toque.pocao,Poção
+toque.pausa,Pausa
+toque.cima,^
+toque.baixo,v
+toque.esq,<
+toque.dir,>
+chefe.guardiao_floresta,Guardião da Floresta
+dialogo.alaric.nome,Alaric
+dialogo.alaric.intro.01,"Ação nenhuma me trará de volta, Lúcifer."

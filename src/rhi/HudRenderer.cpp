@@ -1,4 +1,5 @@
 #include "umbra/rhi/HudRenderer.hpp"
+#include "umbra/ui/Localization.hpp"
 
 #include <algorithm>
 #include <array>
@@ -7,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <initializer_list>
 #include <limits>
 #include <span>
 #include <string>
@@ -218,7 +220,10 @@ struct Canvas {
 };
 
 // =============================================================================
-// Embedded Crisp 5x7 Bitmap Font (bit 4 = leftmost pixel, bit 0 = rightmost)
+// DEBUG/LEGACY ONLY — Embedded 5x7 Bitmap Font
+// Never used by Blood Song game UI/HUD (which renders via umbra::ui::FontAtlas
+// and vk_sprite25d). Retained strictly for engine debug/legacy HUD overlays.
+// (bit 4 = leftmost pixel, bit 0 = rightmost)
 // =============================================================================
 
 using Glyph5x7 = std::array<uint8_t, 7>;
@@ -281,12 +286,40 @@ using Glyph5x7 = std::array<uint8_t, 7>;
     }
 }
 
-// Decode next ASCII character (gracefully folding UTF-8 em/en-dash into '-')
+// Decode next ASCII character (folding Portuguese UTF-8 accents, '×', and em/en-dash)
 [[nodiscard]] char next_decoded_char(std::string_view text, std::size_t& idx) noexcept {
     const unsigned char c0 = static_cast<unsigned char>(text[idx]);
     if (c0 < 0x80U) {
         idx += 1U;
         return static_cast<char>(c0);
+    }
+    // UTF-8 2-byte Latin-1 Supplement (0xC3 xx: PT-BR accented letters & multiplication sign '×')
+    if (c0 == 0xC3U && idx + 1U < text.size()) {
+        const unsigned char c1 = static_cast<unsigned char>(text[idx + 1U]);
+        idx += 2U;
+        switch (c1) {
+            case 0x80U: case 0x81U: case 0x82U: case 0x83U: case 0x84U:
+            case 0xA0U: case 0xA1U: case 0xA2U: case 0xA3U: case 0xA4U:
+                return 'A';
+            case 0x87U: case 0xA7U:
+                return 'C';
+            case 0x88U: case 0x89U: case 0x8AU: case 0x8BU:
+            case 0xA8U: case 0xA9U: case 0xAAU: case 0xABU:
+                return 'E';
+            case 0x8CU: case 0x8DU: case 0x8EU: case 0x8FU:
+            case 0xACU: case 0xADU: case 0xAEU: case 0xAFU:
+                return 'I';
+            case 0x92U: case 0x93U: case 0x94U: case 0x95U: case 0x96U:
+            case 0xB2U: case 0xB3U: case 0xB4U: case 0xB5U: case 0xB6U:
+                return 'O';
+            case 0x97U:
+                return 'X';
+            case 0x99U: case 0x9AU: case 0x9BU: case 0x9CU:
+            case 0xB9U: case 0xBAU: case 0xBBU: case 0xBCU:
+                return 'U';
+            default:
+                return ' ';
+        }
     }
     // UTF-8 3-byte em-dash (E2 80 94) or en-dash (E2 80 93)
     if (c0 == 0xE2U && idx + 2U < text.size() &&
@@ -357,13 +390,29 @@ void draw_text(
     }
 }
 
+[[nodiscard]] std::string_view tr_safe(std::string_view key) noexcept {
+    return umbra::ui::default_localization().tr(key);
+}
+
+[[nodiscard]] std::string format_tr_safe(
+    std::string_view key,
+    std::initializer_list<umbra::ui::NamedFormatArg> args) noexcept {
+    try {
+        return umbra::ui::default_localization().format_tr(
+            key,
+            std::span<const umbra::ui::NamedFormatArg>(args.begin(), args.size()));
+    } catch (...) {
+        return {};
+    }
+}
+
 [[nodiscard]] std::string_view roman_phase(uint8_t phase) noexcept {
     switch (phase) {
-        case 1U: return "I";
-        case 2U: return "II";
-        case 3U: return "III";
-        case 4U: return "IV";
-        default: return "I";
+        case 1U: return tr_safe("hud.roman.1");
+        case 2U: return tr_safe("hud.roman.2");
+        case 3U: return tr_safe("hud.roman.3");
+        case 4U: return tr_safe("hud.roman.4");
+        default: return tr_safe("hud.roman.1");
     }
 }
 
@@ -397,14 +446,16 @@ void draw_top_left_player_hud(
     const float cur_hp = std::clamp(hud.player_hp, 0.0f, max_hp);
     const float hp_ratio = std::clamp(cur_hp / max_hp, 0.0f, 1.0f);
 
-    std::array<char, 48> hp_buf{};
-    const int hp_len = std::snprintf(
-        hp_buf.data(),
-        hp_buf.size(),
-        "HP %d/%d",
-        static_cast<int>(std::lround(cur_hp)),
-        static_cast<int>(std::lround(max_hp)));
-    const std::string_view hp_label = bounded_snprintf_view(hp_buf.data(), hp_buf.size(), hp_len);
+    std::array<char, 24> cur_buf{};
+    std::array<char, 24> max_buf{};
+    const int cur_len = std::snprintf(cur_buf.data(), cur_buf.size(), "%d", static_cast<int>(std::lround(cur_hp)));
+    const int max_len = std::snprintf(max_buf.data(), max_buf.size(), "%d", static_cast<int>(std::lround(max_hp)));
+    const std::string hp_label = format_tr_safe(
+        "hud.hp_fmt",
+        {
+            {"cur", bounded_snprintf_view(cur_buf.data(), cur_buf.size(), cur_len)},
+            {"max", bounded_snprintf_view(max_buf.data(), max_buf.size(), max_len)}
+        });
 
     draw_text(canvas, margin + pad, margin + pad, hp_label, scale, {236, 238, 248, 255});
 
@@ -446,13 +497,11 @@ void draw_top_left_player_hud(
     const int32_t badge_h = 13 * scale;
 
     if (hud.combo_count > 0U) {
-        std::array<char, 32> combo_buf{};
-        const int len = std::snprintf(
-            combo_buf.data(),
-            combo_buf.size(),
-            "COMBO %uX",
-            hud.combo_count);
-        const std::string_view label = bounded_snprintf_view(combo_buf.data(), combo_buf.size(), len);
+        std::array<char, 24> hits_buf{};
+        const int len = std::snprintf(hits_buf.data(), hits_buf.size(), "%u", hud.combo_count);
+        const std::string label = format_tr_safe(
+            "hud.combo_fmt",
+            {{"hits", bounded_snprintf_view(hits_buf.data(), hits_buf.size(), len)}});
         const int32_t text_w = measure_text_width(label, scale);
         const int32_t bw = text_w + 10 * scale;
 
@@ -476,13 +525,11 @@ void draw_top_left_player_hud(
     }
 
     if (hud.perfect_dodges > 0U) {
-        std::array<char, 32> dodge_buf{};
-        const int len = std::snprintf(
-            dodge_buf.data(),
-            dodge_buf.size(),
-            "DODGE %u",
-            hud.perfect_dodges);
-        const std::string_view label = bounded_snprintf_view(dodge_buf.data(), dodge_buf.size(), len);
+        std::array<char, 24> dodge_buf{};
+        const int len = std::snprintf(dodge_buf.data(), dodge_buf.size(), "%u", hud.perfect_dodges);
+        const std::string label = format_tr_safe(
+            "hud.dodge_fmt",
+            {{"count", bounded_snprintf_view(dodge_buf.data(), dodge_buf.size(), len)}});
         const int32_t text_w = measure_text_width(label, scale);
         const int32_t bw = text_w + 10 * scale;
 
@@ -679,19 +726,18 @@ void draw_bottom_boss_bar(
         {204, 160, 72, 240},
         {248, 210, 114, 255});
 
-    // Format monumental boss label: "ASHEN SOVEREIGN - PHASE II"
-    std::array<char, 96> title_buf{};
-    const std::string_view bname = hud.boss_name.empty() ? std::string_view("BOSS") : std::string_view(hud.boss_name);
-    const std::string_view phase_roman = roman_phase(hud.boss_phase);
-    const int len = std::snprintf(
-        title_buf.data(),
-        title_buf.size(),
-        "%.*s - PHASE %.*s",
-        static_cast<int>(std::min<std::size_t>(bname.size(), 64U)),
-        bname.data(),
-        static_cast<int>(phase_roman.size()),
-        phase_roman.data());
-    const std::string_view title = bounded_snprintf_view(title_buf.data(), title_buf.size(), len);
+    // Format monumental localized boss label via default_localization()
+    std::string title;
+    try {
+        const std::string bname_copy(
+            hud.boss_name.empty() ? tr_safe("hud.boss_default") : std::string_view(hud.boss_name));
+        const std::string phase_copy(roman_phase(hud.boss_phase));
+        title = format_tr_safe(
+            "hud.boss_phase_fmt",
+            {{"nome", bname_copy}, {"fase", phase_copy}});
+    } catch (...) {
+        title.clear();
+    }
 
     const int32_t title_w = measure_text_width(title, scale);
     const int32_t title_x = panel_x + (panel_w - title_w) / 2;
@@ -747,19 +793,19 @@ void draw_center_top_banner(
     const bool has_custom = !hud.banner_text.empty() && hud.banner_alpha > 0.05f;
 
     if (hud.victory) {
-        text = has_custom ? std::string_view(hud.banner_text) : std::string_view("VICTORY");
+        text = has_custom ? std::string_view(hud.banner_text) : tr_safe("hud.victory");
         alpha = 1.0f;
         fg = {255, 228, 126, 255};
         border = {238, 192, 82, 250};
         bg = {22, 16, 12, 220};
     } else if (hud.game_over) {
-        text = has_custom ? std::string_view(hud.banner_text) : std::string_view("GAME OVER");
+        text = has_custom ? std::string_view(hud.banner_text) : tr_safe("hud.game_over");
         alpha = 1.0f;
         fg = {248, 88, 92, 255};
         border = {196, 36, 48, 245};
         bg = {24, 8, 12, 225};
     } else if (hud.paused) {
-        text = has_custom ? std::string_view(hud.banner_text) : std::string_view("PAUSED");
+        text = has_custom ? std::string_view(hud.banner_text) : tr_safe("hud.paused");
         alpha = 1.0f;
         fg = {216, 232, 255, 255};
         border = {130, 166, 228, 240};

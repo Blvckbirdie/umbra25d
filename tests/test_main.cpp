@@ -28,7 +28,11 @@
 #include "umbra/rhi/VulkanSwapchain.hpp"
 #include "umbra/scene/SceneSerializer.hpp"
 #include "umbra/scene/TiledLoader.hpp"
+#include "umbra/input/SemanticInput.hpp"
 #include "umbra/scripting/ScriptHost.hpp"
+#include "umbra/ui/BitmapFont.hpp"
+#include "umbra/ui/Localization.hpp"
+#include "umbra/ui/UiSystem.hpp"
 #if defined(UMBRA_HAS_EDITOR) && UMBRA_HAS_EDITOR
 #include "umbra/editor/EditorDocument.hpp"
 #include "umbra/editor/EditorOverlay.hpp"
@@ -3770,6 +3774,385 @@ void test_flipbook_2d_extension() {
     }
 }
 
+void test_text_ui_localization_p3() {
+    using namespace umbra::ui;
+    using namespace umbra::input;
+    using namespace umbra::rhi;
+    using namespace umbra::game;
+
+    const std::filesystem::path repo_root =
+        std::filesystem::path(__FILE__).parent_path().parent_path();
+    const std::filesystem::path assets_dir = repo_root / "assets";
+
+    // 1. Strict UTF-8 decoding (ASCII, pt-BR accented, 4-byte SMP, invalid/overlong/surrogate/truncated)
+    {
+        std::size_t idx = 0u;
+        const std::string_view sample = "Ação Lúcifer —";
+        const auto d0 = decode_utf8_next(sample, idx);
+        UMBRA_CHECK(d0.valid && d0.codepoint == static_cast<char32_t>('A'));
+        const auto d1 = decode_utf8_next(sample, idx);
+        UMBRA_CHECK(d1.valid && d1.codepoint == 0x00E7u); // 'ç'
+        const auto d2 = decode_utf8_next(sample, idx);
+        UMBRA_CHECK(d2.valid && d2.codepoint == 0x00E3u); // 'ã'
+        const auto d3 = decode_utf8_next(sample, idx);
+        UMBRA_CHECK(d3.valid && d3.codepoint == static_cast<char32_t>('o'));
+        const auto d4 = decode_utf8_next(sample, idx);
+        UMBRA_CHECK(d4.valid && d4.codepoint == static_cast<char32_t>(' '));
+        const auto d5 = decode_utf8_next(sample, idx);
+        UMBRA_CHECK(d5.valid && d5.codepoint == static_cast<char32_t>('L'));
+        const auto d6 = decode_utf8_next(sample, idx);
+        UMBRA_CHECK(d6.valid && d6.codepoint == 0x00FAu); // 'ú'
+
+        // 4-byte valid UTF-8 (U+1F5E1)
+        idx = 0u;
+        const std::string_view smp = "\xF0\x9F\x97\xA1";
+        const auto ds = decode_utf8_next(smp, idx);
+        UMBRA_CHECK(ds.valid && ds.codepoint == 0x1F5E1u && idx == 4u);
+
+        // Invalid UTF-8 sequences must return U+FFFD with valid=false and advance safely by 1 byte
+        const std::array<std::string_view, 5> bad_utf8 = {
+            std::string_view("\x80", 1),          // lone continuation
+            std::string_view("\xC0\xAF", 2),      // overlong '/'
+            std::string_view("\xED\xA0\x80", 3),  // UTF-16 surrogate U+D800
+            std::string_view("\xE2\x80", 2),      // truncated 3-byte
+            std::string_view("\xFF", 1)           // illegal lead byte
+        };
+        for (std::string_view bad : bad_utf8) {
+            std::size_t bidx = 0u;
+            const auto res = decode_utf8_next(bad, bidx);
+            UMBRA_CHECK(!res.valid);
+            UMBRA_CHECK(res.codepoint == 0xFFFDu);
+            UMBRA_CHECK(bidx == 1u);
+        }
+    }
+
+    // 2. FontAtlas offline RGBA8 loading (Grenze Gotisch + Alegreya Sans tabular digits)
+    FontAtlas title_font;
+    FontAtlas body_font;
+    {
+        auto lt = title_font.load_from_files(
+            (assets_dir / "fonts" / "title_gothic.png").string(),
+            (assets_dir / "fonts" / "title_gothic.json").string());
+        UMBRA_CHECK(lt.has_value());
+        UMBRA_CHECK(title_font.valid());
+
+        auto lb = body_font.load_from_files(
+            (assets_dir / "fonts" / "body_ui.png").string(),
+            (assets_dir / "fonts" / "body_ui.json").string());
+        UMBRA_CHECK(lb.has_value());
+        UMBRA_CHECK(body_font.valid());
+        UMBRA_CHECK(body_font.tabular_digits());
+
+        // Full pt-BR glyph coverage (no missing tofu/replacement fallback)
+        constexpr std::string_view kPtBrAcceptance =
+            "ÁÀÂÃÇÉÊÍÓÔÕÚáàâãçéêíóôõúAçãoLúciferpoçãoGuardião";
+        std::size_t gidx = 0u;
+        while (gidx < kPtBrAcceptance.size()) {
+            const auto dec = decode_utf8_next(kPtBrAcceptance, gidx);
+            UMBRA_CHECK(dec.valid);
+            UMBRA_CHECK(title_font.find_glyph(dec.codepoint) != nullptr);
+            UMBRA_CHECK(body_font.find_glyph(dec.codepoint) != nullptr);
+        }
+
+        // Tabular digits invariance: "1111" and "8888" must have equal measured width
+        const auto w1111 = body_font.measure_text("1111", 28.0f);
+        const auto w8888 = body_font.measure_text("8888", 28.0f);
+        UMBRA_CHECK(w1111.x > 0.0f);
+        UMBRA_CHECK(std::fabs(w1111.x - w8888.x) <= 0.1f);
+
+        // Word-wrapping by width
+        const auto wrapped = body_font.wrap_lines(
+            "Ação nenhuma me trará de volta, Lúcifer.", 28.0f, 220.0f);
+        UMBRA_CHECK(wrapped.size() >= 2u);
+
+        // Invalid UTF-8 increments counter safely during measure
+        body_font.reset_invalid_utf8_count();
+        (void)body_font.measure_text(std::string_view("OK\xFF!", 4), 24.0f);
+        UMBRA_CHECK(body_font.invalid_utf8_count() >= 1u);
+
+        // Shared Flipbook/vk_sprite25d quad emission (no legacy MultiLayerSprite25D!)
+        RenderScene25D text_scene{};
+        text_scene.viewport_world_height = 10.0f;
+        TextStyle ts{};
+        ts.font = FontId::BodyUi;
+        ts.size_px = 28.0f;
+        ts.outline_px = 1.5f;
+        body_font.emit_text_quads(text_scene, "Ação", {100.0f, 100.0f}, 1920.0f, 1080.0f, TextAlign::Left, ts);
+        UMBRA_CHECK(!text_scene.sprites.empty());
+        for (const SpriteDrawCmd& cmd : text_scene.sprites) {
+            UMBRA_CHECK(cmd.atlas == &body_font.atlas());
+            UMBRA_CHECK(cmd.sprite == nullptr);
+        }
+    }
+
+    // 3. LocalizationTable CSV, named placeholders, pseudo-locale & strict validator
+    LocalizationTable loc;
+    {
+        auto lres = loc.load_csv_file((assets_dir / "localization" / "strings.csv").string(), "pt-BR");
+        UMBRA_CHECK(lres.has_value());
+        UMBRA_CHECK(loc.entry_count() >= 40u);
+        UMBRA_CHECK(loc.tr("hud.pocao") == "Poção");
+        UMBRA_CHECK(loc.tr("chefe.guardiao_floresta") == "Guardião da Floresta");
+        UMBRA_CHECK(loc.tr("dialogo.alaric.intro.01") == "Ação nenhuma me trará de volta, Lúcifer.");
+
+        // Named placeholder formatting
+        const std::array<NamedFormatArg, 2> hp_args = {{
+            {"cur", "85"},
+            {"max", "100"}
+        }};
+        UMBRA_CHECK(loc.format_tr("hud.hp_fmt", hp_args) == "HP 85/100");
+
+        const std::array<NamedFormatArg, 1> combo_args = {{{"hits", "50"}}};
+        UMBRA_CHECK(loc.format_tr("hud.combo_fmt", combo_args).find("50") != std::string::npos);
+
+        // Missing key visible marker + counter
+        loc.reset_missing_key_count();
+        const std::string_view missing = loc.tr("chave.inexistente.xyz");
+        UMBRA_CHECK(missing.find("MISSING") != std::string_view::npos);
+        UMBRA_CHECK(loc.missing_key_count() == 1u);
+
+        // Pseudo-locale (~40% expansion preserving {placeholders})
+        LocalizationTable pseudo = LocalizationTable::build_pseudo_locale(loc, "qps-PLOC");
+        UMBRA_CHECK(pseudo.set_locale("qps-PLOC"));
+        const std::string_view p_intro = pseudo.tr("dialogo.alaric.intro.01");
+        UMBRA_CHECK(p_intro.size() > loc.tr("dialogo.alaric.intro.01").size());
+        const std::string_view p_hp = pseudo.tr("hud.hp_fmt");
+        UMBRA_CHECK(p_hp.find("{cur}") != std::string_view::npos);
+        UMBRA_CHECK(p_hp.find("{max}") != std::string_view::npos);
+
+        // Validator failure cases with named errors
+        const auto err_hdr = LocalizationTable::validate_csv("foo,bar\na,b\n");
+        UMBRA_CHECK(!err_hdr.has_value() && err_hdr.error().find("ERR_INVALID_CSV_HEADER") != std::string::npos);
+
+        const auto err_dup = LocalizationTable::validate_csv("chave,pt-BR\na,1\na,2\n");
+        UMBRA_CHECK(!err_dup.has_value() && err_dup.error().find("ERR_DUPLICATE_KEY") != std::string::npos);
+
+        const auto err_empty = LocalizationTable::validate_csv("chave,pt-BR\na,\n");
+        UMBRA_CHECK(!err_empty.has_value() && err_empty.error().find("ERR_EMPTY_VALUE") != std::string::npos);
+
+        const std::array<std::string_view, 2> req_keys = {"a", "b"};
+        const auto err_missing = LocalizationTable::validate_csv("chave,pt-BR\na,ok\n", req_keys);
+        UMBRA_CHECK(!err_missing.has_value() && err_missing.error().find("ERR_MISSING_KEY") != std::string::npos);
+
+        const std::array<std::string_view, 1> only_a = {"a"};
+        const auto err_orphan = LocalizationTable::validate_csv("chave,pt-BR\na,ok\nextra,ok\n", only_a, true);
+        UMBRA_CHECK(!err_orphan.has_value() && err_orphan.error().find("ERR_ORPHAN_KEY") != std::string::npos);
+
+        const std::array<std::pair<std::string_view, std::string_view>, 1> exp_ph = {{{"k", "hits"}}};
+        const auto err_ph = LocalizationTable::validate_csv("chave,pt-BR\nk,sem placeholder\n", {}, false, exp_ph);
+        UMBRA_CHECK(!err_ph.has_value() && err_ph.error().find("ERR_PLACEHOLDER_MISMATCH") != std::string::npos);
+    }
+
+    // 4. SemanticInput & VirtualTouchPad (>= 64px, hit > visual, 3-touch, Potion, left-handed mirror)
+    VirtualTouchPad pad;
+    {
+        InputBindings bindings = InputBindings::defaults();
+        UMBRA_CHECK(bindings.get(SemanticAction::Potion).keyboard_code == kKeyQ);
+        UMBRA_CHECK(bindings.get(SemanticAction::Potion).gamepad_code == kPadNorth);
+        bindings.bind_keyboard(SemanticAction::Potion, kKeyE);
+        UMBRA_CHECK(bindings.get(SemanticAction::Potion).keyboard_code == kKeyE);
+
+        TouchControlsConfig tcfg{};
+        tcfg.scale = 2.5f; // clamped to 1.4
+        tcfg.opacity = 0.05f; // clamped to 0.2
+        tcfg.mirrored_left_handed = false;
+        tcfg.show_only_on_touch = true;
+        pad.set_config(tcfg);
+        UMBRA_CHECK(pad.config().scale <= 1.401f && pad.config().scale >= 1.399f);
+        UMBRA_CHECK(pad.config().opacity >= 0.199f && pad.config().opacity <= 0.201f);
+        UMBRA_CHECK(!pad.should_render(InputDeviceKind::Keyboard));
+        UMBRA_CHECK(!pad.should_render(InputDeviceKind::Gamepad));
+        UMBRA_CHECK(pad.should_render(InputDeviceKind::Touch));
+
+        tcfg.scale = 1.0f;
+        tcfg.opacity = 0.78f;
+        pad.set_config(tcfg);
+        pad.rebuild_layout(1920.0f, 1080.0f);
+        UMBRA_CHECK(!pad.buttons().empty());
+
+        const VirtualTouchButton* btn_right = nullptr;
+        const VirtualTouchButton* btn_jump = nullptr;
+        const VirtualTouchButton* btn_atk = nullptr;
+        const VirtualTouchButton* btn_potion = nullptr;
+        for (const VirtualTouchButton& b : pad.buttons()) {
+            UMBRA_CHECK(b.visual_rect.w >= 64.0f && b.visual_rect.h >= 64.0f);
+            UMBRA_CHECK(b.hit_rect.w > b.visual_rect.w && b.hit_rect.h > b.visual_rect.h);
+            if (b.action == SemanticAction::MoveRight) btn_right = &b;
+            if (b.action == SemanticAction::Jump) btn_jump = &b;
+            if (b.action == SemanticAction::Attack) btn_atk = &b;
+            if (b.action == SemanticAction::Potion) btn_potion = &b;
+        }
+        UMBRA_CHECK(btn_right != nullptr && btn_jump != nullptr && btn_atk != nullptr && btn_potion != nullptr);
+
+        // 3 simultaneous touches: MoveRight + Jump + Attack
+        const std::array<PointerSample, 3> multi = {{
+            {1u, btn_right->hit_rect.x + btn_right->hit_rect.w * 0.5f, btn_right->hit_rect.y + btn_right->hit_rect.h * 0.5f, true},
+            {2u, btn_jump->hit_rect.x + btn_jump->hit_rect.w * 0.5f, btn_jump->hit_rect.y + btn_jump->hit_rect.h * 0.5f, true},
+            {3u, btn_atk->hit_rect.x + btn_atk->hit_rect.w * 0.5f, btn_atk->hit_rect.y + btn_atk->hit_rect.h * 0.5f, true}
+        }};
+        const SemanticInputState st_multi = pad.evaluate_state(multi, 0u);
+        UMBRA_CHECK(st_multi.active_device == InputDeviceKind::Touch);
+        UMBRA_CHECK(st_multi.move_x > 0.5f);
+        UMBRA_CHECK(st_multi.was_pressed(SemanticAction::Jump));
+        UMBRA_CHECK(st_multi.was_pressed(SemanticAction::Attack));
+
+        // Dedicated potion touch button
+        const std::array<PointerSample, 1> pot = {{
+            {4u, btn_potion->hit_rect.x + btn_potion->hit_rect.w * 0.5f, btn_potion->hit_rect.y + btn_potion->hit_rect.h * 0.5f, true}
+        }};
+        const SemanticInputState st_pot = pad.evaluate_state(pot, 0u);
+        UMBRA_CHECK(st_pot.was_pressed(SemanticAction::Potion));
+
+        // Left-handed mirroring moves attack button to the opposite horizontal side
+        const float atk_x_normal = btn_atk->visual_rect.x;
+        tcfg.mirrored_left_handed = true;
+        pad.set_config(tcfg);
+        pad.rebuild_layout(1920.0f, 1080.0f);
+        for (const VirtualTouchButton& b : pad.buttons()) {
+            if (b.action == SemanticAction::Attack) {
+                UMBRA_CHECK(b.visual_rect.x < 960.0f && atk_x_normal > 960.0f);
+            }
+        }
+    }
+
+    // 5. UiViewport responsiveness, UiContext keyboard/touch navigation & GPU-quad SliceHUD
+    {
+        const UiViewport vp_16_9 = UiViewport::compute(1920u, 1080u);
+        UMBRA_CHECK(!vp_16_9.is_portrait);
+        UMBRA_CHECK(std::fabs(vp_16_9.logical_w - 1920.0f) < 0.5f);
+        UMBRA_CHECK(vp_16_9.safe_bounds().x >= 48.0f && vp_16_9.safe_bounds().y >= 48.0f);
+
+        const UiViewport vp_wide = UiViewport::compute(2340u, 1080u);
+        UMBRA_CHECK(!vp_wide.is_portrait);
+        UMBRA_CHECK(vp_wide.logical_w > 2200.0f);
+        UMBRA_CHECK(vp_wide.safe_bounds().x >= 48.0f);
+
+        const UiViewport vp_port = UiViewport::compute(1080u, 1920u);
+        UMBRA_CHECK(vp_port.is_portrait);
+
+        UiAtlas ui_atlas;
+        auto ua = ui_atlas.load_from_files(
+            (assets_dir / "ui" / "ui_atlas.png").string(),
+            (assets_dir / "ui" / "ui_atlas.json").string());
+        UMBRA_CHECK(ua.has_value() && ui_atlas.valid());
+
+        UiContext ctx;
+        ctx.set_fonts(&title_font, &body_font);
+        ctx.set_ui_atlas(&ui_atlas);
+        ctx.set_localization(&loc);
+
+        // Keyboard-only menu navigation (no mouse)
+        RenderScene25D menu_scene{};
+        SemanticInputState si0{};
+        ctx.begin_frame(menu_scene, vp_16_9, si0);
+        UMBRA_CHECK(ctx.draw_title_menu() == -1);
+        ctx.end_frame();
+        UMBRA_CHECK(ctx.item_count() == 4);
+        UMBRA_CHECK(ctx.focused_index() == 0);
+        UMBRA_CHECK(!menu_scene.sprites.empty());
+        for (const SpriteDrawCmd& cmd : menu_scene.sprites) {
+            UMBRA_CHECK(cmd.atlas != nullptr && cmd.sprite == nullptr);
+        }
+
+        SemanticInputState si_down{};
+        si_down.set_held(SemanticAction::MoveDown, true);
+        si_down.compute_edges(0u);
+        ctx.begin_frame(menu_scene, vp_16_9, si_down);
+        (void)ctx.draw_title_menu();
+        ctx.end_frame();
+        UMBRA_CHECK(ctx.focused_index() == 1);
+
+        SemanticInputState si_confirm{};
+        si_confirm.set_held(SemanticAction::Confirm, true);
+        si_confirm.compute_edges(0u);
+        ctx.begin_frame(menu_scene, vp_16_9, si_confirm);
+        const int clicked = ctx.draw_title_menu();
+        ctx.end_frame();
+        UMBRA_CHECK(clicked == 1);
+
+        // Dialogue box & Slice HUD emit GPU quads only (0 legacy sprites)
+        RenderScene25D hud_scene{};
+        SliceHudData hd{};
+        hd.hp = 82.0f;
+        hd.max_hp = 100.0f;
+        hd.aura = 65.0f;
+        hd.max_aura = 100.0f;
+        hd.combo_count = 50u;
+        hd.potions = 3u;
+        hd.boss_active = true;
+        hd.boss_name_key = "chefe.guardiao_floresta";
+        hd.boss_hp = 550.0f;
+        hd.boss_max_hp = 850.0f;
+        hd.boss_phase = 2u;
+
+        ctx.begin_frame(hud_scene, vp_16_9, si0);
+        ctx.draw_slice_hud(hd, &pad, true);
+        (void)ctx.draw_dialogue_box("dialogo.alaric.nome", "dialogo.alaric.intro.01", true);
+        ctx.end_frame();
+        UMBRA_CHECK(hud_scene.sprites.size() > 20u);
+        for (const SpriteDrawCmd& cmd : hud_scene.sprites) {
+            UMBRA_CHECK(cmd.atlas != nullptr && cmd.sprite == nullptr);
+        }
+    }
+
+    // 6. Save v1 -> v2 automatic migration + v2 CRC32 persistence
+    {
+        // Construct a valid Save v1 text payload with real IEEE 802.3 CRC32
+        const std::string v1_payload =
+            "# Umbra25D Save v1\n"
+            "version=1\n"
+            "current_room_id=1\n"
+            "checkpoint_x=2.5000\n"
+            "checkpoint_y=-1.7000\n"
+            "player_hp=75.0000\n"
+            "player_max_hp=100.0000\n"
+            "rooms_visited_mask=3\n"
+            "rooms_cleared_mask=1\n"
+            "enemies_defeated=5\n"
+            "perfect_dodges=2\n"
+            "boss_defeated=0\n";
+        const uint32_t v1_crc = compute_crc32(std::span<const uint8_t>(
+            reinterpret_cast<const uint8_t*>(v1_payload.data()), v1_payload.size()));
+        std::array<char, 16> crc_hex{};
+        std::snprintf(crc_hex.data(), crc_hex.size(), "%08X", v1_crc);
+        const std::string v1_text = v1_payload + "crc32=" + crc_hex.data() + "\n";
+
+        auto mig = deserialize_save_text(v1_text);
+        UMBRA_CHECK(mig.has_value());
+        if (mig) {
+            UMBRA_CHECK(mig->version == 2u);
+            UMBRA_CHECK(mig->current_room_id == 1u);
+            UMBRA_CHECK(mig->locale == "pt-BR");
+            UMBRA_CHECK(std::fabs(mig->touch_scale - 1.0f) < 1e-4f);
+            UMBRA_CHECK(std::fabs(mig->touch_opacity - 0.78f) < 1e-4f);
+            UMBRA_CHECK(!mig->touch_mirrored);
+            UMBRA_CHECK(mig->blood_accessibility == 0u);
+        }
+
+        // Save v2 round-trip persisting locale, touch config & blood accessibility
+        SaveData v2{};
+        v2.version = 2u;
+        v2.current_room_id = 2u;
+        v2.locale = "qps-PLOC";
+        v2.touch_scale = 1.25f;
+        v2.touch_opacity = 0.55f;
+        v2.touch_mirrored = true;
+        v2.blood_accessibility = 1u;
+
+        const std::string v2_text = serialize_save_text(v2);
+        auto v2_loaded = deserialize_save_text(v2_text);
+        UMBRA_CHECK(v2_loaded.has_value());
+        if (v2_loaded) {
+            UMBRA_CHECK(v2_loaded->version == 2u);
+            UMBRA_CHECK(v2_loaded->locale == "qps-PLOC");
+            UMBRA_CHECK(std::fabs(v2_loaded->touch_scale - 1.25f) < 1e-3f);
+            UMBRA_CHECK(std::fabs(v2_loaded->touch_opacity - 0.55f) < 1e-3f);
+            UMBRA_CHECK(v2_loaded->touch_mirrored);
+            UMBRA_CHECK(v2_loaded->blood_accessibility == 1u);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3814,6 +4197,7 @@ int main() {
     test_hud_and_editor_rgba8();
     test_audit_v111_hardening();
     test_flipbook_2d_extension();
+    test_text_ui_localization_p3();
 
     if (g_failures == 0) {
         std::cout << "[PASS] Umbra25D test suite passed (" << g_checks << " checks, 0 failures)\n";

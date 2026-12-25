@@ -48,6 +48,10 @@ add_library(umbra_engine STATIC
   src/gameplay/SparkParticles.cpp
   src/game/GameSystems.cpp
   src/scripting/ScriptHost.cpp
+  src/input/SemanticInput.cpp
+  src/ui/Localization.cpp
+  src/ui/BitmapFont.cpp
+  src/ui/UiSystem.cpp
   src/rhi/SoftwareRefBackend.cpp
   src/rhi/VulkanBackend.cpp
   src/rhi/VulkanSwapchain.cpp
