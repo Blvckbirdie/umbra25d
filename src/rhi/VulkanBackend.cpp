@@ -140,6 +140,7 @@ struct FlipbookBatch {
     uint32_t atlas_slot = 0U;
     uint32_t first_vertex = 0U;
     uint32_t vertex_count = 0U;
+    bool is_ui = false;
 };
 
 struct PendingAtlasUpload {
@@ -774,6 +775,9 @@ public:
             vkCmdBindVertexBuffers(cmd_buf_, 0U, 1U, &sprite_vb_.buffer, &vb_offset);
 
             for (const FlipbookBatch& batch : flipbook_batches_) {
+                if (batch.is_ui) {
+                    continue;
+                }
                 vkCmdBindDescriptorSets(
                     cmd_buf_,
                     VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -848,6 +852,93 @@ public:
                 0U);
             vkCmdEndRendering(cmd_buf_);
             stats_.draw_calls += 1U;
+        }
+
+        // ---- PASS 3b: UI/HUD Textured Quads (z_layer >= 7.0f) AFTER additive world VFX ----
+        bool has_ui_batches = false;
+        for (const FlipbookBatch& batch : flipbook_batches_) {
+            if (batch.is_ui) {
+                has_ui_batches = true;
+                break;
+            }
+        }
+        if (has_ui_batches && !sprite_verts_cpu_.empty() && pipe_sprite25d_ != VK_NULL_HANDLE) {
+            const VkImageMemoryBarrier2 barrier = make_image_barrier(
+                hdr_img_.image,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            VkDependencyInfo dep{};
+            dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            dep.imageMemoryBarrierCount = 1U;
+            dep.pImageMemoryBarriers = &barrier;
+            vkCmdPipelineBarrier2(cmd_buf_, &dep);
+
+            VkRenderingAttachmentInfo color_att{};
+            color_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            color_att.imageView = hdr_img_.view;
+            color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+            VkRenderingAttachmentInfo depth_att{};
+            depth_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            depth_att.imageView = depth_img_.view;
+            depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            depth_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            depth_att.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+
+            VkRenderingInfo ri{};
+            ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            ri.renderArea = scissor;
+            ri.layerCount = 1U;
+            ri.colorAttachmentCount = 1U;
+            ri.pColorAttachments = &color_att;
+            ri.pDepthAttachment = &depth_att;
+
+            vkCmdBeginRendering(cmd_buf_, &ri);
+            vkCmdSetViewport(cmd_buf_, 0U, 1U, &viewport);
+            vkCmdSetScissor(cmd_buf_, 0U, 1U, &scissor);
+            vkCmdBindPipeline(cmd_buf_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_sprite25d_);
+
+            SpritePushConstants spc{};
+            spc.cam_pos[0] = scene.camera_pos.x;
+            spc.cam_pos[1] = scene.camera_pos.y;
+            spc.viewport_h = world_h;
+            spc.aspect = aspect;
+            vkCmdPushConstants(
+                cmd_buf_,
+                layout_sprite25d_,
+                VK_SHADER_STAGE_VERTEX_BIT,
+                0U,
+                sizeof(SpritePushConstants),
+                &spc);
+
+            const VkDeviceSize vb_offset = 0U;
+            vkCmdBindVertexBuffers(cmd_buf_, 0U, 1U, &sprite_vb_.buffer, &vb_offset);
+
+            for (const FlipbookBatch& batch : flipbook_batches_) {
+                if (!batch.is_ui) {
+                    continue;
+                }
+                vkCmdBindDescriptorSets(
+                    cmd_buf_,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    layout_sprite25d_,
+                    0U,
+                    1U,
+                    &atlas_cache_[batch.atlas_slot].desc_set,
+                    0U,
+                    nullptr);
+                vkCmdDraw(cmd_buf_, batch.vertex_count, 1U, batch.first_vertex, 0U);
+                stats_.atlas_binds += 1U;
+                stats_.draw_calls += 1U;
+            }
+            vkCmdEndRendering(cmd_buf_);
         }
 
         // Barrier 2: HDR image COLOR_ATTACHMENT_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL
@@ -2542,17 +2633,17 @@ private:
             return;
         }
 
-        // Group by atlas_id while preserving back-to-front z_layer order within each atlas
+        // Preserve back-to-front z_layer painter's order, using atlas_id as batch tie-breaker
         std::stable_sort(
             indices.begin(),
             indices.end(),
             [&](std::size_t a, std::size_t b) noexcept {
                 const SpriteDrawCmd& ca = scene.sprites[a];
                 const SpriteDrawCmd& cb = scene.sprites[b];
-                if (ca.atlas->atlas_id != cb.atlas->atlas_id) {
-                    return ca.atlas->atlas_id < cb.atlas->atlas_id;
+                if (ca.z_layer != cb.z_layer) {
+                    return ca.z_layer < cb.z_layer;
                 }
-                return ca.z_layer < cb.z_layer;
+                return ca.atlas->atlas_id < cb.atlas->atlas_id;
             });
 
         std::vector<std::pair<uint32_t, const umbra::art::FlipbookAtlas*>> upload_queue;
@@ -2636,10 +2727,13 @@ private:
             sprite_verts_cpu_.push_back(tr);
             sprite_verts_cpu_.push_back(tl);
 
-            if (!flipbook_batches_.empty() && flipbook_batches_.back().atlas_slot == slot_idx) {
+            const bool cmd_is_ui = (cmd.z_layer >= 7.0f);
+            if (!flipbook_batches_.empty() &&
+                flipbook_batches_.back().atlas_slot == slot_idx &&
+                flipbook_batches_.back().is_ui == cmd_is_ui) {
                 flipbook_batches_.back().vertex_count += 6U;
             } else {
-                flipbook_batches_.push_back(FlipbookBatch{slot_idx, first_v, 6U});
+                flipbook_batches_.push_back(FlipbookBatch{slot_idx, first_v, 6U, cmd_is_ui});
             }
 
             queued_sprites += 1U;

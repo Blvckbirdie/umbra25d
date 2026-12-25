@@ -490,9 +490,62 @@ std::expected<void, std::string> UiAtlas::load_from_files(
     uv_white = *r_white;
     uv_panel = *r_panel;
     uv_button = *r_button;
+    uv_button_normal = *r_button;
+    uv_button_focus = *r_button;
+    uv_button_pressed = *r_button;
+    uv_button_disabled = *r_button;
+    uv_bar_fill = *r_white;
+    uv_bar_frame = *r_panel;
     uv_touch_circle = *r_touch;
     uv_potion_icon = *r_potion;
     uv_portrait = *r_portrait;
+    uv_slot1 = *r_button;
+    uv_slot2 = *r_button;
+    uv_slot3 = *r_button;
+    uv_slot4 = *r_button;
+    uv_lock_icon = *r_potion;
+    uv_coin_icon = *r_potion;
+    uv_rune_icon = *r_potion;
+    has_button_states = false;
+    has_slot_icons = false;
+
+    auto r_bn = parse_region_uv(*regions, "button_normal", aw, ah);
+    auto r_bf = parse_region_uv(*regions, "button_focus", aw, ah);
+    auto r_bp = parse_region_uv(*regions, "button_pressed", aw, ah);
+    auto r_bd = parse_region_uv(*regions, "button_disabled", aw, ah);
+    if (r_bn && r_bf && r_bp && r_bd) {
+        uv_button_normal = *r_bn;
+        uv_button_focus = *r_bf;
+        uv_button_pressed = *r_bp;
+        uv_button_disabled = *r_bd;
+        has_button_states = true;
+    }
+    if (auto r_fill = parse_region_uv(*regions, "bar_fill", aw, ah)) {
+        uv_bar_fill = *r_fill;
+    }
+    if (auto r_bfr = parse_region_uv(*regions, "bar_frame", aw, ah)) {
+        uv_bar_frame = *r_bfr;
+    }
+    auto r_s1 = parse_region_uv(*regions, "slot1_icon", aw, ah);
+    auto r_s2 = parse_region_uv(*regions, "slot2_icon", aw, ah);
+    auto r_s3 = parse_region_uv(*regions, "slot3_icon", aw, ah);
+    auto r_s4 = parse_region_uv(*regions, "slot4_icon", aw, ah);
+    if (r_s1 && r_s2 && r_s3 && r_s4) {
+        uv_slot1 = *r_s1;
+        uv_slot2 = *r_s2;
+        uv_slot3 = *r_s3;
+        uv_slot4 = *r_s4;
+        has_slot_icons = true;
+    }
+    if (auto r_lock = parse_region_uv(*regions, "lock_icon", aw, ah)) {
+        uv_lock_icon = *r_lock;
+    }
+    if (auto r_coin = parse_region_uv(*regions, "coin_icon", aw, ah)) {
+        uv_coin_icon = *r_coin;
+    }
+    if (auto r_rune = parse_region_uv(*regions, "rune_icon", aw, ah)) {
+        uv_rune_icon = *r_rune;
+    }
     return {};
 }
 
@@ -593,27 +646,79 @@ void UiContext::emit_ui_quad(
     scene_->sprites.push_back(cmd);
 }
 
+void UiContext::draw_menu_backdrop(float dim_alpha) {
+    if (scene_ == nullptr || vp_.logical_w <= 0.0f || vp_.logical_h <= 0.0f) {
+        return;
+    }
+    if (menu_bg_ != nullptr && menu_bg_->valid()) {
+        const float world_h = std::max(scene_->viewport_world_height, 0.5f);
+        const float aspect = vp_.logical_w / vp_.logical_h;
+        const float world_w = world_h * aspect;
+        rhi::SpriteDrawCmd bg{};
+        bg.atlas = menu_bg_;
+        bg.uv_rect = {0.0f, 0.0f, 1.0f, 1.0f};
+        bg.world_pos = scene_->camera_pos;
+        bg.world_size = {world_w, world_h};
+        bg.pivot = {0.5f, 0.5f};
+        bg.z_layer = 7.10f;
+        bg.flip_x = false;
+        bg.tint = {1.0f, 1.0f, 1.0f, 1.0f};
+        bg.alpha = 1.0f;
+        scene_->sprites.push_back(bg);
+    }
+    if (dim_alpha > 0.001f) {
+        solid_rect(
+            {0.0f, 0.0f, vp_.logical_w, vp_.logical_h},
+            {0.03f, 0.02f, 0.05f, math::saturate(dim_alpha)},
+            7.20f);
+    }
+}
+
+void UiContext::icon(
+    const input::LogicalRect& rect,
+    const art::UvRect& uv,
+    const math::Vec4& tint,
+    float z_layer) {
+    if (ui_atlas_ == nullptr || !ui_atlas_->valid()) {
+        return;
+    }
+    emit_ui_quad(rect, uv, tint, z_layer);
+}
+
 void UiContext::panel(const input::LogicalRect& rect, const PanelStyle& style, float z_layer) {
     if (ui_atlas_ == nullptr || !ui_atlas_->valid()) {
         return;
     }
-    if (style.draw_border) {
-        constexpr float kBorder = 2.5f;
-        const input::LogicalRect outer{
-            rect.x - kBorder,
-            rect.y - kBorder,
-            rect.w + kBorder * 2.0f,
-            rect.h + kBorder * 2.0f
-        };
-        const math::Vec4 border_col{
-            style.accent_color.x,
-            style.accent_color.y,
-            style.accent_color.z,
-            math::saturate(style.accent_color.w * 0.65f)
-        };
-        emit_ui_quad(outer, ui_atlas_->uv_white, border_col, z_layer - 0.02f);
+    if (ui_atlas_->has_button_states) {
+        // Painted gothic wrought-iron frame: never tint-crush the artwork.
+        if (style.draw_border) {
+            constexpr float kGlow = 3.0f;
+            emit_ui_quad(
+                {rect.x - kGlow, rect.y - kGlow, rect.w + kGlow * 2.0f, rect.h + kGlow * 2.0f},
+                ui_atlas_->uv_white,
+                {style.accent_color.x * 0.45f, style.accent_color.y * 0.45f, style.accent_color.z * 0.45f, 0.36f},
+                z_layer - 0.03f);
+        }
+        emit_ui_quad(rect, ui_atlas_->uv_panel, {1.0f, 1.0f, 1.0f, math::saturate(style.tint.w)}, z_layer);
+    } else {
+        if (style.draw_border) {
+            constexpr float kBorder = 2.5f;
+            const input::LogicalRect outer{
+                rect.x - kBorder,
+                rect.y - kBorder,
+                rect.w + kBorder * 2.0f,
+                rect.h + kBorder * 2.0f
+            };
+            const math::Vec4 border_col{
+                style.accent_color.x,
+                style.accent_color.y,
+                style.accent_color.z,
+                math::saturate(style.accent_color.w * 0.65f)
+            };
+            emit_ui_quad(outer, ui_atlas_->uv_white, border_col, z_layer - 0.02f);
+        }
+        emit_ui_quad(rect, ui_atlas_->uv_panel, style.tint, z_layer);
     }
-    emit_ui_quad(rect, ui_atlas_->uv_panel, style.tint, z_layer);
 }
 
 void UiContext::solid_rect(const input::LogicalRect& rect, const math::Vec4& color, float z_layer) {
@@ -664,63 +769,139 @@ void UiContext::label(
     label_raw(pos, text, style, align, max_width_px, z_layer);
 }
 
-bool UiContext::button(
+bool UiContext::button_ex(
     const input::LogicalRect& rect,
     std::string_view label_key,
-    const math::Vec4& accent) {
+    ButtonVisualState state_override,
+    const math::Vec4& accent,
+    bool use_override) {
     const int idx = current_item_index_++;
-    const bool hovered = pointer_present_ && rect.contains(pointer_x_, pointer_y_);
+    const bool disabled = use_override && (state_override == ButtonVisualState::Disabled);
+    const bool hovered = !disabled && pointer_present_ && rect.contains(pointer_x_, pointer_y_);
     if (hovered) {
         focus_index_ = idx;
     }
-    const bool focused = (focus_index_ == idx);
+    const ButtonVisualState state = use_override
+        ? state_override
+        : ((focus_index_ == idx)
+               ? (pointer_pressed_ && hovered ? ButtonVisualState::Pressed : ButtonVisualState::Focus)
+               : ButtonVisualState::Normal);
 
+    float text_y_off = 0.0f;
+    math::Vec4 text_col{1.15f, 1.10f, 1.02f, 1.0f};
     if (ui_atlas_ != nullptr && ui_atlas_->valid()) {
-        if (focused) {
-            constexpr float kGlow = 3.0f;
-            emit_ui_quad(
-                {rect.x - kGlow, rect.y - kGlow, rect.w + kGlow * 2.0f, rect.h + kGlow * 2.0f},
-                ui_atlas_->uv_white,
-                {accent.x, accent.y, accent.z, 0.92f},
-                8.45f);
-            const math::Vec4 body_tint{
-                math::lerp(0.24f, accent.x, 0.35f),
-                math::lerp(0.20f, accent.y, 0.35f),
-                math::lerp(0.28f, accent.z, 0.35f),
-                0.96f
-            };
-            emit_ui_quad(rect, ui_atlas_->uv_button, body_tint, 8.50f);
-            emit_ui_quad(
-                {rect.x + 6.0f, rect.y + 8.0f, 5.0f, std::max(0.0f, rect.h - 16.0f)},
-                ui_atlas_->uv_white,
-                accent,
-                8.60f);
+        if (ui_atlas_->has_button_states) {
+            art::UvRect uv = ui_atlas_->uv_button_normal;
+            math::Vec4 b_tint{1.0f, 1.0f, 1.0f, 1.0f};
+            input::LogicalRect draw_r = rect;
+            if (state == ButtonVisualState::Focus) {
+                uv = ui_atlas_->uv_button_focus;
+                draw_r = {rect.x - 18.0f, rect.y - 4.0f, rect.w + 36.0f, rect.h + 8.0f};
+                emit_ui_quad(
+                    {rect.x - 10.0f, rect.y - 3.0f, rect.w + 20.0f, rect.h + 6.0f},
+                    ui_atlas_->uv_white,
+                    {accent.x, accent.y, accent.z, 0.34f},
+                    8.42f);
+                b_tint = {
+                    math::lerp(1.0f, accent.x * 1.15f, 0.22f),
+                    math::lerp(1.0f, accent.y * 1.15f, 0.22f),
+                    math::lerp(1.0f, accent.z * 1.15f, 0.22f),
+                    1.0f
+                };
+                text_col = {1.38f, 1.32f, 1.20f, 1.0f};
+            } else if (state == ButtonVisualState::Pressed) {
+                uv = ui_atlas_->uv_button_pressed;
+                draw_r = {rect.x + 2.0f, rect.y + 3.0f, rect.w - 4.0f, rect.h - 4.0f};
+                b_tint = {0.82f, 0.78f, 0.80f, 1.0f};
+                text_y_off = 2.5f;
+                text_col = {1.05f, 0.98f, 0.90f, 1.0f};
+            } else if (state == ButtonVisualState::Disabled) {
+                uv = ui_atlas_->uv_button_disabled;
+                b_tint = {0.72f, 0.72f, 0.76f, 0.94f};
+                text_col = {0.92f, 0.88f, 0.84f, 0.92f};
+            }
+            emit_ui_quad(draw_r, uv, b_tint, 8.50f);
+            if (state == ButtonVisualState::Focus) {
+                // Hero aura rune bars flanking the focused plate (never color-only!)
+                emit_ui_quad(
+                    {draw_r.x + 14.0f, rect.y + 12.0f, 6.0f, std::max(0.0f, rect.h - 24.0f)},
+                    ui_atlas_->uv_white,
+                    {accent.x * 1.2f, accent.y * 1.2f, accent.z * 1.2f, 0.95f},
+                    8.62f);
+                emit_ui_quad(
+                    {draw_r.x + draw_r.w - 20.0f, rect.y + 12.0f, 6.0f, std::max(0.0f, rect.h - 24.0f)},
+                    ui_atlas_->uv_white,
+                    {accent.x * 1.2f, accent.y * 1.2f, accent.z * 1.2f, 0.95f},
+                    8.62f);
+            }
+            if (state == ButtonVisualState::Disabled && ui_atlas_->has_slot_icons) {
+                const float ls = std::min(34.0f, rect.h - 20.0f);
+                emit_ui_quad(
+                    {rect.x + 28.0f, rect.y + (rect.h - ls) * 0.5f, ls, ls},
+                    ui_atlas_->uv_lock_icon,
+                    {0.92f, 0.90f, 0.94f, 0.95f},
+                    8.65f);
+            }
         } else {
-            emit_ui_quad(
-                {rect.x - 1.5f, rect.y - 1.5f, rect.w + 3.0f, rect.h + 3.0f},
-                ui_atlas_->uv_white,
-                {0.28f, 0.26f, 0.34f, 0.65f},
-                8.45f);
-            emit_ui_quad(rect, ui_atlas_->uv_button, {0.16f, 0.14f, 0.20f, 0.92f}, 8.50f);
+            // Legacy v1 256x128 placeholder path preserved for side-by-side BEFORE capture.
+            if (state == ButtonVisualState::Focus) {
+                constexpr float kGlow = 3.0f;
+                emit_ui_quad(
+                    {rect.x - kGlow, rect.y - kGlow, rect.w + kGlow * 2.0f, rect.h + kGlow * 2.0f},
+                    ui_atlas_->uv_white,
+                    {accent.x, accent.y, accent.z, 0.92f},
+                    8.45f);
+                const math::Vec4 body_tint{
+                    math::lerp(0.24f, accent.x, 0.35f),
+                    math::lerp(0.20f, accent.y, 0.35f),
+                    math::lerp(0.28f, accent.z, 0.35f),
+                    0.96f
+                };
+                emit_ui_quad(rect, ui_atlas_->uv_button, body_tint, 8.50f);
+                emit_ui_quad(
+                    {rect.x + 6.0f, rect.y + 8.0f, 5.0f, std::max(0.0f, rect.h - 16.0f)},
+                    ui_atlas_->uv_white,
+                    accent,
+                    8.60f);
+                text_col = {1.0f, 0.97f, 0.92f, 1.0f};
+            } else {
+                emit_ui_quad(
+                    {rect.x - 1.5f, rect.y - 1.5f, rect.w + 3.0f, rect.h + 3.0f},
+                    ui_atlas_->uv_white,
+                    {0.28f, 0.26f, 0.34f, 0.65f},
+                    8.45f);
+                emit_ui_quad(rect, ui_atlas_->uv_button, {0.16f, 0.14f, 0.20f, 0.92f}, 8.50f);
+                text_col = {0.84f, 0.82f, 0.88f, 0.95f};
+            }
         }
     }
 
     TextStyle ts{};
     ts.font = FontId::BodyUi;
     ts.size_px = 28.0f;
-    ts.color = focused
-        ? math::Vec4{1.0f, 0.97f, 0.92f, 1.0f}
-        : math::Vec4{0.84f, 0.82f, 0.88f, 0.95f};
+    ts.color = text_col;
+    ts.outline_color = {0.02f, 0.01f, 0.03f, 1.0f};
+    ts.outline_px = 2.0f;
 
     const math::Vec2 text_pos{
         rect.x + rect.w * 0.5f,
-        rect.y + std::max(4.0f, (rect.h - ts.size_px) * 0.5f)
+        rect.y + std::max(4.0f, (rect.h - ts.size_px) * 0.5f) + text_y_off
     };
     label(text_pos, label_key, ts, TextAlign::Center, std::max(0.0f, rect.w - 36.0f), 9.0f);
 
+    if (disabled) {
+        return false;
+    }
     const bool clicked = hovered && pointer_pressed_;
-    const bool confirmed = focused && input_.was_pressed(input::SemanticAction::Confirm);
+    const bool confirmed = (focus_index_ == idx) && input_.was_pressed(input::SemanticAction::Confirm);
     return clicked || confirmed;
+}
+
+bool UiContext::button(
+    const input::LogicalRect& rect,
+    std::string_view label_key,
+    const math::Vec4& accent) {
+    return button_ex(rect, label_key, ButtonVisualState::Normal, accent, false);
 }
 
 // =============================================================================
@@ -728,9 +909,10 @@ bool UiContext::button(
 // =============================================================================
 
 int UiContext::draw_title_menu(const math::Vec4& accent) {
+    draw_menu_backdrop(0.32f);
     const input::LogicalRect safe = vp_.safe_bounds();
-    const float panel_w = std::min(680.0f, safe.w);
-    const float panel_h = std::min(620.0f, safe.h);
+    const float panel_w = std::min(740.0f, safe.w);
+    const float panel_h = std::min(680.0f, safe.h);
     const input::LogicalRect panel_rect{
         safe.x + (safe.w - panel_w) * 0.5f,
         safe.y + (safe.h - panel_h) * 0.5f,
@@ -739,15 +921,17 @@ int UiContext::draw_title_menu(const math::Vec4& accent) {
     };
 
     PanelStyle pstyle{};
-    pstyle.tint = {0.09f, 0.08f, 0.13f, 0.92f};
+    pstyle.tint = {0.09f, 0.08f, 0.13f, 0.96f};
     pstyle.accent_color = accent;
     pstyle.draw_border = true;
     panel(panel_rect, pstyle, 8.0f);
 
     TextStyle title_style{};
     title_style.font = FontId::TitleGothic;
-    title_style.size_px = 64.0f;
-    title_style.color = {0.98f, 0.93f, 0.86f, 1.0f};
+    title_style.size_px = 68.0f;
+    title_style.color = {1.32f, 1.24f, 1.12f, 1.0f};
+    title_style.outline_color = {0.02f, 0.01f, 0.03f, 1.0f};
+    title_style.outline_px = 2.5f;
     label(
         {panel_rect.x + panel_rect.w * 0.5f, panel_rect.y + 42.0f},
         "app.titulo",
@@ -997,10 +1181,11 @@ void UiContext::draw_slice_hud(
         {0.35f, 0.14f, 0.18f, 0.90f},
         8.25f);
     solid_rect(hp_rect, {0.10f, 0.05f, 0.07f, 0.92f}, 8.30f);
-    if (hp_ratio > 0.001f) {
-        solid_rect(
+    if (hp_ratio > 0.001f && ui_atlas_ != nullptr && ui_atlas_->valid()) {
+        emit_ui_quad(
             {hp_rect.x, hp_rect.y, hp_rect.w * hp_ratio, hp_rect.h},
-            {0.78f, 0.09f, 0.14f, 0.98f},
+            ui_atlas_->uv_bar_fill,
+            {0.88f, 0.11f, 0.16f, 0.98f},
             8.40f);
     }
 
@@ -1013,7 +1198,8 @@ void UiContext::draw_slice_hud(
     TextStyle hp_ts{};
     hp_ts.font = FontId::BodyUi;
     hp_ts.size_px = 22.0f;
-    hp_ts.color = {0.99f, 0.95f, 0.94f, 1.0f};
+    hp_ts.color = {1.28f, 1.24f, 1.20f, 1.0f};
+    hp_ts.outline_px = 2.0f;
     label_raw(
         {hp_rect.x + 12.0f, hp_rect.y + 5.0f},
         table.format_tr("hud.hp_fmt", hp_args),
@@ -1031,10 +1217,11 @@ void UiContext::draw_slice_hud(
         {hud.hero_aura_color.x * 0.55f, hud.hero_aura_color.y * 0.55f, hud.hero_aura_color.z * 0.55f, 0.85f},
         8.25f);
     solid_rect(aura_rect, {0.07f, 0.06f, 0.11f, 0.92f}, 8.30f);
-    if (aura_ratio > 0.001f) {
-        solid_rect(
+    if (aura_ratio > 0.001f && ui_atlas_ != nullptr && ui_atlas_->valid()) {
+        emit_ui_quad(
             {aura_rect.x, aura_rect.y, aura_rect.w * aura_ratio, aura_rect.h},
-            {hud.hero_aura_color.x, hud.hero_aura_color.y, hud.hero_aura_color.z, 0.96f},
+            ui_atlas_->uv_bar_fill,
+            {hud.hero_aura_color.x * 1.12f, hud.hero_aura_color.y * 1.12f, hud.hero_aura_color.z * 1.12f, 0.98f},
             8.40f);
     }
 
@@ -1176,6 +1363,22 @@ void UiContext::draw_slice_hud(
         sstyle.draw_border = true;
         panel(srect, sstyle, 8.30f);
 
+        if (ui_atlas_ != nullptr && ui_atlas_->valid() && ui_atlas_->has_slot_icons) {
+            const float pad = 8.0f;
+            const input::LogicalRect irect{
+                srect.x + pad,
+                srect.y + pad,
+                std::max(8.0f, srect.w - pad * 2.0f),
+                std::max(8.0f, srect.h - pad * 2.0f)
+            };
+            const art::UvRect suv = unlocked ? ui_atlas_->slot_uv(i) : ui_atlas_->uv_lock_icon;
+            emit_ui_quad(
+                irect,
+                suv,
+                unlocked ? math::Vec4{1.0f, 1.0f, 1.0f, 0.96f} : math::Vec4{0.68f, 0.66f, 0.72f, 0.85f},
+                8.42f);
+        }
+
         if (cd > 0.001f) {
             const float veil_h = srect.h * cd;
             solid_rect(
@@ -1189,11 +1392,12 @@ void UiContext::draw_slice_hud(
         TextStyle slot_ts{};
         slot_ts.font = FontId::BodyUi;
         slot_ts.size_px = 20.0f;
+        slot_ts.outline_px = 2.0f;
         slot_ts.color = unlocked
-            ? math::Vec4{0.94f, 0.92f, 0.90f, 0.98f}
-            : math::Vec4{0.52f, 0.50f, 0.56f, 0.72f};
+            ? math::Vec4{1.24f, 1.20f, 1.14f, 1.0f}
+            : math::Vec4{0.82f, 0.78f, 0.84f, 0.90f};
         label_raw(
-            {srect.x + srect.w * 0.5f, srect.y + (srect.h - slot_ts.size_px) * 0.5f},
+            {srect.x + srect.w * 0.5f, srect.y + srect.h - 24.0f},
             table.format_tr("hud.slot_label", slot_args),
             slot_ts,
             TextAlign::Center,
@@ -1242,16 +1446,17 @@ void UiContext::draw_slice_hud(
 
         const float boss_max = std::max(hud.boss_max_hp, 1.0f);
         const float boss_ratio = math::saturate(hud.boss_hp / boss_max);
-        if (boss_ratio > 0.001f) {
-            solid_rect(
+        if (boss_ratio > 0.001f && ui_atlas_ != nullptr && ui_atlas_->valid()) {
+            emit_ui_quad(
                 {boss_rect.x, boss_rect.y, boss_rect.w * boss_ratio, boss_rect.h},
-                {0.76f, 0.10f, 0.16f, 0.98f},
+                ui_atlas_->uv_bar_fill,
+                {0.88f, 0.11f, 0.18f, 0.98f},
                 8.45f);
         }
 
         // Exact phase threshold markers at 65% and 35%
         constexpr float kMarkerW = 3.0f;
-        const math::Vec4 marker_col{0.98f, 0.88f, 0.62f, 0.96f};
+        const math::Vec4 marker_col{1.24f, 1.10f, 0.74f, 0.98f};
         const float x_65 = boss_rect.x + boss_rect.w * 0.65f - kMarkerW * 0.5f;
         const float x_35 = boss_rect.x + boss_rect.w * 0.35f - kMarkerW * 0.5f;
         solid_rect({x_65, boss_rect.y - 3.0f, kMarkerW, boss_rect.h + 6.0f}, marker_col, 8.70f);
@@ -1267,16 +1472,16 @@ void UiContext::draw_slice_hud(
             const bool held = input_.is_held(btn.action);
             const float eff_alpha = math::saturate(base_opacity * (held ? 1.25f : 1.0f));
 
-            math::Vec4 circle_tint{0.78f, 0.80f, 0.88f, eff_alpha};
+            math::Vec4 circle_tint{0.92f, 0.92f, 0.96f, eff_alpha};
             if (btn.is_primary_attack) {
                 circle_tint = {
-                    math::lerp(hud.hero_aura_color.x, 1.0f, held ? 0.35f : 0.10f),
-                    math::lerp(hud.hero_aura_color.y, 1.0f, held ? 0.35f : 0.10f),
-                    math::lerp(hud.hero_aura_color.z, 1.0f, held ? 0.35f : 0.10f),
+                    math::lerp(hud.hero_aura_color.x * 1.15f, 1.0f, held ? 0.35f : 0.10f),
+                    math::lerp(hud.hero_aura_color.y * 1.15f, 1.0f, held ? 0.35f : 0.10f),
+                    math::lerp(hud.hero_aura_color.z * 1.15f, 1.0f, held ? 0.35f : 0.10f),
                     eff_alpha
                 };
             } else if (held) {
-                circle_tint = {0.96f, 0.94f, 0.90f, eff_alpha};
+                circle_tint = {1.12f, 1.08f, 1.00f, eff_alpha};
             }
 
             if (ui_atlas_ != nullptr && ui_atlas_->valid()) {
@@ -1297,7 +1502,8 @@ void UiContext::draw_slice_hud(
                 TextStyle touch_ts{};
                 touch_ts.font = FontId::BodyUi;
                 touch_ts.size_px = 20.0f;
-                touch_ts.color = {0.98f, 0.96f, 0.94f, eff_alpha};
+                touch_ts.outline_px = 2.0f;
+                touch_ts.color = {1.24f, 1.20f, 1.16f, eff_alpha};
                 const float label_y = btn.is_potion
                     ? (btn.visual_rect.y + btn.visual_rect.h - 26.0f)
                     : (btn.visual_rect.y + (btn.visual_rect.h - touch_ts.size_px) * 0.5f);
@@ -1311,6 +1517,304 @@ void UiContext::draw_slice_hud(
             }
         }
     }
+}
+
+// =============================================================================
+// Prompt 3.1 — Structural Art-Review Screens (Zero Gameplay / Zero Baked Text)
+// =============================================================================
+
+int UiContext::draw_options_menu(const math::Vec4& accent) {
+    draw_menu_backdrop(0.42f);
+    const input::LogicalRect safe = vp_.safe_bounds();
+    const float pw = std::min(880.0f, safe.w);
+    const float ph = std::min(760.0f, safe.h);
+    const input::LogicalRect pr{safe.x + (safe.w - pw) * 0.5f, safe.y + (safe.h - ph) * 0.5f, pw, ph};
+
+    PanelStyle ps{};
+    ps.tint = {0.09f, 0.08f, 0.13f, 0.98f};
+    ps.accent_color = accent;
+    ps.draw_border = true;
+    panel(pr, ps, 8.0f);
+
+    TextStyle title_ts{};
+    title_ts.font = FontId::TitleGothic;
+    title_ts.size_px = 58.0f;
+    title_ts.color = {1.32f, 1.24f, 1.12f, 1.0f};
+    title_ts.outline_px = 2.5f;
+    label({pr.x + pr.w * 0.5f, pr.y + 42.0f}, "opcoes.titulo", title_ts, TextAlign::Center, pw - 96.0f, 9.0f);
+
+    solid_rect({pr.x + 76.0f, pr.y + 124.0f, pw - 152.0f, 3.0f}, {accent.x, accent.y, accent.z, 0.85f}, 8.3f);
+
+    constexpr std::array<std::string_view, 6> kKeys = {
+        "opcoes.idioma",
+        "opcoes.controles",
+        "opcoes.toque_tamanho",
+        "opcoes.toque_opacidade",
+        "opcoes.toque_espelho",
+        "opcoes.voltar"
+    };
+    const float bw = std::min(620.0f, pw - 140.0f);
+    const float bh = 68.0f;
+    const float gap = 16.0f;
+    const float bx = pr.x + (pw - bw) * 0.5f;
+    const float sy = pr.y + 158.0f;
+
+    int activated = -1;
+    for (int i = 0; i < 6; ++i) {
+        const ButtonVisualState st = (i == 0)
+            ? ButtonVisualState::Focus
+            : (i == 2 ? ButtonVisualState::Pressed : (i == 4 ? ButtonVisualState::Disabled : ButtonVisualState::Normal));
+        const input::LogicalRect br{bx, sy + static_cast<float>(i) * (bh + gap), bw, bh};
+        if (button_ex(br, kKeys[static_cast<std::size_t>(i)], st, accent, true)) {
+            activated = i;
+        }
+    }
+    return activated;
+}
+
+int UiContext::draw_skill_prep_screen(int selected_slot, const math::Vec4& accent) {
+    draw_menu_backdrop(0.45f);
+    const input::LogicalRect safe = vp_.safe_bounds();
+    const float pw = std::min(1380.0f, safe.w);
+    const float ph = std::min(780.0f, safe.h);
+    const input::LogicalRect pr{safe.x + (safe.w - pw) * 0.5f, safe.y + (safe.h - ph) * 0.5f, pw, ph};
+
+    PanelStyle ps{};
+    ps.tint = {0.09f, 0.08f, 0.13f, 0.98f};
+    ps.accent_color = accent;
+    ps.draw_border = true;
+    panel(pr, ps, 8.0f);
+
+    TextStyle title_ts{};
+    title_ts.font = FontId::TitleGothic;
+    title_ts.size_px = 54.0f;
+    title_ts.color = {1.32f, 1.24f, 1.12f, 1.0f};
+    title_ts.outline_px = 2.5f;
+    label({pr.x + pr.w * 0.5f, pr.y + 42.0f}, "habilidades.titulo", title_ts, TextAlign::Center, pw - 96.0f, 9.0f);
+
+    TextStyle sub_ts{};
+    sub_ts.font = FontId::BodyUi;
+    sub_ts.size_px = 24.0f;
+    sub_ts.color = {1.15f, 1.10f, 1.04f, 0.96f};
+    sub_ts.outline_px = 2.0f;
+    label({pr.x + pr.w * 0.5f, pr.y + 112.0f}, "habilidades.subtitulo", sub_ts, TextAlign::Center, pw - 96.0f, 9.0f);
+
+    constexpr std::array<std::string_view, 4> kDescKeys = {
+        "habilidades.desc_slot1",
+        "habilidades.desc_slot2",
+        "habilidades.desc_slot3",
+        "habilidades.desc_slot4"
+    };
+    const float card_w = 220.0f;
+    const float card_h = 240.0f;
+    const float card_gap = 24.0f;
+    const float left_x = pr.x + 84.0f;
+    const float row_y = pr.y + 186.0f;
+    LocalizationTable& table = (loc_ != nullptr) ? *loc_ : default_localization();
+
+    for (int i = 0; i < 4; ++i) {
+        const input::LogicalRect cr{left_x + static_cast<float>(i) * (card_w + card_gap), row_y, card_w, card_h};
+        const bool is_sel = (i == selected_slot);
+        const bool is_locked = (i == 3);
+        PanelStyle cs{};
+        cs.tint = {0.10f, 0.09f, 0.14f, 0.96f};
+        cs.accent_color = is_sel ? accent : math::Vec4{0.34f, 0.32f, 0.38f, 0.85f};
+        cs.draw_border = true;
+        panel(cr, cs, 8.20f);
+
+        if (ui_atlas_ != nullptr && ui_atlas_->valid() && ui_atlas_->has_slot_icons) {
+            const float is = 116.0f;
+            const input::LogicalRect ir{cr.x + (cr.w - is) * 0.5f, cr.y + 34.0f, is, is};
+            emit_ui_quad(
+                ir,
+                is_locked ? ui_atlas_->uv_lock_icon : ui_atlas_->slot_uv(static_cast<std::size_t>(i)),
+                is_locked ? math::Vec4{0.72f, 0.70f, 0.76f, 0.90f} : math::Vec4{1.0f, 1.0f, 1.0f, 1.0f},
+                8.50f);
+        }
+
+        const std::string slot_num = u32_to_string(static_cast<std::uint32_t>(i + 1));
+        const std::array<NamedFormatArg, 1> sargs = {{{"num", slot_num}}};
+        TextStyle cts{};
+        cts.font = FontId::BodyUi;
+        cts.size_px = 24.0f;
+        cts.outline_px = 2.0f;
+        cts.color = is_sel ? math::Vec4{1.34f, 1.28f, 1.16f, 1.0f} : math::Vec4{1.12f, 1.08f, 1.02f, 0.98f};
+        label_raw(
+            {cr.x + cr.w * 0.5f, cr.y + cr.h - 54.0f},
+            table.format_tr("hud.slot_label", sargs),
+            cts,
+            TextAlign::Center,
+            cr.w - 20.0f,
+            9.0f);
+    }
+
+    const std::size_t sel_idx = static_cast<std::size_t>(std::clamp(selected_slot, 0, 3));
+    const input::LogicalRect desc_r{left_x, row_y + card_h + 28.0f, card_w * 4.0f + card_gap * 3.0f, 110.0f};
+    PanelStyle ds{};
+    ds.accent_color = accent;
+    ds.draw_border = true;
+    panel(desc_r, ds, 8.20f);
+    label(
+        {desc_r.x + 42.0f, desc_r.y + 38.0f},
+        kDescKeys[sel_idx],
+        sub_ts,
+        TextAlign::Left,
+        desc_r.w - 84.0f,
+        9.0f);
+
+    const float btn_w = 240.0f;
+    const float btn_x = pr.x + pr.w - btn_w - 64.0f;
+    (void)button_ex({btn_x, row_y + 18.0f, btn_w, 66.0f}, "habilidades.equipado", ButtonVisualState::Focus, accent, true);
+    (void)button_ex({btn_x, row_y + 102.0f, btn_w, 66.0f}, "habilidades.preview", ButtonVisualState::Normal, accent, true);
+    (void)button_ex({btn_x, row_y + 186.0f, btn_w, 66.0f}, "habilidades.bloqueado", ButtonVisualState::Disabled, accent, true);
+    (void)button_ex({pr.x + pr.w * 0.5f - 180.0f, pr.y + ph - 122.0f, 360.0f, 68.0f}, "opcoes.voltar", ButtonVisualState::Normal, accent, true);
+    return -1;
+}
+
+int UiContext::draw_shop_screen(std::uint32_t coins, const math::Vec4& accent) {
+    draw_menu_backdrop(0.45f);
+    const input::LogicalRect safe = vp_.safe_bounds();
+    const float pw = std::min(1380.0f, safe.w);
+    const float ph = std::min(780.0f, safe.h);
+    const input::LogicalRect pr{safe.x + (safe.w - pw) * 0.5f, safe.y + (safe.h - ph) * 0.5f, pw, ph};
+
+    PanelStyle ps{};
+    ps.tint = {0.09f, 0.08f, 0.13f, 0.98f};
+    ps.accent_color = accent;
+    ps.draw_border = true;
+    panel(pr, ps, 8.0f);
+
+    TextStyle title_ts{};
+    title_ts.font = FontId::TitleGothic;
+    title_ts.size_px = 56.0f;
+    title_ts.color = {1.32f, 1.24f, 1.12f, 1.0f};
+    title_ts.outline_px = 2.5f;
+    label({pr.x + pr.w * 0.5f, pr.y + 42.0f}, "loja.titulo", title_ts, TextAlign::Center, pw - 96.0f, 9.0f);
+
+    LocalizationTable& table = (loc_ != nullptr) ? *loc_ : default_localization();
+    const std::string coin_str = u32_to_string(coins);
+    const std::array<NamedFormatArg, 1> cargs = {{{"qtd", coin_str}}};
+    if (ui_atlas_ != nullptr && ui_atlas_->valid()) {
+        emit_ui_quad({pr.x + pr.w - 310.0f, pr.y + 52.0f, 44.0f, 44.0f}, ui_atlas_->uv_coin_icon, {1.0f, 1.0f, 1.0f, 1.0f}, 8.6f);
+    }
+    TextStyle cts{};
+    cts.font = FontId::BodyUi;
+    cts.size_px = 26.0f;
+    cts.outline_px = 2.0f;
+    cts.color = {1.30f, 1.20f, 0.94f, 1.0f};
+    label_raw({pr.x + pr.w - 254.0f, pr.y + 60.0f}, table.format_tr("loja.moedas_fmt", cargs), cts, TextAlign::Left, 200.0f, 9.0f);
+
+    constexpr std::array<std::string_view, 4> kItemKeys = {
+        "loja.item_pocao",
+        "loja.item_runa",
+        "loja.item_reliquia",
+        "loja.item_bloqueado"
+    };
+    const float cw = 280.0f;
+    const float ch = 360.0f;
+    const float gap = 28.0f;
+    const float total_w = cw * 4.0f + gap * 3.0f;
+    const float sx = pr.x + (pw - total_w) * 0.5f;
+    const float sy = pr.y + 168.0f;
+
+    for (int i = 0; i < 4; ++i) {
+        const input::LogicalRect cr{sx + static_cast<float>(i) * (cw + gap), sy, cw, ch};
+        PanelStyle cs{};
+        cs.accent_color = (i == 0) ? accent : math::Vec4{0.34f, 0.32f, 0.38f, 0.85f};
+        cs.draw_border = true;
+        panel(cr, cs, 8.20f);
+
+        if (ui_atlas_ != nullptr && ui_atlas_->valid()) {
+            const art::UvRect uv = (i == 0)
+                ? ui_atlas_->uv_potion_icon
+                : (i == 1 ? ui_atlas_->uv_rune_icon : (i == 2 ? ui_atlas_->uv_coin_icon : ui_atlas_->uv_lock_icon));
+            emit_ui_quad(
+                {cr.x + (cr.w - 116.0f) * 0.5f, cr.y + 42.0f, 116.0f, 116.0f},
+                uv,
+                (i == 3) ? math::Vec4{0.72f, 0.70f, 0.76f, 0.90f} : math::Vec4{1.0f, 1.0f, 1.0f, 1.0f},
+                8.55f);
+        }
+
+        TextStyle its{};
+        its.font = FontId::BodyUi;
+        its.size_px = 24.0f;
+        its.outline_px = 2.0f;
+        its.color = {1.26f, 1.22f, 1.14f, 1.0f};
+        label({cr.x + cr.w * 0.5f, cr.y + 186.0f}, kItemKeys[static_cast<std::size_t>(i)], its, TextAlign::Center, cr.w - 32.0f, 9.0f);
+
+        const ButtonVisualState bst = (i == 0)
+            ? ButtonVisualState::Focus
+            : (i == 2 ? ButtonVisualState::Pressed : (i == 3 ? ButtonVisualState::Disabled : ButtonVisualState::Normal));
+        const std::string_view bkey = (i == 3) ? "loja.indisponivel" : "loja.comprar";
+        (void)button_ex({cr.x + 26.0f, cr.y + cr.h - 94.0f, cr.w - 52.0f, 64.0f}, bkey, bst, accent, true);
+    }
+
+    (void)button_ex({pr.x + pr.w * 0.5f - 180.0f, pr.y + ph - 122.0f, 360.0f, 68.0f}, "opcoes.voltar", ButtonVisualState::Normal, accent, true);
+    return -1;
+}
+
+int UiContext::draw_death_screen(const math::Vec4& accent) {
+    draw_menu_backdrop(0.72f);
+    const input::LogicalRect safe = vp_.safe_bounds();
+    const float pw = std::min(780.0f, safe.w);
+    const float ph = std::min(520.0f, safe.h);
+    const input::LogicalRect pr{safe.x + (safe.w - pw) * 0.5f, safe.y + (safe.h - ph) * 0.5f, pw, ph};
+
+    PanelStyle ps{};
+    ps.accent_color = {0.42f, 0.14f, 0.18f, 0.85f};
+    ps.draw_border = true;
+    panel(pr, ps, 8.0f);
+
+    TextStyle title_ts{};
+    title_ts.font = FontId::TitleGothic;
+    title_ts.size_px = 64.0f;
+    title_ts.color = {1.12f, 0.30f, 0.34f, 1.0f};
+    title_ts.outline_px = 2.5f;
+    label({pr.x + pr.w * 0.5f, pr.y + 72.0f}, "morte.titulo", title_ts, TextAlign::Center, pw - 96.0f, 9.0f);
+
+    TextStyle sub_ts{};
+    sub_ts.font = FontId::BodyUi;
+    sub_ts.size_px = 26.0f;
+    sub_ts.color = {1.12f, 1.06f, 1.02f, 0.96f};
+    sub_ts.outline_px = 2.0f;
+    label({pr.x + pr.w * 0.5f, pr.y + 162.0f}, "morte.subtitulo", sub_ts, TextAlign::Center, pw - 96.0f, 9.0f);
+
+    const float bw = 420.0f;
+    (void)button_ex({pr.x + (pw - bw) * 0.5f, pr.y + 248.0f, bw, 72.0f}, "morte.tentar_novamente", ButtonVisualState::Focus, accent, true);
+    (void)button_ex({pr.x + (pw - bw) * 0.5f, pr.y + 340.0f, bw, 72.0f}, "morte.menu", ButtonVisualState::Normal, accent, true);
+    return -1;
+}
+
+int UiContext::draw_victory_screen(const math::Vec4& accent) {
+    draw_menu_backdrop(0.50f);
+    const input::LogicalRect safe = vp_.safe_bounds();
+    const float pw = std::min(780.0f, safe.w);
+    const float ph = std::min(520.0f, safe.h);
+    const input::LogicalRect pr{safe.x + (safe.w - pw) * 0.5f, safe.y + (safe.h - ph) * 0.5f, pw, ph};
+
+    PanelStyle ps{};
+    ps.accent_color = accent;
+    ps.draw_border = true;
+    panel(pr, ps, 8.0f);
+
+    TextStyle title_ts{};
+    title_ts.font = FontId::TitleGothic;
+    title_ts.size_px = 68.0f;
+    title_ts.color = {1.38f, 1.24f, 0.90f, 1.0f};
+    title_ts.outline_px = 2.5f;
+    label({pr.x + pr.w * 0.5f, pr.y + 72.0f}, "vitoria.titulo", title_ts, TextAlign::Center, pw - 96.0f, 9.0f);
+
+    TextStyle sub_ts{};
+    sub_ts.font = FontId::BodyUi;
+    sub_ts.size_px = 26.0f;
+    sub_ts.color = {1.22f, 1.18f, 1.10f, 1.0f};
+    sub_ts.outline_px = 2.0f;
+    label({pr.x + pr.w * 0.5f, pr.y + 162.0f}, "vitoria.subtitulo", sub_ts, TextAlign::Center, pw - 96.0f, 9.0f);
+
+    const float bw = 420.0f;
+    (void)button_ex({pr.x + (pw - bw) * 0.5f, pr.y + 248.0f, bw, 72.0f}, "vitoria.continuar", ButtonVisualState::Focus, accent, true);
+    (void)button_ex({pr.x + (pw - bw) * 0.5f, pr.y + 340.0f, bw, 72.0f}, "vitoria.menu", ButtonVisualState::Normal, accent, true);
+    return -1;
 }
 
 } // namespace umbra::ui

@@ -4153,6 +4153,95 @@ void test_text_ui_localization_p3() {
     }
 }
 
+void test_ui_art_pass_p31() {
+    using namespace umbra::ui;
+    using namespace umbra::input;
+    using namespace umbra::rhi;
+
+    const std::filesystem::path repo_root =
+        std::filesystem::path(__FILE__).parent_path().parent_path();
+    const std::filesystem::path assets_dir = repo_root / "assets";
+    const std::string ui_png = (assets_dir / "ui/ui_atlas.png").string();
+    const std::string ui_json = (assets_dir / "ui/ui_atlas.json").string();
+    const std::string title_png = (assets_dir / "fonts/title_gothic.png").string();
+    const std::string title_json = (assets_dir / "fonts/title_gothic.json").string();
+    const std::string body_png = (assets_dir / "fonts/body_ui.png").string();
+    const std::string body_json = (assets_dir / "fonts/body_ui.json").string();
+    const std::string csv_path = (assets_dir / "localization/strings.csv").string();
+
+    UiAtlas uia{};
+    auto lr = uia.load_from_files(ui_png, ui_json);
+    UMBRA_CHECK(lr.has_value());
+    UMBRA_CHECK(uia.valid());
+    UMBRA_CHECK(uia.atlas.width <= 2048u && uia.atlas.height <= 2048u);
+    UMBRA_CHECK(uia.has_button_states);
+    UMBRA_CHECK(uia.has_slot_icons);
+    // 4 distinct button state UV rects
+    UMBRA_CHECK(uia.uv_button_normal.v != uia.uv_button_focus.v);
+    UMBRA_CHECK(uia.uv_button_focus.v != uia.uv_button_pressed.v);
+    UMBRA_CHECK(uia.uv_button_pressed.v != uia.uv_button_disabled.v);
+    // 4 distinct slot icon UV rects
+    UMBRA_CHECK(uia.slot_uv(0u).u != uia.slot_uv(1u).u);
+    UMBRA_CHECK(uia.slot_uv(1u).u != uia.slot_uv(2u).u);
+    UMBRA_CHECK(uia.slot_uv(2u).u != uia.slot_uv(3u).u);
+
+    FontAtlas tf{};
+    FontAtlas bf{};
+    UMBRA_CHECK(tf.load_from_files(title_png, title_json).has_value());
+    UMBRA_CHECK(bf.load_from_files(body_png, body_json).has_value());
+
+    LocalizationTable loc{};
+    UMBRA_CHECK(loc.load_csv_file(csv_path, "pt-BR").has_value());
+    UMBRA_CHECK(loc.entry_count() >= 91u);
+    auto qps = LocalizationTable::build_pseudo_locale(loc, "qps-PLOC");
+    UMBRA_CHECK(qps.entry_count() == loc.entry_count());
+
+    UiContext ui{};
+    ui.set_fonts(&tf, &bf);
+    ui.set_ui_atlas(&uia);
+    ui.set_localization(&loc);
+    const UiViewport vp = UiViewport::compute(1920u, 1080u);
+
+    // Disabled button must never activate on click or Confirm
+    {
+        SemanticInputState sem{};
+        sem.set_held(SemanticAction::Confirm, true);
+        sem.compute_edges(0u);
+        RenderScene25D sc{};
+        ui.begin_frame(sc, vp, sem, true, 200.0f, 200.0f, true);
+        const bool activated = ui.button_ex(
+            {100.0f, 160.0f, 360.0f, 72.0f},
+            "habilidades.bloqueado",
+            ButtonVisualState::Disabled,
+            {0.90f, 0.18f, 0.24f, 1.0f},
+            true);
+        ui.end_frame();
+        UMBRA_CHECK(!activated);
+        UMBRA_CHECK(!sc.sprites.empty());
+    }
+
+    // All 5 new structural screens must emit pure GPU quads with zero missing localization keys
+    const umbra::math::Vec4 accent{0.90f, 0.18f, 0.24f, 1.0f};
+    loc.reset_missing_key_count();
+    for (int screen = 0; screen < 5; ++screen) {
+        SemanticInputState sem{};
+        RenderScene25D sc{};
+        ui.begin_frame(sc, vp, sem);
+        if (screen == 0) (void)ui.draw_options_menu(accent);
+        else if (screen == 1) (void)ui.draw_skill_prep_screen(0, accent);
+        else if (screen == 2) (void)ui.draw_shop_screen(1250u, accent);
+        else if (screen == 3) (void)ui.draw_death_screen(accent);
+        else (void)ui.draw_victory_screen(accent);
+        ui.end_frame();
+        UMBRA_CHECK(!sc.sprites.empty());
+        for (const SpriteDrawCmd& cmd : sc.sprites) {
+            UMBRA_CHECK(cmd.atlas != nullptr);
+            UMBRA_CHECK(cmd.z_layer >= 7.0f);
+        }
+    }
+    UMBRA_CHECK(loc.missing_key_count() == 0u);
+}
+
 } // namespace
 
 int main() {
@@ -4198,6 +4287,7 @@ int main() {
     test_audit_v111_hardening();
     test_flipbook_2d_extension();
     test_text_ui_localization_p3();
+    test_ui_art_pass_p31();
 
     if (g_failures == 0) {
         std::cout << "[PASS] Umbra25D test suite passed (" << g_checks << " checks, 0 failures)\n";

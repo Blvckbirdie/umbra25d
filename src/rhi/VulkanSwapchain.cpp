@@ -190,6 +190,7 @@ struct FlipbookBatch {
     uint32_t atlas_slot = 0U;
     uint32_t first_vertex = 0U;
     uint32_t vertex_count = 0U;
+    bool is_ui = false;
 };
 
 struct PendingAtlasUpload {
@@ -2486,10 +2487,13 @@ struct VulkanWindowRenderer::Impl {
             sprite_verts_cpu.push_back(tr);
             sprite_verts_cpu.push_back(tl);
 
-            if (!flipbook_batches.empty() && flipbook_batches.back().atlas_slot == slot_idx) {
+            const bool cmd_is_ui = (cmd.z_layer >= 7.0f);
+            if (!flipbook_batches.empty() &&
+                flipbook_batches.back().atlas_slot == slot_idx &&
+                flipbook_batches.back().is_ui == cmd_is_ui) {
                 flipbook_batches.back().vertex_count += 6U;
             } else {
-                flipbook_batches.push_back(FlipbookBatch{slot_idx, first_v, 6U});
+                flipbook_batches.push_back(FlipbookBatch{slot_idx, first_v, 6U, cmd_is_ui});
             }
             queued_sprites += 1U;
         }
@@ -3504,6 +3508,9 @@ struct VulkanWindowRenderer::Impl {
             vkCmdBindVertexBuffers(frame.cmd_buf, 0U, 1U, &frame.sprite_vb.buffer, &vb_off);
 
             for (const FlipbookBatch& batch : flipbook_batches) {
+                if (batch.is_ui) {
+                    continue;
+                }
                 vkCmdBindDescriptorSets(
                     frame.cmd_buf,
                     VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -3573,6 +3580,94 @@ struct VulkanWindowRenderer::Impl {
             vkCmdDraw(frame.cmd_buf, static_cast<uint32_t>(vfx_verts_cpu.size()), 1U, 0U, 0U);
             vkCmdEndRendering(frame.cmd_buf);
             last_stats.draw_calls += 1U;
+        }
+
+        // Pass 3b: UI/HUD Textured Quads (z_layer >= 7.0f) -> AFTER Pass 3 additive world VFX
+        // so point-light halos, sparks, and slash ribbons never wash out menus/HUD contrast.
+        bool has_ui_batches = false;
+        for (const FlipbookBatch& batch : flipbook_batches) {
+            if (batch.is_ui) {
+                has_ui_batches = true;
+                break;
+            }
+        }
+        if (has_ui_batches && !sprite_verts_cpu.empty()) {
+            const VkImageMemoryBarrier2 barrier = make_image_barrier(
+                frame.hdr_img.image,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            VkDependencyInfo dep{};
+            dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            dep.imageMemoryBarrierCount = 1U;
+            dep.pImageMemoryBarriers = &barrier;
+            vkCmdPipelineBarrier2(frame.cmd_buf, &dep);
+
+            VkRenderingAttachmentInfo color_att{};
+            color_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            color_att.imageView = frame.hdr_img.view;
+            color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+            VkRenderingAttachmentInfo depth_att{};
+            depth_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            depth_att.imageView = frame.depth_img.view;
+            depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            depth_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            depth_att.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+
+            VkRenderingInfo ri{};
+            ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            ri.renderArea = scissor;
+            ri.layerCount = 1U;
+            ri.colorAttachmentCount = 1U;
+            ri.pColorAttachments = &color_att;
+            ri.pDepthAttachment = &depth_att;
+
+            vkCmdBeginRendering(frame.cmd_buf, &ri);
+            vkCmdSetViewport(frame.cmd_buf, 0U, 1U, &viewport);
+            vkCmdSetScissor(frame.cmd_buf, 0U, 1U, &scissor);
+            vkCmdBindPipeline(frame.cmd_buf, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_sprite25d);
+
+            SpritePushConstants spc{};
+            spc.cam_pos[0] = scene.camera_pos.x;
+            spc.cam_pos[1] = scene.camera_pos.y;
+            spc.viewport_h = world_h;
+            spc.aspect = aspect;
+            vkCmdPushConstants(
+                frame.cmd_buf,
+                layout_sprite25d,
+                VK_SHADER_STAGE_VERTEX_BIT,
+                0U,
+                sizeof(SpritePushConstants),
+                &spc);
+
+            const VkDeviceSize vb_off = 0U;
+            vkCmdBindVertexBuffers(frame.cmd_buf, 0U, 1U, &frame.sprite_vb.buffer, &vb_off);
+
+            for (const FlipbookBatch& batch : flipbook_batches) {
+                if (!batch.is_ui) {
+                    continue;
+                }
+                vkCmdBindDescriptorSets(
+                    frame.cmd_buf,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    layout_sprite25d,
+                    0U,
+                    1U,
+                    &atlas_cache[batch.atlas_slot].desc_set,
+                    0U,
+                    nullptr);
+                vkCmdDraw(frame.cmd_buf, batch.vertex_count, 1U, batch.first_vertex, 0U);
+                last_stats.atlas_binds += 1U;
+                last_stats.draw_calls += 1U;
+            }
+            vkCmdEndRendering(frame.cmd_buf);
         }
 
         // Barrier 2: Per-frame HDR image COLOR_ATTACHMENT_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL
