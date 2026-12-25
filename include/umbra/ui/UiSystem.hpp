@@ -7,6 +7,7 @@
 #include "umbra/ui/BitmapFont.hpp"
 #include "umbra/ui/Localization.hpp"
 #include "umbra/ui/MetaSchemas.hpp"
+#include "umbra/ui/Presentation25D.hpp"
 
 #include <cstdint>
 #include <expected>
@@ -123,6 +124,7 @@ public:
     }
     void set_ui_atlas(const UiAtlas* ui_atlas) noexcept { ui_atlas_ = ui_atlas; }
     void set_p32_atlas(const struct UiP32Atlas* p32_atlas) noexcept { p32_atlas_ = p32_atlas; }
+    void set_p33_atlas(const struct UiP33Atlas* p33_atlas) noexcept { p33_atlas_ = p33_atlas; }
     void set_menu_backdrop(const art::FlipbookAtlas* bg) noexcept { menu_bg_ = bg; }
     void set_localization(LocalizationTable* loc) noexcept { loc_ = loc; }
 
@@ -218,6 +220,67 @@ public:
     void draw_runes_orbit_screen(const RuneTreeState& tree, const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
     void draw_room_threshold_arch(float logical_x, bool go_active, const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
 
+    /// Prompt 3.3 — 2.5D Depth, Animated FX, Hollow Portrait Ring & 5 Dedicated Hero Portraits.
+    void draw_parallax_gothic_stage(
+        float camera_x,
+        float camera_y,
+        float time_sec,
+        const ParallaxRig& rig = {},
+        const math::Vec4& key_light = {0.86f, 0.22f, 0.28f, 1.0f});
+    void draw_hero_actor_25d(
+        HeroId hero,
+        float feet_x,
+        float feet_y,
+        float height_above_ground_m,
+        float scale_px,
+        float time_sec,
+        bool draw_slash = false,
+        float slash_progress = 0.0f,
+        bool draw_dash_trail = false,
+        float dash_intensity = 0.0f,
+        float facing_dir = 1.0f,
+        float z_layer = 4.2f);
+    void draw_combat_hud_p33(
+        const SliceHudData& hud,
+        const input::VirtualTouchPad* touch_pad,
+        bool force_show_touch,
+        std::uint8_t profile_portrait_id,
+        std::uint32_t player_level,
+        std::uint32_t stage_number,
+        float elapsed_sec,
+        std::uint32_t room_idx,
+        std::uint32_t room_total,
+        bool go_indicator_visible,
+        bool boss_cinematic_active,
+        const StageBannerState* stage_banner,
+        std::span<const std::array<float, 3>> enemy_bars_norm,
+        std::span<const FloatingDamageEntry> floating_damages = {},
+        std::span<const OffscreenThreatIndicator> offscreen_threats = {},
+        std::span<const std::uint8_t> active_buffs = {},
+        float time_sec = 0.0f,
+        const PresentationTimelineConfig& cfg = {});
+    void draw_painted_threshold_arch(
+        float logical_x,
+        float ground_y,
+        float arch_scale,
+        bool go_active,
+        float time_sec,
+        const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f},
+        float z_layer = 6.2f);
+    void draw_hero_select_p33(
+        const HeroSwapTransition& swap,
+        float time_sec,
+        const ParallaxRig& rig = {});
+    void draw_runes_orbit_p33(
+        const RuneTreeState& tree,
+        float time_sec,
+        const math::Vec4& accent = {0.90f, 0.18f, 0.24f, 1.0f});
+    void draw_pvp_arena_p33(
+        HeroId left_hero,
+        HeroId right_hero,
+        float time_sec,
+        const ParallaxRig& rig = {});
+
 private:
     void emit_ui_quad(
         const input::LogicalRect& rect,
@@ -225,6 +288,11 @@ private:
         const math::Vec4& tint,
         float z_layer);
     void emit_p32_quad(
+        const input::LogicalRect& rect,
+        const art::UvRect& uv,
+        const math::Vec4& tint,
+        float z_layer);
+    void emit_p33_quad(
         const input::LogicalRect& rect,
         const art::UvRect& uv,
         const math::Vec4& tint,
@@ -240,6 +308,7 @@ private:
     const FontAtlas* body_font_ = nullptr;
     const UiAtlas* ui_atlas_ = nullptr;
     const struct UiP32Atlas* p32_atlas_ = nullptr;
+    const struct UiP33Atlas* p33_atlas_ = nullptr;
     const art::FlipbookAtlas* menu_bg_ = nullptr;
     LocalizationTable* loc_ = nullptr;
     UiViewport vp_{};
@@ -274,6 +343,41 @@ struct UiP32Atlas {
     [[nodiscard]] art::UvRect portrait_for(std::uint8_t profile_id) const noexcept {
         return (profile_id == 1u) ? uv_portrait_roderick : uv_portrait_alaric;
     }
+};
+
+struct UiP33Atlas {
+    art::FlipbookAtlas atlas{};
+    art::UvRect uv_portrait_morgana{};
+    art::UvRect uv_portrait_calenor{};
+    art::UvRect uv_portrait_borin{};
+    art::UvRect uv_threshold_arch{};
+    art::UvRect uv_portrait_ring_hollow{};
+    art::UvRect uv_aura_flame{};
+    art::UvRect uv_slash_ribbon{};
+    art::UvRect uv_ground_shadow{};
+    art::UvRect uv_buff_atk{};
+    art::UvRect uv_buff_def{};
+    art::UvRect uv_buff_spd{};
+    art::UvRect uv_threat_arrow{};
+    art::UvRect uv_white{};
+
+    [[nodiscard]] std::expected<void, std::string> load_from_files(
+        const std::string& png_path,
+        const std::string& json_path);
+    [[nodiscard]] bool valid() const noexcept { return atlas.valid(); }
+    [[nodiscard]] art::UvRect buff_uv(std::uint8_t buff_id) const noexcept {
+        switch (buff_id) {
+            case 0u: return uv_buff_atk;
+            case 1u: return uv_buff_def;
+            default: return uv_buff_spd;
+        }
+    }
+    /// Returns dedicated circular portrait UV for all 5 heroes (never reuses Alaric as fallback).
+    [[nodiscard]] bool dedicated_portrait_for(
+        std::uint8_t hero_idx,
+        const UiP32Atlas* p32,
+        const art::FlipbookAtlas*& out_atlas,
+        art::UvRect& out_uv) const noexcept;
 };
 
 } // namespace umbra::ui

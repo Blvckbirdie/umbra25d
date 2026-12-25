@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "atlas_width": 1024,
+  "atlas_height": 1024,
+  "style": "gothic_p33_depth_animation_v1",
+  "baked_text": false,
+  "regions": {
+    "portrait_morgana": {
+      "x": 8,
+      "y": 8,
+      "w": 180,
+      "h": 180
+    },
+    "portrait_calenor": {
+      "x": 196,
+      "y": 8,
+      "w": 180,
+      "h": 180
+    },
+    "portrait_borin": {
+      "x": 384,
+      "y": 8,
+      "w": 180,
+      "h": 180
+    },
+    "threshold_arch_painted": {
+      "x": 8,
+      "y": 204,
+      "w": 380,
+      "h": 480
+    },
+    "portrait_ring_hollow": {
+      "x": 408,
+      "y": 204,
+      "w": 260,
+      "h": 260
+    },
+    "aura_flame_strip": {
+      "x": 696,
+      "y": 204,
+      "w": 160,
+      "h": 280
+    },
+    "slash_ribbon_arc": {
+      "x": 696,
+      "y": 500,
+      "w": 280,
+      "h": 220
+    },
+    "ground_shadow": {
+      "x": 8,
+      "y": 704,
+      "w": 280,
+      "h": 76
+    },
+    "buff_atk": {
+      "x": 596,
+      "y": 8,
+      "w": 96,
+      "h": 96
+    },
+    "buff_def": {
+      "x": 700,
+      "y": 8,
+      "w": 96,
+      "h": 96
+    },
+    "buff_spd": {
+      "x": 804,
+      "y": 8,
+      "w": 96,
+      "h": 96
+    },
+    "threat_arrow": {
+      "x": 408,
+      "y": 500,
+      "w": 128,
+      "h": 128
+    },
+    "white": {
+      "x": 920,
+      "y": 8,
+      "w": 16,
+      "h": 16
+    }
+  }
+}

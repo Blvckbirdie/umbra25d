@@ -54,6 +54,8 @@ add_library(umbra_engine STATIC
   src/ui/MetaSchemas.cpp
   src/ui/UiSystem.cpp
   src/ui/UiP32Screens.cpp
+  src/ui/Presentation25D.cpp
+  src/ui/UiP33Polish.cpp
   src/rhi/SoftwareRefBackend.cpp
   src/rhi/VulkanBackend.cpp
   src/rhi/VulkanSwapchain.cpp
