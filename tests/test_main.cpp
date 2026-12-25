@@ -4465,6 +4465,148 @@ void test_prompt32_hud_and_proposals() {
     }
 }
 
+void test_prompt33_depth_animation() {
+    using namespace umbra::ui;
+    using namespace umbra::art;
+    using namespace umbra::rhi;
+    using namespace umbra::input;
+
+    const auto root = test_repo_root();
+
+    // 1. Load all UI atlases (P3.1, P3.2, P3.3) within 2048x2048 budget
+    UiAtlas ui_atlas{};
+    UMBRA_CHECK(ui_atlas.load_from_files(
+        (root / "assets/ui/ui_atlas.png").string(),
+        (root / "assets/ui/ui_atlas.json").string()).has_value());
+
+    UiP32Atlas p32{};
+    UMBRA_CHECK(p32.load_from_files(
+        (root / "assets/ui/ui_p32_atlas.png").string(),
+        (root / "assets/ui/ui_p32_atlas.json").string()).has_value());
+
+    UiP33Atlas p33{};
+    const auto p33_ok = p33.load_from_files(
+        (root / "assets/ui/ui_p33_atlas.png").string(),
+        (root / "assets/ui/ui_p33_atlas.json").string());
+    UMBRA_CHECK(p33_ok.has_value());
+    UMBRA_CHECK(p33.valid());
+    UMBRA_CHECK(p33.atlas.width <= 2048u && p33.atlas.height <= 2048u);
+
+    // 2. Verify hollow portrait ring aperture is truly transparent (alpha == 0 at exact center)
+    const int ring_cx = static_cast<int>((p33.uv_portrait_ring_hollow.u + p33.uv_portrait_ring_hollow.w * 0.5f) * static_cast<float>(p33.atlas.width));
+    const int ring_cy = static_cast<int>((p33.uv_portrait_ring_hollow.v + p33.uv_portrait_ring_hollow.h * 0.5f) * static_cast<float>(p33.atlas.height));
+    const std::size_t center_idx = (static_cast<std::size_t>(ring_cy) * p33.atlas.width + static_cast<std::size_t>(ring_cx)) * 4u + 3u;
+    UMBRA_CHECK(center_idx < p33.atlas.albedo_rgba8.size());
+    UMBRA_CHECK(p33.atlas.albedo_rgba8[center_idx] == 0u);
+
+    // 3. Verify all 5 heroes map to distinct dedicated portraits (never Alaric fallback)
+    for (std::uint8_t i = 0; i < 5u; ++i) {
+        const FlipbookAtlas* pa = nullptr;
+        UvRect uv{};
+        UMBRA_CHECK(p33.dedicated_portrait_for(i, &p32, pa, uv));
+        UMBRA_CHECK(pa != nullptr && pa->valid());
+        UMBRA_CHECK(uv.w > 0.0f && uv.h > 0.0f);
+    }
+    // Confirm Morgana != Calenor != Borin UV regions
+    UMBRA_CHECK(p33.uv_portrait_morgana.u != p33.uv_portrait_calenor.u);
+    UMBRA_CHECK(p33.uv_portrait_calenor.u != p33.uv_portrait_borin.u);
+
+    // 4. ParallaxRig strict ordering & camera scroll deltas
+    ParallaxRig rig{};
+    UMBRA_CHECK(rig.is_strictly_ordered());
+    const auto o0 = rig.offset_for(0, 200.0f, 0.0f);
+    const auto o2 = rig.offset_for(2, 200.0f, 0.0f);
+    const auto o4 = rig.offset_for(4, 200.0f, 0.0f);
+    UMBRA_CHECK(std::fabs(o0.x) < std::fabs(o2.x));
+    UMBRA_CHECK(std::fabs(o2.x) < std::fabs(o4.x));
+
+    // 5. Ground shadow shrinks & fades with jump height
+    const auto sh_ground = GroundShadowState::compute(0.0f, 180.0f, 38.0f, 0.80f);
+    const auto sh_air = GroundShadowState::compute(2.0f, 180.0f, 38.0f, 0.80f);
+    UMBRA_CHECK(sh_air.width_px < sh_ground.width_px);
+    UMBRA_CHECK(sh_air.alpha < sh_ground.alpha);
+
+    // 6. FloatingDamageEntry (normal vs Crit)
+    FloatingDamageEntry dmg_n{145, false, 960.0f, 540.0f, 0.25f, 0.85f};
+    FloatingDamageEntry dmg_c{420, true, 960.0f, 540.0f, 0.25f, 0.85f};
+    UMBRA_CHECK(dmg_n.alive() && dmg_c.alive());
+    UMBRA_CHECK(dmg_c.scale() > dmg_n.scale());
+    UMBRA_CHECK(dmg_c.screen_pos().y < dmg_n.screen_pos().y);
+
+    // 7. HeroSwapTransition & Timeline canon invariants
+    PresentationTimelineConfig cfg{};
+    UMBRA_CHECK(std::fabs(cfg.combo_window_sec - 1.6f) < 1e-4f);
+    HeroSwapTransition swap{};
+    swap.trigger(HeroId::Roderick, cfg.hero_swap_sec);
+    UMBRA_CHECK(swap.active());
+    swap.tick(0.21f);
+    UMBRA_CHECK(swap.aura_bloom() > 0.8f);
+    swap.tick(0.30f);
+    UMBRA_CHECK(!swap.active());
+    UMBRA_CHECK(swap.to_hero == HeroId::Roderick);
+
+    // 8. Dash trail & combo milestone pulse
+    DashTrailState dt{};
+    const auto samples = dt.compute_samples(800.0f, 600.0f, 1.0f);
+    UMBRA_CHECK(samples[0].x < 800.0f && samples[1].x < samples[0].x);
+    UMBRA_CHECK(combo_milestone_pulse(100u, 0.1f, 2.5f) >= 1.0f);
+
+    // 9. Offscreen threat pulse bounds
+    OffscreenThreatIndicator th{true, 0.52f, 1.0f};
+    UMBRA_CHECK(th.pulse_scale(0.0f) >= 0.85f && th.pulse_alpha(0.0f) >= 0.50f);
+
+    // 10. Regression check: Prompt 3.1 approved title menu & Prompt 3.3 HUD emit pure GPU quads (z >= 7.0)
+    FontAtlas title_f{}, body_f{};
+    UMBRA_CHECK(title_f.load_from_files(
+        (root / "assets/fonts/title_gothic.png").string(),
+        (root / "assets/fonts/title_gothic.json").string()).has_value());
+    UMBRA_CHECK(body_f.load_from_files(
+        (root / "assets/fonts/body_ui.png").string(),
+        (root / "assets/fonts/body_ui.json").string()).has_value());
+    LocalizationTable loc{};
+    UMBRA_CHECK(loc.load_csv_file((root / "assets/localization/strings.csv").string(), "pt-BR").has_value());
+
+    UiContext ctx{};
+    ctx.set_fonts(&title_f, &body_f);
+    ctx.set_ui_atlas(&ui_atlas);
+    ctx.set_p32_atlas(&p32);
+    ctx.set_p33_atlas(&p33);
+    ctx.set_localization(&loc);
+    const UiViewport vp = UiViewport::compute(1920u, 1080u);
+    SemanticInputState sem{};
+
+    RenderScene25D menu_scene{};
+    ctx.begin_frame(menu_scene, vp, sem);
+    (void)ctx.draw_title_menu();
+    ctx.end_frame();
+    UMBRA_CHECK(!menu_scene.sprites.empty());
+    for (const auto& cmd : menu_scene.sprites) {
+        UMBRA_CHECK(cmd.atlas != nullptr && cmd.z_layer >= 7.0f);
+    }
+
+    RenderScene25D hud_scene{};
+    VirtualTouchPad pad{};
+    pad.rebuild_layout(vp.logical_w, vp.logical_h);
+    SliceHudData hud{};
+    hud.hp = 82.0f;
+    hud.max_hp = 100.0f;
+    hud.combo_count = 50u;
+    hud.boss_active = true;
+    std::array<FloatingDamageEntry, 1> fds{{dmg_c}};
+    std::array<OffscreenThreatIndicator, 1> ths{{th}};
+    std::array<std::uint8_t, 3> buffs{{0u, 1u, 2u}};
+    ctx.begin_frame(hud_scene, vp, sem);
+    ctx.draw_parallax_gothic_stage(180.0f, 0.0f, 1.2f, rig);
+    ctx.draw_hero_actor_25d(HeroId::Alaric, 680.0f, 860.0f, 0.35f, 360.0f, 1.2f, true, 0.45f, true, 0.8f, 1.0f, 7.55f);
+    ctx.draw_painted_threshold_arch(1650.0f, 864.0f, 1.0f, true, 1.2f, {0.90f, 0.18f, 0.24f, 1.0f}, 7.75f);
+    ctx.draw_combat_hud_p33(hud, &pad, true, 0u, 12u, 1u, 42.0f, 2u, 4u, true, false, nullptr, {}, fds, ths, buffs, 1.2f, cfg);
+    ctx.end_frame();
+    UMBRA_CHECK(hud_scene.sprites.size() > 60u);
+    for (const auto& cmd : hud_scene.sprites) {
+        UMBRA_CHECK(cmd.atlas != nullptr && cmd.z_layer >= 7.0f);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4512,6 +4654,7 @@ int main() {
     test_text_ui_localization_p3();
     test_ui_art_pass_p31();
     test_prompt32_hud_and_proposals();
+    test_prompt33_depth_animation();
 
     if (g_failures == 0) {
         std::cout << "[PASS] Umbra25D test suite passed (" << g_checks << " checks, 0 failures)\n";
