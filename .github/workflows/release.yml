@@ -74,7 +74,7 @@ jobs:
           ls -lh "dist/${PKG_NAME}.tar.gz"
 
       - name: Upload Linux Release Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-linux-x86_64
           path: dist/umbra25d-*-linux-x86_64.tar.gz
@@ -141,7 +141,7 @@ jobs:
           Get-Item "dist/$PKG_NAME.zip" | Format-Table Name, Length
 
       - name: Upload Windows Release Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-windows-x64
           path: dist/umbra25d-*-windows-x64.zip
