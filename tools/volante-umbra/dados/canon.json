@@ -1,0 +1,268 @@
+{
+ "atualizado": "2026-12-25",
+ "chefoes_marcos": {
+  "120": "Senhor do Submundo",
+  "130": "Anjo Caído",
+  "140": "Besta Primordial",
+  "150": "Drácula (duas formas)",
+  "151": "Lúcifer (duas formas: humana de cabelo branco, depois demônio)",
+  "30": "Senhor da Floresta",
+  "60": "Sultão das Areias",
+  "90": "Senhor do Castelo"
+ },
+ "criterio_visual": "TODA superfície visual do jogo — personagens, cenários, menus, HUD, configuração, edição de habilidade/slots, loja, diálogos, morte/vitória — segue a mesma amostra de traços dos personagens: desenhado à mão, com textura pictórica, definição e contraste. Painel quadrado chapado sem textura é REPROVADO. Placeholder técnico não é arte aprovada. Aprovação visual final é do autor.",
+ "estado": {
+  "bloqueios": [
+   "Cenários: aguardando controle/referências da M",
+   "Binários dos 517 GIFs: upload ao repositório depende de rota web/git push",
+   "P95 de frame em GPU real: revalidação obrigatória no spike, no PC do autor e no portão da fatia"
+  ],
+  "onde_estamos": "Marco 0 em execução. Prompt 1 (bootstrap) aprovado; Prompt 2 (flipbook) aprovado e mergeado; Prompt 3 (texto/UI/localização) técnico entregue e forte, mas visual do menu REPROVADO pelo autor (quadrado, sem textura/definição/contraste).",
+  "prompts": [
+   {
+    "n": "1",
+    "nome": "Bootstrap e inventário",
+    "status": "aprovado"
+   },
+   {
+    "n": "2",
+    "nome": "Flipbook 2D",
+    "status": "aprovado e mergeado (PR #14 umbra25d)"
+   },
+   {
+    "n": "3",
+    "nome": "Texto/UI/menus/localização",
+    "status": "técnico entregue (PR #15); visual reprovado pelo autor"
+   },
+   {
+    "n": "3.1",
+    "nome": "Passe de arte de UI (critério visual do autor)",
+    "status": "próximo — a entregar ao autor para colar"
+   },
+   {
+    "n": "4",
+    "nome": "Spike mobile Android/iOS/PC",
+    "status": "aguardando 3.1"
+   },
+   {
+    "n": "5",
+    "nome": "Alaric jogável + playtest de feel",
+    "status": "aguardando Marco 0"
+   }
+  ],
+  "proximo_passo": "Prompt 3.1 — passe de arte de UI sobre a base técnica do Prompt 3, com capturas antes/depois para aprovação visual do autor. Depois Prompt 4 (spike mobile Android/iOS/PC).",
+  "quem_faz": {
+   "amy": "produção/design/documentação/validação; prepara prompts e confere retornos",
+   "antigravity": "parte bruta: motor e implementação a partir do pacote objetivo",
+   "autor": "cola o prompt da vez no Antigravity; aprova visual e portões; joga builds",
+   "m": "passa controle e referências dos cenários e do pacote de imagens"
+  }
+ },
+ "fatia_vertical": {
+  "fases": "1–10",
+  "heroi": "Alaric",
+  "portao": "aceite do autor antes de escalar produção"
+ },
+ "herois": [
+  {
+   "aura": "vermelha",
+   "nome": "Alaric von Kreiger",
+   "nota": "filho de Drácula e Mary; espada longa e fina"
+  },
+  {
+   "aura": "azul",
+   "nome": "Roderick Arthurion",
+   "nota": "dois machados; amigo de infância de Alaric"
+  },
+  {
+   "aura": "roxa",
+   "nome": "Morgana Salem",
+   "nota": "sem chapéu no cânone atual"
+  },
+  {
+   "aura": "verde",
+   "nome": "Calenor Silvanthir",
+   "nota": "elfa, mulher, de um mundo paralelo"
+  },
+  {
+   "aura": "amarela",
+   "nome": "Borin Stonefist",
+   "nota": "anão; machado pesado"
+  }
+ ],
+ "jogo": "Blood Song",
+ "motor": "Umbra25D Engine v1.1.0 (CMake declara 1.1.1, divergência registrada)",
+ "numeros": {
+  "cenarios": 10,
+  "cenarios_por_estagio": 2,
+  "chefoes": 16,
+  "estagios": 5,
+  "fases": 151,
+  "gifs_chefoes": 112,
+  "gifs_lacaios": 225,
+  "gifs_principais": 180,
+  "gifs_total": 517,
+  "herois": 5,
+  "lacaios": 45,
+  "lacaios_por_estagio": 9
+ },
+ "pilares": [
+  "Gravidade: Castlevania: Symphony of the Night (peso, pouso firme, sem flutuação)",
+  "Jogabilidade/combos: Shadow Hunter (muitas habilidades, muitas variáveis de golpe, combos longos)",
+  "Traço/design: 2XKO + Arcane sobre gótico desenhado à mão / Demon Slayer / dark cartoon, sem copiar identidade de LoL"
+ ],
+ "piso_ctest": {
+  "falhas": 0,
+  "nota": "após Prompt 3 (PR #15 umbra25d); só pode subir",
+  "total": 10987,
+  "umbra_descent_tests": 2129,
+  "umbra_tests": 8858
+ },
+ "plataformas": [
+  "Android",
+  "iOS",
+  "PC jogável"
+ ],
+ "portoes": {
+  "alaric_jogavel": [
+   {
+    "autor": false,
+    "feito": false,
+    "item": "Alaric move/ataca/combina no motor com ECS de verdade"
+   },
+   {
+    "autor": true,
+    "feito": false,
+    "item": "Playtest de feel: velocidade, peso, gravidade"
+   }
+  ],
+  "fatia_1_10": [
+   {
+    "autor": false,
+    "feito": false,
+    "item": "Fases 1–10 jogáveis com ensino gradual e Guardião na 10"
+   },
+   {
+    "autor": false,
+    "feito": false,
+    "item": "P95 em hardware real dentro do orçamento"
+   },
+   {
+    "autor": true,
+    "feito": false,
+    "item": "Portão de aceite da fatia"
+   },
+   {
+    "autor": true,
+    "feito": false,
+    "item": "Só depois do portão: escalar para o jogo inteiro"
+   }
+  ],
+  "marco0": [
+   {
+    "autor": false,
+    "feito": true,
+    "item": "Prompt 1 bootstrap aprovado, piso registrado"
+   },
+   {
+    "autor": false,
+    "feito": true,
+    "item": "Prompt 2 flipbook mergeado, 6 vértices/sprite"
+   },
+   {
+    "autor": false,
+    "feito": true,
+    "item": "Prompt 3 texto/UI/localização técnico"
+   },
+   {
+    "autor": true,
+    "feito": false,
+    "item": "Visual de menus/telas aprovado no critério de traço"
+   },
+   {
+    "autor": false,
+    "feito": false,
+    "item": "Prompt 4 spike mobile nos aparelhos de referência"
+   },
+   {
+    "autor": false,
+    "feito": false,
+    "item": "P95 ≤16,7 ms medido em hardware real"
+   }
+  ]
+ },
+ "regras_arte": [
+  "Fidelidade total à imagem aprovada; sem redesenho livre de design/cor/proporção",
+  "1 GIF por movimento casado ao controle; folha de 12 quadros; proporção travada; fundo transparente",
+  "Dano localizado onde o golpe acerta; grau de sangue estilizado escuro S0–S4",
+  "Sprite procedural do Copilot é proibido como arte final ou referência",
+  "Não gerar imagem nova quando o pedido é copiar a existente"
+ ],
+ "regras_conferir": [
+  {
+   "id": "chefoes-errado",
+   "msg": "Número de chefões diferente de 16",
+   "padrao": "\\b(?!16\\b)\\d+\\s*chef(ões|oes|es)\\b",
+   "severidade": "alta"
+  },
+  {
+   "id": "fases-errado",
+   "msg": "Número de fases diferente de 151 (fase 150 é o Drácula, não o total)",
+   "padrao": "\\b(?!151\\b)\\d+\\s*fases\\b",
+   "severidade": "alta"
+  },
+  {
+   "id": "lacaios-errado",
+   "msg": "Lacaios: são 45 no total, 9 por estágio",
+   "padrao": "\\b(?!45\\b|9\\b)\\d+\\s*lacaios\\b",
+   "severidade": "media"
+  },
+  {
+   "id": "motor-trocado",
+   "msg": "Motor é o Umbra25D; Godot/Unity foram substituídos",
+   "padrao": "(motor|engine|usar|migrar para|trocar para)\\s+(o\\s+)?(Godot|Unity)",
+   "severidade": "alta"
+  },
+  {
+   "id": "nome-antigo",
+   "msg": "Nome antigo/fora do cânone (heróis: Alaric, Roderick, Morgana, Calenor, Borin; Seraphina não entra)",
+   "padrao": "\\b(Libras|Anão Guerreiro|Seraphina)\\b",
+   "severidade": "media"
+  },
+  {
+   "id": "escala-sem-portao",
+   "msg": "Escala só depois do portão de aceite da fatia 1–10",
+   "padrao": "(produzir|implementar|gerar)\\s+(o jogo inteiro|todas as fases|os 5 estágios|em escala)",
+   "severidade": "alta"
+  },
+  {
+   "id": "placeholder-arte-final",
+   "msg": "Placeholder técnico não é arte aprovada; aprovação visual é do autor",
+   "padrao": "placeholder[^.\\n]*(arte final|aprovad[oa]|definitiv[oa])",
+   "severidade": "alta"
+  },
+  {
+   "id": "ui-literal",
+   "msg": "String literal de UI fora da localização por chave",
+   "padrao": "\"(BOSS|VICTORY|GAME OVER|PAUSED|COMBO|DODGE)\"",
+   "severidade": "media"
+  },
+  {
+   "id": "copilot-sprite",
+   "msg": "Sprite procedural do Copilot é proibido",
+   "padrao": "sprite[^.\\n]*Copilot[^.\\n]*(final|usar|aprovad)",
+   "severidade": "alta"
+  }
+ ],
+ "repos": {
+  "design": "Blvckbirdie/Symphony-of-Blood",
+  "motor": "Blvckbirdie/umbra25d"
+ },
+ "versao": 1,
+ "visual": {
+  "chapado_max": 0.8,
+  "contraste_min": 0.18,
+  "nota": "Limiares calibrados em 2026-12-25: menu quadrado sintético (contraste 0,12/textura 0,001/chapado 100%) reprova nos três; referência real pintada (0,30/0,023/72%) passa. Triagem apenas; veredito final de arte é do autor.",
+  "textura_min": 0.02
+ }
+}
