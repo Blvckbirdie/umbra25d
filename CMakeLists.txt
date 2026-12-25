@@ -35,6 +35,7 @@ add_library(umbra_engine STATIC
   src/audio/BgmStreamer.cpp
   src/platform/Window.cpp
   src/art/Art25D.cpp
+  src/art/Flipbook.cpp
   src/art/SkinnedAnimator.cpp
   src/art/Baker3Dto25D.cpp
   src/assets/GltfLoader.cpp
@@ -84,6 +85,25 @@ if(UNIX AND CMAKE_DL_LIBS)
   target_link_libraries(umbra_engine PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
+# Offline Flipbook 2D Converter (PNG sheet / preview GIF -> atlas + sidecar; never linked into game runtime)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/art/FlipbookConverter.cpp")
+  add_library(umbra_flipbook_converter STATIC
+    src/art/FlipbookConverter.cpp
+  )
+  target_link_libraries(umbra_flipbook_converter
+    PUBLIC
+      umbra::engine
+    PRIVATE
+      umbra_compiler_options
+      umbra_sanitizers
+  )
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/flipbook_tool/main.cpp")
+    add_executable(umbra_flipbook_tool apps/flipbook_tool/main.cpp)
+    target_link_libraries(umbra_flipbook_tool PRIVATE umbra_flipbook_converter)
+  endif()
+endif()
+
 # Sample hot-reloadable native gameplay module (.so/.dll/.dylib)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/modules/sample_game_module/SampleModule.cpp")
   add_library(umbra_sample_module SHARED
@@ -128,6 +148,9 @@ enable_testing()
 if(UMBRA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_main.cpp")
   add_executable(umbra_tests tests/test_main.cpp)
   target_link_libraries(umbra_tests PRIVATE umbra::engine)
+  if(TARGET umbra_flipbook_converter)
+    target_link_libraries(umbra_tests PRIVATE umbra_flipbook_converter)
+  endif()
   if(TARGET umbra_editor)
     target_link_libraries(umbra_tests PRIVATE umbra::editor)
     target_compile_definitions(umbra_tests PRIVATE UMBRA_HAS_EDITOR=1)
