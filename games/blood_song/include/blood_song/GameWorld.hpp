@@ -23,6 +23,8 @@ enum class GameMode : std::uint8_t {
 struct FrameInput {
     float move_x = 0.0f;         // -1..+1 analog movement
     bool jump_pressed = false;
+    bool jump_held = false;
+    bool jump_released = false;
     bool dodge_pressed = false;
     bool attack_pressed = false;
     bool dir_up = false;
@@ -35,13 +37,38 @@ struct FrameInput {
     bool pause_pressed = false;
 };
 
+/// Castlevania: Symphony of the Night physics profile @ 120 Hz.
+struct SotNPhysicsConfig {
+    float gravity_up = -36.0f;          // Firm ascent
+    float gravity_down = -54.0f;        // 1.50x heavier descent (eliminates floatiness)
+    float apex_vel_threshold = 1.2f;    // Apex hang band
+    float apex_gravity_mult = 0.72f;    // Short readable hang-time at apex
+    float terminal_vel = -18.5f;        // Fall clamp
+    float jump_impulse = 13.1f;         // ~2.39 m apex in 0.377 s (45 ticks)
+    float jump_cut_mult = 0.45f;        // Variable jump height when button released early
+    float double_jump_impulse = 11.8f;  // ~1.93 m crisp second jump
+    std::uint16_t coyote_ticks = 10u;       // 83.3 ms after leaving ground
+    std::uint16_t jump_buffer_ticks = 12u;  // 100.0 ms before landing
+    float ground_accel = 72.0f;         // Snappy start
+    float ground_decel = 96.0f;         // Crisp stop (no sliding)
+    float air_accel = 44.0f;
+    float air_decel = 24.0f;
+    float enemy_gravity_up = -36.0f;
+    float enemy_gravity_down = -46.0f;  // Slightly slower fall for rewarding air juggles
+};
+
 struct PlayerState {
     float x = 3.0f;
     float y = 0.0f;              // height above ground (meters)
     float vx = 0.0f;
     float vy = 0.0f;
     float facing = 1.0f;         // +1 right, -1 left
-    int jumps_used = 0;          // supports double-jump (Shadow Hunter feel)
+    bool on_ground = true;
+    int jumps_used = 0;          // supports double-jump (SotN Leap Stone feel)
+    std::uint16_t coyote_timer = 0u;
+    std::uint16_t jump_buffer_timer = 0u;
+    bool jump_cut_applied = false;
+    bool pending_jump_release = false;
 
     float hp = 100.0f;
     float max_hp = 100.0f;
@@ -50,16 +77,18 @@ struct PlayerState {
     std::uint32_t potions = 3u;
     std::uint32_t level = 1u;
 
-    // Dodge / dash with i-frames
+    // Dodge / backdash with i-frames and attack/jump cancel
     float dodge_timer = 0.0f;
+    float dodge_elapsed = 0.0f;
     float dodge_invuln_timer = 0.0f;
     float dodge_cd_timer = 0.0f;
 
-    // Attack / combo state
+    // Attack / multi-hit combo state (matches canonical ataques.json hits_contados)
     AttackKind active_attack = AttackKind::Neutro1;
     float attack_timer = 0.0f;
     float attack_duration = 0.0f;
-    bool attack_has_hit = false;
+    std::uint8_t attack_hits_total = 1u;
+    std::uint8_t attack_hits_done = 0u;
     std::uint8_t neutral_chain_step = 0u; // 0,1,2 -> N1,N2,N3
     float combo_timer = 0.0f;             // counts down from 1.6s
     std::uint32_t combo_count = 0u;
@@ -86,6 +115,7 @@ struct EnemyEntity {
     float vx = 0.0f;
     float vy = 0.0f;
     float facing = -1.0f;
+    std::uint8_t juggle_hits = 0u;
 
     float hp = 32.0f;
     float max_hp = 32.0f;
@@ -142,6 +172,7 @@ public:
 
     [[nodiscard]] GameMode mode() const noexcept { return mode_; }
     [[nodiscard]] const CanonicalCatalog& catalog() const noexcept { return catalog_; }
+    [[nodiscard]] const SotNPhysicsConfig& physics_config() const noexcept { return phys_; }
     [[nodiscard]] const PlayerState& player() const noexcept { return player_; }
     [[nodiscard]] const RoomState& room() const noexcept { return room_; }
     [[nodiscard]] const std::vector<EnemyEntity>& enemies() const noexcept { return enemies_; }
@@ -176,6 +207,7 @@ private:
     [[nodiscard]] std::uint32_t next_rng() noexcept;
 
     CanonicalCatalog catalog_{};
+    SotNPhysicsConfig phys_{};
     GameMode mode_ = GameMode::TitleMenu;
     std::uint32_t stage_number_ = 1u;
     std::uint32_t next_uid_ = 1u;

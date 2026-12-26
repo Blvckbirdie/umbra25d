@@ -6,8 +6,30 @@
 namespace blood_song {
 
 namespace {
-constexpr float kGravity = -28.0f;
 constexpr float kGroundFloorY = 0.0f;
+
+[[nodiscard]] float move_toward(float cur, float target, float max_delta) noexcept {
+    if (cur < target) return std::min(target, cur + max_delta);
+    if (cur > target) return std::max(target, cur - max_delta);
+    return target;
+}
+
+[[nodiscard]] std::uint8_t canonical_hit_count(AttackKind kind) noexcept {
+    switch (kind) {
+        case AttackKind::Slot1CorteGiratorio:     return 4u; // ataques.json: hits_contados=4
+        case AttackKind::Slot2InvestidaAprimorada: return 2u; // ataques.json: hits_contados=2
+        case AttackKind::Slot4Ultimate:            return 8u; // ataques.json: hits_contados=8
+        default:                                   return 1u;
+    }
+}
+
+[[nodiscard]] float compute_sotn_gravity(float vy, float g_up, float g_down, float apex_thresh, float apex_mult) noexcept {
+    if (std::fabs(vy) <= apex_thresh) {
+        return g_up * apex_mult;
+    }
+    return (vy > 0.0f) ? g_up : g_down;
+}
+
 } // namespace
 
 GameWorld::GameWorld(CanonicalCatalog catalog)
@@ -32,11 +54,13 @@ void GameWorld::start_stage(std::uint32_t stage_number) {
     player_.max_hp = catalog_.alaric.hp_max;
     player_.hp = player_.max_hp;
     player_.max_aura = catalog_.alaric.aura_max;
-    player_.aura = (stage_number_ >= 8u) ? 100.0f : 35.0f; // Ready to demo Ultimate on stage 8+
+    player_.aura = (stage_number_ >= 8u) ? 100.0f : 35.0f;
     player_.potions = 3u;
     player_.level = stage_number_;
     player_.x = 2.6f;
     player_.y = 0.0f;
+    player_.on_ground = true;
+    player_.coyote_timer = phys_.coyote_ticks;
 
     elapsed_s_ = 0.0f;
     hitstop_timer_ = 0.0f;
@@ -129,7 +153,11 @@ void GameWorld::emit_damage_number(float world_x, float world_y, std::int32_t dm
 }
 
 void GameWorld::try_start_attack(const FrameInput& input) {
-    if (player_.is_attacking() || player_.is_dodging()) {
+    if (player_.is_attacking()) {
+        return;
+    }
+    // Allow SotN dash/dodge attack-cancel after tick 4 (~33 ms)
+    if (player_.is_dodging() && player_.dodge_elapsed < (4.0f * kSimFixedDt)) {
         return;
     }
 
@@ -143,21 +171,24 @@ void GameWorld::try_start_attack(const FrameInput& input) {
             if (player_.slot_cd[si] > 0.0f) return false;
             player_.slot_cd[si] = atk.cooldown_s;
         }
+        player_.dodge_timer = 0.0f; // cancel dodge cleanly
         player_.aura = std::max(0.0f, player_.aura - atk.aura_cost);
         player_.active_attack = kind;
         player_.attack_duration = atk.duration_s;
         player_.attack_timer = atk.duration_s;
-        player_.attack_has_hit = false;
+        player_.attack_hits_total = canonical_hit_count(kind);
+        player_.attack_hits_done = 0u;
 
-        // Forward dash/lunge momentum (Shadow Hunter feel)
+        // Forward lunge / launcher / slam momentum (Shadow Hunter + SotN sync)
         if (kind == AttackKind::FrenteInvestida) {
             player_.vx = player_.facing * 9.8f;
         } else if (kind == AttackKind::Slot2InvestidaAprimorada) {
             player_.vx = player_.facing * 14.5f;
         } else if (kind == AttackKind::CimaLancador) {
-            player_.vy = std::max(player_.vy, 8.2f);
+            player_.vy = std::max(player_.vy, 12.4f); // synced with enemy launcher vy=12.8f
+            player_.on_ground = false;
         } else if (kind == AttackKind::BaixoEsmagamento && player_.y > 0.1f) {
-            player_.vy = -16.5f;
+            player_.vy = phys_.terminal_vel; // -18.5 m/s immediate slam
         } else if (kind == AttackKind::Slot3ProjetilVermelho) {
             projectiles_.push_back(BloodProjectile{
                 player_.x + player_.facing * 1.1f,
@@ -174,7 +205,7 @@ void GameWorld::try_start_attack(const FrameInput& input) {
                 player_.x + player_.facing * 1.2f,
                 0.9f,
                 player_.facing * 18.0f,
-                atk.damage * 0.65f,
+                atk.damage * 0.25f,
                 0.9f,
                 true,
                 true,
@@ -213,15 +244,20 @@ void GameWorld::try_start_attack(const FrameInput& input) {
 }
 
 void GameWorld::resolve_player_attack_hits() {
-    if (!player_.is_attacking() || player_.attack_has_hit) {
+    if (!player_.is_attacking() || player_.attack_hits_done >= player_.attack_hits_total) {
         return;
     }
     const float elapsed = player_.attack_duration - player_.attack_timer;
-    if (elapsed < player_.attack_duration * 0.22f) {
+    const float start_frac = 0.14f;
+    const float span_frac = 0.72f;
+    const float next_frac = start_frac + span_frac * (static_cast<float>(player_.attack_hits_done) / static_cast<float>(std::max<std::uint8_t>(1u, player_.attack_hits_total)));
+    if (elapsed < player_.attack_duration * next_frac) {
         return;
     }
-    player_.attack_has_hit = true;
+
+    player_.attack_hits_done++;
     const AttackSpec& atk = catalog_.attack(player_.active_attack);
+    const float per_hit_damage = atk.damage / static_cast<float>(std::max<std::uint8_t>(1u, player_.attack_hits_total));
     bool hit_any = false;
 
     for (auto& e : enemies_) {
@@ -230,27 +266,30 @@ void GameWorld::resolve_player_attack_hits() {
         const bool in_front = (player_.active_attack == AttackKind::Slot1CorteGiratorio ||
                                player_.active_attack == AttackKind::Slot4Ultimate ||
                                dx * player_.facing >= -0.6f);
-        if (!in_front || std::fabs(dx) > atk.range_m || std::fabs(e.y - player_.y) > 2.6f) {
+        if (!in_front || std::fabs(dx) > atk.range_m || std::fabs(e.y - player_.y) > 2.8f) {
             continue;
         }
         const bool is_crit = (next_rng() % 100u) < ((atk.kind == AttackKind::Neutro3 || atk.kind >= AttackKind::Slot1CorteGiratorio) ? 35u : 18u);
-        const float dmg = atk.damage * (is_crit ? 1.65f : 1.0f);
+        const float dmg = per_hit_damage * (is_crit ? 1.65f : 1.0f);
         e.hp -= dmg;
         e.hurt_timer = 0.20f;
         e.telegraph_timer = 0.0f;
 
-        // Air juggle & knockback physics
+        // Air juggle & SotN knockback physics with gravity scaling (prevents infinite lock)
         const float kb_dir = (dx >= 0.0f) ? 1.0f : -1.0f;
-        e.vx = kb_dir * (e.is_boss ? 1.4f : 5.2f);
+        e.vx = kb_dir * (e.is_boss ? 1.4f : 4.8f);
         if (atk.kind == AttackKind::CimaLancador && !e.is_boss) {
-            e.vy = 11.4f;
+            e.vy = 12.8f;
+            e.juggle_hits = 1u;
         } else if (atk.kind == AttackKind::BaixoEsmagamento && !e.is_boss) {
-            e.vy = -8.0f;
+            e.vy = -12.0f;
         } else if (e.y > 0.1f && !e.is_boss) {
-            e.vy = std::max(e.vy, 5.2f); // keep airborne during air juggle!
+            const float juggle_floor = std::max(0.0f, 6.2f - 0.85f * static_cast<float>(std::min<std::uint8_t>(e.juggle_hits, 5u)));
+            e.vy = std::max(e.vy, juggle_floor);
+            e.juggle_hits = static_cast<std::uint8_t>(std::min<int>(e.juggle_hits + 1, 10));
         }
 
-        emit_damage_number(e.x, e.y + 0.6f, static_cast<std::int32_t>(std::round(dmg)), is_crit);
+        emit_damage_number(e.x, e.y + 0.6f, static_cast<std::int32_t>(std::max(1.0f, std::round(dmg))), is_crit);
         player_.combo_count++;
         player_.best_combo = std::max(player_.best_combo, player_.combo_count);
         player_.combo_timer = catalog_.alaric.combo_window_s;
@@ -258,7 +297,8 @@ void GameWorld::resolve_player_attack_hits() {
         hit_any = true;
 
         const bool is_basic = (atk.kind <= AttackKind::Neutro3);
-        const float gain = is_basic ? catalog_.alaric.aura_on_basic_hit : catalog_.alaric.aura_on_dir_hit;
+        const float gain = (is_basic ? catalog_.alaric.aura_on_basic_hit : catalog_.alaric.aura_on_dir_hit) /
+                           static_cast<float>(std::max<std::uint8_t>(1u, player_.attack_hits_total));
         player_.aura = std::min(player_.max_aura, player_.aura + gain);
 
         if (e.hp <= 0.0f) {
@@ -270,7 +310,11 @@ void GameWorld::resolve_player_attack_hits() {
     }
 
     if (hit_any) {
-        hitstop_timer_ = std::max(hitstop_timer_, atk.hitstop_s);
+        // Micro-lift when landing aerial hits (Shadow Hunter / SotN feel)
+        if (!player_.on_ground && player_.vy < 3.8f) {
+            player_.vy = 3.8f;
+        }
+        hitstop_timer_ = std::max(hitstop_timer_, atk.hitstop_s * 0.65f);
         screen_shake_ = std::max(screen_shake_, (atk.kind >= AttackKind::Slot1CorteGiratorio) ? 0.55f : 0.22f);
     }
 }
@@ -284,15 +328,20 @@ void GameWorld::update_enemies(float dt) {
     for (auto& e : enemies_) {
         if (!e.alive) continue;
         e.hurt_timer = std::max(0.0f, e.hurt_timer - dt);
+
+        // Crisp linear friction (ground 26 m/s², air 8 m/s²)
+        const float decel = (e.y <= kGroundFloorY) ? 26.0f : 8.0f;
+        e.vx = move_toward(e.vx, 0.0f, decel * dt);
         e.x = std::clamp(e.x + e.vx * dt, room_.room_min_x + 0.8f, room_.room_max_x - 0.8f);
-        e.vx *= std::exp(-7.5f * dt);
 
         if (e.y > kGroundFloorY || e.vy > 0.0f) {
-            e.vy += kGravity * dt;
+            const float g = compute_sotn_gravity(e.vy, phys_.enemy_gravity_up, phys_.enemy_gravity_down, phys_.apex_vel_threshold, phys_.apex_gravity_mult);
+            e.vy = std::max(phys_.terminal_vel, e.vy + g * dt);
             e.y += e.vy * dt;
             if (e.y <= kGroundFloorY) {
                 e.y = kGroundFloorY;
                 e.vy = 0.0f;
+                e.juggle_hits = 0u;
             }
         }
 
@@ -324,12 +373,15 @@ void GameWorld::update_enemies(float dt) {
         if (e.telegraph_timer > 0.0f) {
             e.telegraph_timer -= dt;
             if (e.telegraph_timer <= 0.0f) {
-                // Strike resolves!
                 if (dist <= (e.is_boss ? 3.2f : 1.9f) && std::fabs(player_.y - e.y) <= 1.6f && !player_.is_invulnerable()) {
                     const float dmg = e.is_boss ? (e.boss_phase == 3u ? 18.0f : 12.0f) : 8.0f;
                     player_.hp = std::max(0.0f, player_.hp - dmg);
                     player_.aura = std::min(player_.max_aura, player_.aura + catalog_.alaric.aura_on_hurt);
                     player_.hurt_flash_ticks = 18u;
+                    // SotN knockback arc on hurt
+                    player_.vx = -player_.facing * 4.8f;
+                    player_.vy = 5.4f;
+                    player_.on_ground = false;
                     screen_shake_ = std::max(screen_shake_, 0.45f);
                     if (player_.hp <= 0.0f) {
                         mode_ = GameMode::GameOver;
@@ -435,6 +487,14 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
         return;
     }
 
+    // Preserve jump_pressed & jump_released even during hit-stop!
+    if (input.jump_pressed) {
+        player_.jump_buffer_timer = phys_.jump_buffer_ticks;
+    }
+    if (input.jump_released) {
+        player_.pending_jump_release = true;
+    }
+
     elapsed_s_ += dt_sec;
     stage_banner_timer_ = std::max(0.0f, stage_banner_timer_ - dt_sec);
     screen_shake_ = std::max(0.0f, screen_shake_ - dt_sec * 3.5f);
@@ -450,6 +510,8 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
     player_.dodge_cd_timer = std::max(0.0f, player_.dodge_cd_timer - dt_sec);
     player_.dodge_invuln_timer = std::max(0.0f, player_.dodge_invuln_timer - dt_sec);
     if (player_.hurt_flash_ticks > 0u) player_.hurt_flash_ticks--;
+    if (player_.coyote_timer > 0u) player_.coyote_timer--;
+    if (player_.jump_buffer_timer > 0u) player_.jump_buffer_timer--;
 
     if (player_.combo_timer > 0.0f) {
         player_.combo_timer -= dt_sec;
@@ -465,9 +527,10 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
         player_.hp = std::min(player_.max_hp, player_.hp + std::max(catalog_.alaric.potion_minor_hp, player_.max_hp * catalog_.alaric.potion_minor_pct));
     }
 
-    // Dodge / dash with i-frames
+    // Dodge / dash with i-frames (cancels attack cleanly)
     if (input.dodge_pressed && player_.dodge_cd_timer <= 0.0f && !player_.is_dodging()) {
         player_.dodge_timer = catalog_.alaric.dodge_duration_s;
+        player_.dodge_elapsed = 0.0f;
         player_.dodge_invuln_timer = catalog_.alaric.dodge_invuln_s;
         player_.dodge_cd_timer = catalog_.alaric.dodge_cooldown_s;
         const float dir = (std::fabs(input.move_x) > 0.1f) ? (input.move_x > 0.0f ? 1.0f : -1.0f) : player_.facing;
@@ -476,37 +539,73 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
         player_.attack_timer = 0.0f;
     }
 
-    // Movement & double-jump
+    // Movement & SotN crisp linear accel/decel
     if (player_.is_dodging()) {
         player_.dodge_timer -= dt_sec;
+        player_.dodge_elapsed += dt_sec;
+        try_start_attack(input); // attack-cancel out of dodge after tick 4
     } else if (player_.is_attacking()) {
         player_.attack_timer -= dt_sec;
-        player_.vx *= std::exp(-8.0f * dt_sec);
+        player_.vx = move_toward(player_.vx, 0.0f, (player_.on_ground ? phys_.ground_decel * 0.55f : phys_.air_decel) * dt_sec);
         resolve_player_attack_hits();
     } else {
+        const float accel = player_.on_ground ? phys_.ground_accel : phys_.air_accel;
+        const float decel = player_.on_ground ? phys_.ground_decel : phys_.air_decel;
         if (std::fabs(input.move_x) > 0.08f) {
             player_.facing = (input.move_x > 0.0f) ? 1.0f : -1.0f;
-            player_.vx = input.move_x * catalog_.alaric.run_speed_ms;
+            player_.vx = move_toward(player_.vx, input.move_x * catalog_.alaric.run_speed_ms, accel * dt_sec);
         } else {
-            player_.vx *= std::exp(-16.0f * dt_sec);
+            player_.vx = move_toward(player_.vx, 0.0f, decel * dt_sec);
         }
         try_start_attack(input);
     }
 
-    if (input.jump_pressed && player_.jumps_used < 2) {
-        player_.jumps_used++;
-        player_.vy = 11.8f; // crisp ~2.4m jump apex
+    // SotN jump with coyote time, jump buffer, jump-cancel out of dodge/attack, and double jump
+    if (player_.jump_buffer_timer > 0u) {
+        if (player_.on_ground || player_.coyote_timer > 0u) {
+            player_.vy = phys_.jump_impulse;
+            player_.on_ground = false;
+            player_.coyote_timer = 0u;
+            player_.jump_buffer_timer = 0u;
+            player_.jumps_used = 1;
+            player_.jump_cut_applied = false;
+            player_.dodge_timer = 0.0f; // dash-jump keeps momentum!
+            player_.attack_timer = 0.0f;
+        } else if (player_.jumps_used < 2) {
+            player_.vy = phys_.double_jump_impulse;
+            player_.jump_buffer_timer = 0u;
+            player_.jumps_used = 2;
+            player_.jump_cut_applied = false;
+            player_.dodge_timer = 0.0f;
+            player_.attack_timer = 0.0f;
+        }
     }
 
+    // Variable jump height cut (release jump early -> short hop!)
+    if (player_.pending_jump_release) {
+        player_.pending_jump_release = false;
+        if (!player_.on_ground && player_.vy > 0.0f && !player_.jump_cut_applied) {
+            player_.vy *= phys_.jump_cut_mult;
+            player_.jump_cut_applied = true;
+        }
+    }
+
+    // Integrate X & asymmetric SotN gravity on Y
     player_.x = std::clamp(player_.x + player_.vx * dt_sec, room_.room_min_x + 0.8f, room_.room_max_x - 0.8f);
-    if (player_.y > kGroundFloorY || player_.vy > 0.0f) {
-        player_.vy += kGravity * dt_sec;
+    if (!player_.on_ground || player_.vy > 0.0f) {
+        const float g = compute_sotn_gravity(player_.vy, phys_.gravity_up, phys_.gravity_down, phys_.apex_vel_threshold, phys_.apex_gravity_mult);
+        player_.vy = std::max(phys_.terminal_vel, player_.vy + g * dt_sec);
         player_.y += player_.vy * dt_sec;
         if (player_.y <= kGroundFloorY) {
             player_.y = kGroundFloorY;
             player_.vy = 0.0f;
+            player_.on_ground = true;
             player_.jumps_used = 0;
+            player_.coyote_timer = phys_.coyote_ticks;
+            player_.jump_cut_applied = false;
         }
+    } else {
+        player_.coyote_timer = phys_.coyote_ticks;
     }
 
     // Smooth camera follow clamped inside room

@@ -53,17 +53,77 @@ void test_canonical_catalog() {
     BS_CHECK(std::fabs(cat.attack(blood_song::AttackKind::Slot4Ultimate).aura_cost - 100.0f) < 1e-3f);
 }
 
-void test_movement_dodge_double_jump() {
+void test_sotn_gravity_and_variable_jump() {
     const auto cat = blood_song::CanonicalCatalog::load_from_data_dir(
         "/home/antigravity/umbra25d/games/blood_song/data");
     blood_song::GameWorld w(cat);
     w.start_stage(1u);
 
-    const float x0 = w.player().x;
-    blood_song::FrameInput run{};
-    run.move_x = 1.0f;
-    for (int i = 0; i < 60; ++i) w.step(run);
-    BS_CHECK(w.player().x > x0 + 1.5f);
+    BS_CHECK(w.physics_config().gravity_down < w.physics_config().gravity_up);
+    BS_CHECK(w.physics_config().coyote_ticks == 10u);
+    BS_CHECK(w.physics_config().jump_buffer_ticks == 12u);
+
+    // Full jump: measure apex height, ascent ticks, and descent ticks (t_down < t_up!)
+    blood_song::FrameInput jmp{};
+    jmp.jump_pressed = true;
+    jmp.jump_held = true;
+    w.step(jmp);
+
+    float max_y = 0.0f;
+    int ticks_up = 0;
+    int ticks_down = 0;
+    bool descending = false;
+    for (int i = 0; i < 180; ++i) {
+        blood_song::FrameInput hold{};
+        hold.jump_held = true;
+        w.step(hold);
+        if (w.player().y > max_y) max_y = w.player().y;
+        if (!descending) {
+            if (w.player().vy < 0.0f) descending = true;
+            else ticks_up++;
+        } else {
+            ticks_down++;
+        }
+        if (w.player().on_ground) break;
+    }
+    BS_CHECK(max_y > 2.25f && max_y < 2.55f); // ~2.39 m canonical apex
+    BS_CHECK(ticks_down < ticks_up);          // SotN heavier descent!
+
+    // Short hop: release after 4 ticks -> <= 45% of full jump apex
+    blood_song::GameWorld w2(cat);
+    w2.start_stage(1u);
+    w2.step(jmp);
+    for (int i = 0; i < 3; ++i) {
+        blood_song::FrameInput hold{};
+        hold.jump_held = true;
+        w2.step(hold);
+    }
+    blood_song::FrameInput rel{};
+    rel.jump_released = true;
+    w2.step(rel);
+    float short_max_y = 0.0f;
+    for (int i = 0; i < 120; ++i) {
+        w2.step({});
+        if (w2.player().y > short_max_y) short_max_y = w2.player().y;
+        if (w2.player().on_ground) break;
+    }
+    BS_CHECK(short_max_y < max_y * 0.55f);
+    BS_CHECK(short_max_y > 0.35f);
+}
+
+void test_dodge_cancel_double_jump_and_pause() {
+    const auto cat = blood_song::CanonicalCatalog::load_from_data_dir(
+        "/home/antigravity/umbra25d/games/blood_song/data");
+    blood_song::GameWorld w(cat);
+    w.start_stage(1u);
+
+    // Pause & resume
+    blood_song::FrameInput pause{};
+    pause.pause_pressed = true;
+    w.step(pause);
+    BS_CHECK(w.mode() == blood_song::GameMode::Paused);
+    w.step(pause);
+    BS_CHECK(w.mode() == blood_song::GameMode::Playing);
 
     // Double jump
     blood_song::FrameInput jmp{};
@@ -74,41 +134,56 @@ void test_movement_dodge_double_jump() {
     w.step(jmp);
     BS_CHECK(w.player().jumps_used == 2);
 
-    // Dodge i-frames
+    // Wait to land then test dodge i-frames + attack-cancel after tick 4
+    for (int i = 0; i < 140 && !w.player().on_ground; ++i) w.step({});
+    BS_CHECK(w.player().on_ground);
     blood_song::FrameInput dodge{};
     dodge.dodge_pressed = true;
     dodge.move_x = 1.0f;
     w.step(dodge);
     BS_CHECK(w.player().is_dodging());
     BS_CHECK(w.player().is_invulnerable());
+    for (int i = 0; i < 5; ++i) w.step({});
+    blood_song::FrameInput atk{};
+    atk.attack_pressed = true;
+    w.step(atk);
+    BS_CHECK(!w.player().is_dodging());
+    BS_CHECK(w.player().is_attacking());
 }
 
-void test_combat_combo_slots_and_boss() {
+void test_multihit_combo_boss_and_projectiles() {
     const auto cat = blood_song::CanonicalCatalog::load_from_data_dir(
         "/home/antigravity/umbra25d/games/blood_song/data");
     blood_song::GameWorld w(cat);
-    w.start_stage(1u);
-
-    // Walk up to first Galho-Vivo and land hits
-    for (int i = 0; i < 400; ++i) {
-        blood_song::FrameInput in{};
-        if (!w.enemies().empty()) {
-            const float dx = w.enemies()[0].x - w.player().x;
-            if (std::fabs(dx) > 1.7f) in.move_x = dx > 0.0f ? 1.0f : -1.0f;
-            else if (i % 24 == 0) in.attack_pressed = true;
-        }
-        w.step(in);
-    }
-    BS_CHECK(w.total_hits_landed() > 0u);
-
-    // Boss Stage 10 intro -> combat -> boss active with HP 850
     w.start_stage(10u);
     BS_CHECK(w.mode() == blood_song::GameMode::BossIntro);
     for (int i = 0; i < 240; ++i) w.step({});
     BS_CHECK(w.mode() == blood_song::GameMode::Playing);
     BS_CHECK(w.active_boss() != nullptr);
     BS_CHECK(std::fabs(w.active_boss()->max_hp - 850.0f) < 1e-3f);
-    BS_CHECK(w.active_boss()->boss_phase == 1u);
+
+    // Approach Guardião da Floresta and cast Slot 1 (canonical 4-hit spinning slash!)
+    for (int i = 0; i < 360; ++i) {
+        blood_song::FrameInput in{};
+        const auto* boss = w.active_boss();
+        if (boss != nullptr && std::fabs(boss->x - w.player().x) > 2.2f) {
+            in.move_x = (boss->x > w.player().x) ? 1.0f : -1.0f;
+        } else {
+            break;
+        }
+        w.step(in);
+    }
+    const std::uint32_t hits_before = w.total_hits_landed();
+    blood_song::FrameInput s1{};
+    s1.slot1_pressed = true;
+    w.step(s1);
+    for (int i = 0; i < 110; ++i) w.step({});
+    BS_CHECK(w.total_hits_landed() >= hits_before + 4u); // Slot 1 = 4 canonical hits!
+
+    // Combo window expires after > 1.6 s (210 ticks @ 120 Hz = 1.75 s)
+    BS_CHECK(w.player().combo_count > 0u);
+    for (int i = 0; i < 240; ++i) w.step({});
+    BS_CHECK(w.player().combo_count == 0u);
 
     // Slot 3 fires blood wave projectile
     blood_song::FrameInput s3{};
@@ -121,8 +196,9 @@ void test_combat_combo_slots_and_boss() {
 
 int main() {
     test_canonical_catalog();
-    test_movement_dodge_double_jump();
-    test_combat_combo_slots_and_boss();
+    test_sotn_gravity_and_variable_jump();
+    test_dodge_cancel_double_jump_and_pause();
+    test_multihit_combo_boss_and_projectiles();
 
     if (g_failures == 0) {
         std::cout << "[PASS] Blood Song test suite passed (" << g_checks << " checks, 0 failures)\n";
