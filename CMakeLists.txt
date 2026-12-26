@@ -227,6 +227,38 @@ if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/umbra_descent/
   endif()
 endif()
 
+# Game Project: Blood Song (Symphony-of-Blood canonical characters + Shadow Hunter: Lost World 120 Hz gameplay)
+if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/blood_song/src/CanonicalData.cpp")
+  add_library(blood_song_core STATIC
+    games/blood_song/src/CanonicalData.cpp
+    games/blood_song/src/GameWorld.cpp
+    games/blood_song/src/AudioEngine.cpp
+    games/blood_song/src/Renderer.cpp
+  )
+  target_include_directories(blood_song_core
+    PUBLIC
+      "${CMAKE_CURRENT_SOURCE_DIR}/games/blood_song/include"
+  )
+  target_link_libraries(blood_song_core
+    PUBLIC
+      umbra::engine
+    PRIVATE
+      umbra_compiler_options
+      umbra_sanitizers
+  )
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/blood_song/src/main.cpp")
+    add_executable(blood_song games/blood_song/src/main.cpp)
+    target_link_libraries(blood_song PRIVATE blood_song_core)
+  endif()
+
+  if(UMBRA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/blood_song/tests/blood_song_tests.cpp")
+    add_executable(blood_song_tests games/blood_song/tests/blood_song_tests.cpp)
+    target_link_libraries(blood_song_tests PRIVATE blood_song_core)
+    add_test(NAME blood_song_tests COMMAND blood_song_tests)
+  endif()
+endif()
+
 # Configuration summary
 message(STATUS "========================================")
 message(STATUS "Umbra25D ${PROJECT_VERSION} Configuration")

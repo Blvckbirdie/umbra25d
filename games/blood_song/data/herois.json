@@ -1,0 +1,30 @@
+{
+  "registros": [
+    {
+      "altura_pulo_m": 2.4,
+      "aura_ao_morrer": 50.0,
+      "aura_ao_receber_dano": 2.0,
+      "aura_max": 100.0,
+      "aura_por_golpe_basico": 3.0,
+      "aura_por_golpe_direcional": 4.0,
+      "cor_aura": "vermelha",
+      "esquiva_cooldown_s": 0.65,
+      "esquiva_distancia_m": 3.2,
+      "esquiva_duracao_s": 0.28,
+      "esquiva_invulneravel_s": 0.22,
+      "hp_max": 100.0,
+      "id": "alaric",
+      "janela_combo_s": 1.6,
+      "jogavel_fatia_vertical": true,
+      "nome_exibicao": "Alaric von Kreiger",
+      "pocao_cura_maior_pct": 0.7,
+      "pocao_cura_menor_hp": 35.0,
+      "pocao_cura_menor_pct": 0.35,
+      "status": "completo",
+      "tempo_apice_pulo_s": 0.38,
+      "velocidade_corrida_ms": 5.2
+    }
+  ],
+  "schema_version": 1,
+  "tabela": "herois"
+}

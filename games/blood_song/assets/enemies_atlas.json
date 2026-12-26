@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "atlas_width": 1024,
+  "atlas_height": 512,
+  "regions": {
+    "galho_vivo": {
+      "x": 8,
+      "y": 24,
+      "w": 290,
+      "h": 480
+    },
+    "sapo_gigante_venenoso": {
+      "x": 310,
+      "y": 184,
+      "w": 310,
+      "h": 320
+    },
+    "guardiao_da_floresta": {
+      "x": 626,
+      "y": 8,
+      "w": 390,
+      "h": 496
+    }
+  }
+}
