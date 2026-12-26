@@ -1,3 +1,4 @@
+#include "blood_song/AudioEngine.hpp"
 #include "blood_song/CanonicalData.hpp"
 #include "blood_song/GameWorld.hpp"
 #include "blood_song/Renderer.hpp"
@@ -42,6 +43,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    blood_song::BloodSongAudio audio{};
+    (void)audio.init(headless_demo || std::getenv("DISPLAY") == nullptr);
+
     if (headless_demo || std::getenv("DISPLAY") == nullptr) {
         auto vk = umbra::rhi::create_vulkan_backend(1920u, 1080u);
         if (!vk) {
@@ -61,15 +65,14 @@ int main(int argc, char** argv) {
             (void)vk->save_ppm(dump_dir + "/bs_title.ppm");
         }
 
-        // 2. Play Stage 1 (or requested stage) at real 120 Hz ticks with Shadow Hunter bot
+        // 2. Play Stage 1 (or requested stage) at real 120 Hz ticks with Shadow Hunter + SotN bot
         world.start_stage(start_stage);
         int saved_frame = 0;
-        const int total_ticks = 600; // 5.0 seconds of real 120 Hz combat
+        const int total_ticks = 600;
         for (int tick = 0; tick < total_ticks; ++tick) {
             blood_song::FrameInput in{};
             const auto& p = world.player();
 
-            // Find closest alive enemy
             const blood_song::EnemyEntity* target = nullptr;
             float best_dx = 1e9f;
             for (const auto& e : world.enemies()) {
@@ -103,6 +106,7 @@ int main(int argc, char** argv) {
             }
 
             world.step(in, blood_song::kSimFixedDt);
+            audio.dispatch(world.audio_events(), world.player().x, world.camera_x());
 
             if (do_dump && (tick % 25 == 0) && saved_frame < 24) {
                 umbra::rhi::RenderScene25D sc{};
@@ -113,9 +117,12 @@ int main(int argc, char** argv) {
                 (void)vk->save_ppm(dump_dir + fname);
             }
         }
+        audio.pump_deterministic(512u);
 
         std::cout << "[blood_song] Stage " << start_stage
                   << " (" << world.current_stage_spec().display_name << ")"
+                  << " enemy_atlas=" << (renderer.has_enemy_atlas() ? "yes" : "no")
+                  << " sfx_fired=" << audio.sfx_played_count()
                   << " ticks=" << total_ticks
                   << " hits=" << world.total_hits_landed()
                   << " kills=" << world.kills_total()
@@ -124,24 +131,40 @@ int main(int argc, char** argv) {
                   << " hp=" << world.player().hp << "/" << world.player().max_hp
                   << " aura=" << world.player().aura << "\n";
 
-        // 3. Also demo Stage 10 Boss Fight (Guardião da Floresta) if requested dump
         if (do_dump) {
+            // Capture Stage 2 (Sapo-Gigante Venenoso + poison spit)
+            world.start_stage(2u);
+            for (int tick = 0; tick < 300; ++tick) {
+                blood_song::FrameInput in{};
+                if (tick == 120) in.dodge_pressed = true;
+                world.step(in, blood_song::kSimFixedDt);
+            }
+            {
+                umbra::rhi::RenderScene25D sc{};
+                renderer.render_frame(world, sc, 1920u, 1080u, true);
+                vk->render_frame(sc);
+                (void)vk->save_ppm(dump_dir + "/bs_stage2_sapo.ppm");
+            }
+
+            // Capture Stage 10 Boss (Guardião da Floresta dedicated art!)
             world.start_stage(10u);
-            for (int tick = 0; tick < 240; ++tick) {
+            for (int tick = 0; tick < 320; ++tick) {
                 blood_song::FrameInput in{};
                 const auto* boss = world.active_boss();
                 if (boss != nullptr) {
                     const float dx = boss->x - world.player().x;
-                    if (std::fabs(dx) > 2.2f) in.move_x = (dx > 0.0f) ? 1.0f : -1.0f;
+                    if (std::fabs(dx) > 2.4f) in.move_x = (dx > 0.0f) ? 1.0f : -1.0f;
                     else if (tick % 28 == 0) in.attack_pressed = true;
-                    if (tick == 120) in.slot3_pressed = true;
+                    if (tick == 240) in.slot3_pressed = true;
                 }
                 world.step(in, blood_song::kSimFixedDt);
             }
-            umbra::rhi::RenderScene25D sc{};
-            renderer.render_frame(world, sc, 1920u, 1080u, true);
-            vk->render_frame(sc);
-            (void)vk->save_ppm(dump_dir + "/bs_boss_stage10.ppm");
+            {
+                umbra::rhi::RenderScene25D sc{};
+                renderer.render_frame(world, sc, 1920u, 1080u, true);
+                vk->render_frame(sc);
+                (void)vk->save_ppm(dump_dir + "/bs_boss_stage10.ppm");
+            }
         }
         return 0;
     }

@@ -26,8 +26,14 @@ void main() {
         color_hdr = vTint.rgb * (0.55 + 1.15 * luma);
     } else {
         if (rim_strength > 0.01) {
-            float edge_lift = clamp(1.0 - texel.a, 0.0, 1.0);
-            color_hdr += vTint.rgb * (edge_lift * rim_strength * 0.35);
+            vec2 texel_step = vec2(1.0) / max(vec2(textureSize(uAtlasTex, 0)), vec2(1.0));
+            float a_l = texture(uAtlasTex, vUv + vec2(-texel_step.x * 2.0, 0.0)).a;
+            float a_r = texture(uAtlasTex, vUv + vec2( texel_step.x * 2.0, 0.0)).a;
+            float a_u = texture(uAtlasTex, vUv + vec2(0.0, -texel_step.y * 2.0)).a;
+            float a_d = texture(uAtlasTex, vUv + vec2(0.0,  texel_step.y * 2.0)).a;
+            float silhouette_edge = clamp(1.0 - min(min(a_l, a_r), min(a_u, a_d)), 0.0, 1.0);
+            float top_bias = clamp(0.65 + (a_d - a_u) * 0.45, 0.30, 1.25);
+            color_hdr += mix(vTint.rgb, vec3(1.0, 0.92, 0.85), 0.30) * (silhouette_edge * top_bias * rim_strength * 0.55);
         }
         if (hit_flash > 0.001) {
             color_hdr = mix(color_hdr, vec3(1.0, 0.94, 0.85), hit_flash * 0.85);

@@ -2469,7 +2469,7 @@ struct VulkanWindowRenderer::Impl {
                 sv.tint[3] = tint.w;
                 sv.extra[0] = hit_flash;
                 sv.extra[1] = is_ghost;
-                sv.extra[2] = rim_strength;
+                sv.extra[2] = (cmd.z_layer >= 7.0f) ? 0.0f : rim_strength;
                 sv.extra[3] = 0.0f;
                 return sv;
             };

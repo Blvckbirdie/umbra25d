@@ -12,8 +12,8 @@ layout(push_constant) uniform TonemapPushConstants {
 } pc;
 
 vec3 extract_bright(vec3 c) {
-    const float kThreshold = 0.85;
-    const float kKnee = 0.35;
+    const float kThreshold = 1.05;
+    const float kKnee = 0.30;
     float br = max(c.r, max(c.g, c.b));
     if (br <= kThreshold - kKnee) {
         return vec3(0.0);
