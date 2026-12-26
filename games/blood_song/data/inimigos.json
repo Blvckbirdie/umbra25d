@@ -1,0 +1,95 @@
+{
+  "registros": [
+    {
+      "arquetipo": "tank",
+      "aura_recompensa": 8.0,
+      "cooldown_ataque_s": 2.8,
+      "estagio": 1,
+      "fase_introducao": 7,
+      "hp_max": 110.0,
+      "id": "cascudo_apodrecido",
+      "nome_exibicao": "Cascudo Apodrecido",
+      "peso_pressao": 2,
+      "status": "completo",
+      "velocidade_ms": 1.6
+    },
+    {
+      "arquetipo": "support",
+      "aura_recompensa": 8.0,
+      "cooldown_ataque_s": 4.0,
+      "estagio": 1,
+      "fase_introducao": 6,
+      "hp_max": 56.0,
+      "id": "espirito_da_arvore_morta",
+      "nome_exibicao": "Espírito da Árvore Morta",
+      "peso_pressao": 1,
+      "status": "parcial",
+      "velocidade_ms": 2.2
+    },
+    {
+      "arquetipo": "melee",
+      "aura_recompensa": 4.0,
+      "cooldown_ataque_s": 1.4,
+      "estagio": 1,
+      "fase_introducao": 1,
+      "hp_max": 32.0,
+      "id": "galho_vivo",
+      "nome_exibicao": "Galho-Vivo",
+      "peso_pressao": 1,
+      "status": "completo",
+      "velocidade_ms": 3.4
+    },
+    {
+      "arquetipo": "swarm",
+      "aura_recompensa": 6.0,
+      "cooldown_ataque_s": 3.5,
+      "estagio": 1,
+      "fase_introducao": 5,
+      "hp_max": 40.0,
+      "id": "inseto_carne",
+      "nome_exibicao": "Inseto-Carne",
+      "peso_pressao": 1,
+      "status": "parcial",
+      "velocidade_ms": 1.8
+    },
+    {
+      "arquetipo": "fast",
+      "aura_recompensa": 5.0,
+      "cooldown_ataque_s": 2.6,
+      "estagio": 1,
+      "fase_introducao": 3,
+      "hp_max": 28.0,
+      "id": "nevoa_espectral",
+      "nome_exibicao": "Névoa-Espectral",
+      "peso_pressao": 1,
+      "status": "completo",
+      "velocidade_ms": 7.0
+    },
+    {
+      "arquetipo": "grabber",
+      "aura_recompensa": 4.0,
+      "cooldown_ataque_s": 2.0,
+      "estagio": 1,
+      "fase_introducao": 4,
+      "hp_max": 20.0,
+      "id": "raiz_subterranea",
+      "nome_exibicao": "Raiz-Subterrânea",
+      "peso_pressao": 1,
+      "status": "parcial"
+    },
+    {
+      "arquetipo": "ranged",
+      "aura_recompensa": 4.0,
+      "cooldown_ataque_s": 2.2,
+      "estagio": 1,
+      "fase_introducao": 2,
+      "hp_max": 24.0,
+      "id": "sapo_gigante_venenoso",
+      "nome_exibicao": "Sapo-Gigante Venenoso",
+      "peso_pressao": 1,
+      "status": "parcial"
+    }
+  ],
+  "schema_version": 1,
+  "tabela": "inimigos"
+}
