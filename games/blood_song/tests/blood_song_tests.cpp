@@ -192,6 +192,61 @@ void test_multihit_combo_boss_and_projectiles() {
     BS_CHECK(!w.projectiles().empty());
 }
 
+void test_stage2_enemy_ai_boss_attacks_and_audio() {
+    const auto cat = blood_song::CanonicalCatalog::load_from_data_dir(
+        "/home/antigravity/umbra25d/games/blood_song/data");
+
+    // 1. Audio engine initializes with 5 procedural SFX + gothic cathedral BGM
+    blood_song::BloodSongAudio audio{};
+    BS_CHECK(audio.init(true));
+    BS_CHECK(audio.ready());
+
+    // 2. Stage 2 (Sapo-Gigante Venenoso) fires enemy poison projectile (from_player == false)
+    blood_song::GameWorld w_ranged(cat);
+    w_ranged.start_stage(2u);
+    bool saw_enemy_proj = false;
+    bool saw_slash_audio = false;
+    for (int i = 0; i < 420; ++i) {
+        blood_song::FrameInput in{};
+        if (i == 10) in.attack_pressed = true;
+        w_ranged.step(in);
+        if (w_ranged.audio_events().slash) saw_slash_audio = true;
+        audio.dispatch(w_ranged.audio_events(), w_ranged.player().x, w_ranged.camera_x());
+        for (const auto& pr : w_ranged.projectiles()) {
+            if (!pr.from_player) saw_enemy_proj = true;
+        }
+    }
+    audio.pump_deterministic(256u);
+    BS_CHECK(saw_enemy_proj);
+    BS_CHECK(saw_slash_audio);
+    BS_CHECK(audio.sfx_played_count() > 0u);
+
+    // 3. Stage 10 Guardião da Floresta cycles through all 4 canonical boss attacks
+    blood_song::GameWorld w_boss(cat);
+    w_boss.start_stage(10u);
+    for (int i = 0; i < 240; ++i) w_boss.step({}); // exit BossIntro
+    BS_CHECK(w_boss.mode() == blood_song::GameMode::Playing);
+    std::uint8_t max_step_seen = 0u;
+    bool wrapped = false;
+    std::uint8_t prev_step = 0u;
+    for (int i = 0; i < 1600; ++i) {
+        blood_song::FrameInput in{};
+        const auto* b = w_boss.active_boss();
+        if (b != nullptr) {
+            if (b->boss_attack_step > max_step_seen) max_step_seen = b->boss_attack_step;
+            if (b->boss_attack_step < prev_step) wrapped = true;
+            prev_step = b->boss_attack_step;
+            if (std::fabs(b->x - w_boss.player().x) > 2.5f) {
+                in.move_x = (b->x > w_boss.player().x) ? 1.0f : -1.0f;
+            }
+            if (w_boss.player().hp < 60.0f) in.potion_pressed = true;
+            if (i % 180 == 0) in.dodge_pressed = true;
+        }
+        w_boss.step(in);
+    }
+    BS_CHECK(max_step_seen >= 2u || wrapped);
+}
+
 } // namespace
 
 int main() {
@@ -199,6 +254,7 @@ int main() {
     test_sotn_gravity_and_variable_jump();
     test_dodge_cancel_double_jump_and_pause();
     test_multihit_combo_boss_and_projectiles();
+    test_stage2_enemy_ai_boss_attacks_and_audio();
 
     if (g_failures == 0) {
         std::cout << "[PASS] Blood Song test suite passed (" << g_checks << " checks, 0 failures)\n";

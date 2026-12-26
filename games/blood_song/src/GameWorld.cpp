@@ -178,6 +178,7 @@ void GameWorld::try_start_attack(const FrameInput& input) {
         player_.attack_timer = atk.duration_s;
         player_.attack_hits_total = canonical_hit_count(kind);
         player_.attack_hits_done = 0u;
+        audio_events_.slash = true;
 
         // Forward lunge / launcher / slam momentum (Shadow Hunter + SotN sync)
         if (kind == AttackKind::FrenteInvestida) {
@@ -373,24 +374,112 @@ void GameWorld::update_enemies(float dt) {
         if (e.telegraph_timer > 0.0f) {
             e.telegraph_timer -= dt;
             if (e.telegraph_timer <= 0.0f) {
-                if (dist <= (e.is_boss ? 3.2f : 1.9f) && std::fabs(player_.y - e.y) <= 1.6f && !player_.is_invulnerable()) {
-                    const float dmg = e.is_boss ? (e.boss_phase == 3u ? 18.0f : 12.0f) : 8.0f;
-                    player_.hp = std::max(0.0f, player_.hp - dmg);
-                    player_.aura = std::min(player_.max_aura, player_.aura + catalog_.alaric.aura_on_hurt);
-                    player_.hurt_flash_ticks = 18u;
-                    // SotN knockback arc on hurt
-                    player_.vx = -player_.facing * 4.8f;
-                    player_.vy = 5.4f;
-                    player_.on_ground = false;
-                    screen_shake_ = std::max(screen_shake_, 0.45f);
-                    if (player_.hp <= 0.0f) {
-                        mode_ = GameMode::GameOver;
+                if (e.is_boss) {
+                    // Cycle through all 4 canonical Guardião da Floresta attacks
+                    const std::uint8_t step = e.boss_attack_step % 4u;
+                    e.boss_attack_step = static_cast<std::uint8_t>((e.boss_attack_step + 1u) % 4u);
+                    const float p_dmg = (e.boss_phase == 3u) ? 18.0f : 12.0f;
+
+                    if (step == 0u) {
+                        // 1. Pancada de Galho (wide melee sweep)
+                        if (dist <= 3.6f && std::fabs(player_.y - e.y) <= 1.8f && !player_.is_invulnerable()) {
+                            player_.hp = std::max(0.0f, player_.hp - p_dmg);
+                            player_.aura = std::min(player_.max_aura, player_.aura + catalog_.alaric.aura_on_hurt);
+                            player_.vx = -player_.facing * 5.2f;
+                            player_.vy = 5.4f;
+                            player_.on_ground = false;
+                            audio_events_.hurt = true;
+                        } else if (dist <= 3.6f && player_.is_invulnerable()) {
+                            audio_events_.perfect_dodge = true;
+                        }
+                    } else if (step == 1u) {
+                        // 2. Erupção de Raízes (ground root wave projectile)
+                        projectiles_.push_back(BloodProjectile{e.x + e.facing * 1.2f, 0.35f, e.facing * 10.5f, p_dmg, 1.8f, false, true});
+                        audio_events_.boss_slam = true;
+                    } else if (step == 2u) {
+                        // 3. Pisada (heavy ground slam shockwave — jump/double-jump dodges!)
+                        audio_events_.boss_slam = true;
+                        screen_shake_ = std::max(screen_shake_, 0.65f);
+                        if (player_.on_ground && dist <= 5.5f && !player_.is_invulnerable()) {
+                            player_.hp = std::max(0.0f, player_.hp - (p_dmg + 4.0f));
+                            player_.vy = 7.2f;
+                            player_.on_ground = false;
+                            audio_events_.hurt = true;
+                        }
+                    } else {
+                        // 4. Investida de Cipós (boss lunge rush)
+                        e.vx = e.facing * ((e.boss_phase == 3u) ? 14.0f : 11.0f);
+                        if (dist <= 4.2f && std::fabs(player_.y - e.y) <= 1.6f && !player_.is_invulnerable()) {
+                            player_.hp = std::max(0.0f, player_.hp - p_dmg);
+                            player_.vx = e.facing * 6.5f;
+                            audio_events_.hurt = true;
+                        }
+                    }
+                    if (player_.hp <= 0.0f) mode_ = GameMode::GameOver;
+                } else if (e.archetype == EnemyArchetype::Ranged) {
+                    // Sapo-Gigante Venenoso: fires poison spit projectile (dodgeable with i-frames)
+                    projectiles_.push_back(BloodProjectile{e.x + e.facing * 0.8f, 0.7f, e.facing * 9.5f, 9.0f, 1.6f, false, true});
+                } else if (e.archetype == EnemyArchetype::Grabber) {
+                    // Raiz-Subterrânea: lunging snare/root slowing player
+                    if (dist <= 2.9f && std::fabs(player_.y - e.y) <= 1.4f && !player_.is_invulnerable()) {
+                        player_.hp = std::max(0.0f, player_.hp - 7.0f);
+                        player_.snare_timer = 0.90f;
+                        audio_events_.hurt = true;
+                    }
+                } else if (e.archetype == EnemyArchetype::Swarm) {
+                    // Inseto-Carne: fast bite applying mild slow
+                    if (dist <= 2.0f && std::fabs(player_.y - e.y) <= 1.5f && !player_.is_invulnerable()) {
+                        player_.hp = std::max(0.0f, player_.hp - 6.0f);
+                        player_.snare_timer = std::max(player_.snare_timer, 0.45f);
+                        audio_events_.hurt = true;
+                    }
+                } else if (e.archetype == EnemyArchetype::Tank) {
+                    // Cascudo Apodrecido: heavy armored slam with shockwave knockback
+                    audio_events_.boss_slam = true;
+                    if (dist <= 2.5f && std::fabs(player_.y - e.y) <= 1.5f && !player_.is_invulnerable()) {
+                        player_.hp = std::max(0.0f, player_.hp - 14.0f);
+                        player_.vx = e.facing * 7.8f;
+                        player_.vy = 6.2f;
+                        player_.on_ground = false;
+                        audio_events_.hurt = true;
+                    }
+                } else {
+                    // Galho-Vivo (Melee) & Névoa-Espectral (Fast dart)
+                    if (e.archetype == EnemyArchetype::Fast) e.vx = e.facing * 9.2f;
+                    if (dist <= 2.0f && std::fabs(player_.y - e.y) <= 1.6f && !player_.is_invulnerable()) {
+                        player_.hp = std::max(0.0f, player_.hp - 8.0f);
+                        player_.aura = std::min(player_.max_aura, player_.aura + catalog_.alaric.aura_on_hurt);
+                        player_.hurt_flash_ticks = 18u;
+                        player_.vx = -player_.facing * 4.8f;
+                        player_.vy = 5.4f;
+                        player_.on_ground = false;
+                        screen_shake_ = std::max(screen_shake_, 0.45f);
+                        audio_events_.hurt = true;
+                    } else if (dist <= 2.0f && player_.is_invulnerable()) {
+                        audio_events_.perfect_dodge = true;
                     }
                 }
-                e.attack_timer = e.attack_cd;
+                if (player_.hp <= 0.0f) {
+                    mode_ = GameMode::GameOver;
+                }
+                e.attack_timer = (e.is_boss && e.boss_phase == 3u) ? (e.attack_cd * 0.72f) : e.attack_cd;
             }
         } else {
-            const float desired_range = (e.archetype == EnemyArchetype::Ranged) ? 5.6f : (e.is_boss ? 2.5f : 1.55f);
+            // Espírito da Árvore Morta (Support): periodically heals injured nearby ally
+            if (e.archetype == EnemyArchetype::Support) {
+                e.support_heal_cd -= dt;
+                if (e.support_heal_cd <= 0.0f) {
+                    for (auto& ally : enemies_) {
+                        if (ally.alive && !ally.is_boss && ally.uid != e.uid && ally.hp < ally.max_hp) {
+                            ally.hp = std::min(ally.max_hp, ally.hp + 14.0f);
+                            emit_damage_number(ally.x, ally.y + 0.8f, 14, false);
+                            e.support_heal_cd = 3.8f;
+                            break;
+                        }
+                    }
+                }
+            }
+            const float desired_range = (e.archetype == EnemyArchetype::Ranged) ? 5.6f : (e.is_boss ? 2.8f : 1.65f);
             if (dist > desired_range) {
                 e.x += e.facing * e.speed * dt;
             } else {
@@ -423,6 +512,7 @@ void GameWorld::update_projectiles(float dt) {
                     player_.best_combo = std::max(player_.best_combo, player_.combo_count);
                     player_.combo_timer = catalog_.alaric.combo_window_s;
                     hits_landed_++;
+                    audio_events_.heavy_hit = true;
                     if (e.hp <= 0.0f) {
                         e.hp = 0.0f;
                         e.alive = false;
@@ -431,6 +521,19 @@ void GameWorld::update_projectiles(float dt) {
                     }
                     p.alive = false;
                     break;
+                }
+            }
+        } else {
+            // Enemy projectile (Sapo poison spit / Guardião root wave) — dodgeable with i-frames!
+            if (std::fabs(player_.x - p.x) < 0.85f && std::fabs(player_.y - p.y) < 1.4f) {
+                if (player_.is_invulnerable()) {
+                    audio_events_.perfect_dodge = true;
+                } else {
+                    player_.hp = std::max(0.0f, player_.hp - p.damage);
+                    player_.hurt_flash_ticks = 14u;
+                    audio_events_.hurt = true;
+                    if (player_.hp <= 0.0f) mode_ = GameMode::GameOver;
+                    p.alive = false;
                 }
             }
         }
@@ -471,6 +574,7 @@ void GameWorld::advance_to_next_room() {
 }
 
 void GameWorld::step(const FrameInput& input, float dt_sec) {
+    audio_events_.clear();
     if (input.pause_pressed && (mode_ == GameMode::Playing || mode_ == GameMode::Paused)) {
         mode_ = (mode_ == GameMode::Playing) ? GameMode::Paused : GameMode::Playing;
         return;
@@ -509,6 +613,7 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
     for (float& cd : player_.slot_cd) cd = std::max(0.0f, cd - dt_sec);
     player_.dodge_cd_timer = std::max(0.0f, player_.dodge_cd_timer - dt_sec);
     player_.dodge_invuln_timer = std::max(0.0f, player_.dodge_invuln_timer - dt_sec);
+    player_.snare_timer = std::max(0.0f, player_.snare_timer - dt_sec);
     if (player_.hurt_flash_ticks > 0u) player_.hurt_flash_ticks--;
     if (player_.coyote_timer > 0u) player_.coyote_timer--;
     if (player_.jump_buffer_timer > 0u) player_.jump_buffer_timer--;
@@ -525,6 +630,7 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
     if (input.potion_pressed && player_.potions > 0u && player_.hp < player_.max_hp) {
         player_.potions--;
         player_.hp = std::min(player_.max_hp, player_.hp + std::max(catalog_.alaric.potion_minor_hp, player_.max_hp * catalog_.alaric.potion_minor_pct));
+        audio_events_.potion = true;
     }
 
     // Dodge / dash with i-frames (cancels attack cleanly)
@@ -537,9 +643,11 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
         player_.facing = dir;
         player_.vx = dir * (catalog_.alaric.dodge_distance_m / catalog_.alaric.dodge_duration_s);
         player_.attack_timer = 0.0f;
+        audio_events_.dodge = true;
     }
 
-    // Movement & SotN crisp linear accel/decel
+    // Movement & SotN crisp linear accel/decel (snare applies 0.45x slow)
+    const float speed_mult = (player_.snare_timer > 0.0f) ? 0.45f : 1.0f;
     if (player_.is_dodging()) {
         player_.dodge_timer -= dt_sec;
         player_.dodge_elapsed += dt_sec;
@@ -553,7 +661,7 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
         const float decel = player_.on_ground ? phys_.ground_decel : phys_.air_decel;
         if (std::fabs(input.move_x) > 0.08f) {
             player_.facing = (input.move_x > 0.0f) ? 1.0f : -1.0f;
-            player_.vx = move_toward(player_.vx, input.move_x * catalog_.alaric.run_speed_ms, accel * dt_sec);
+            player_.vx = move_toward(player_.vx, input.move_x * catalog_.alaric.run_speed_ms * speed_mult, accel * dt_sec);
         } else {
             player_.vx = move_toward(player_.vx, 0.0f, decel * dt_sec);
         }

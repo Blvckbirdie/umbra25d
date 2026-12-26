@@ -1,0 +1,80 @@
+#include "blood_song/AudioEngine.hpp"
+
+#include "umbra/audio/WavLoader.hpp"
+
+namespace blood_song {
+
+namespace {
+constexpr std::uint16_t kSfxSlash = 0u;
+constexpr std::uint16_t kSfxHeavy = 1u;
+constexpr std::uint16_t kSfxDodge = 2u;
+constexpr std::uint16_t kSfxChime = 3u;
+constexpr std::uint16_t kSfxSlam  = 4u;
+} // namespace
+
+BloodSongAudio::~BloodSongAudio() {
+    if (device_ != nullptr) {
+        device_->attach_bgm(nullptr);
+        device_->stop();
+        delete device_;
+        device_ = nullptr;
+    }
+}
+
+bool BloodSongAudio::init(bool prefer_null_device) {
+    using namespace umbra::audio;
+
+    const WavClip slash = ProceduralSfxFactory::create_sword_slash(48000u);
+    const WavClip heavy = ProceduralSfxFactory::create_heavy_impact(48000u);
+    const WavClip dodge = ProceduralSfxFactory::create_backdash_whoosh(48000u);
+    const WavClip chime = ProceduralSfxFactory::create_perfect_dodge_chime(48000u);
+    const WavClip slam  = ProceduralSfxFactory::create_warden_slam(48000u);
+
+    if (!mixer_.register_pcm_clip(kSfxSlash, slash.samples) ||
+        !mixer_.register_pcm_clip(kSfxHeavy, heavy.samples) ||
+        !mixer_.register_pcm_clip(kSfxDodge, dodge.samples) ||
+        !mixer_.register_pcm_clip(kSfxChime, chime.samples) ||
+        !mixer_.register_pcm_clip(kSfxSlam, slam.samples)) {
+        return false;
+    }
+
+    bgm_.set_volume(0.45f);
+    bgm_.load_procedural_cathedral_bgm(48000u, 0.0f);
+
+    AudioDeviceConfig cfg{};
+    cfg.sample_rate = 48000u;
+    cfg.frames_per_buffer = 256u;
+    cfg.prefer_null_device = prefer_null_device;
+    device_ = new AudioDevice(mixer_, cfg);
+    device_->attach_bgm(&bgm_);
+    initialized_ = true;
+    return true;
+}
+
+void BloodSongAudio::dispatch(const AudioEvents& ev, float player_x, float camera_x) {
+    if (!initialized_) return;
+    using namespace umbra::audio;
+    (void)mixer_.submit(AudioCmd::set_listener(camera_x, 0.0f, 12.0f));
+
+    auto play = [&](std::uint16_t clip_id, float gain, float pitch) {
+        if (mixer_.submit(AudioCmd::play_pcm(clip_id, player_x, 0.0f, gain, pitch))) {
+            sfx_played_++;
+        }
+    };
+
+    if (ev.slash)         play(kSfxSlash, 0.72f, 1.0f);
+    if (ev.heavy_hit)     play(kSfxHeavy, 0.90f, 0.94f);
+    if (ev.dodge)         play(kSfxDodge, 0.65f, 1.08f);
+    if (ev.perfect_dodge) play(kSfxChime, 0.85f, 1.0f);
+    if (ev.boss_slam)     play(kSfxSlam,  0.95f, 0.86f);
+    if (ev.hurt)          play(kSfxHeavy, 0.70f, 0.72f);
+    if (ev.potion)        play(kSfxChime, 0.75f, 1.18f);
+    if (ev.room_clear)    play(kSfxChime, 0.82f, 1.32f);
+}
+
+void BloodSongAudio::pump_deterministic(std::uint32_t frames) {
+    if (!initialized_ || device_ == nullptr) return;
+    (void)device_->pump_frames_deterministic(frames, nullptr);
+}
+
+} // namespace blood_song

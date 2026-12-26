@@ -1,5 +1,6 @@
 #pragma once
 
+#include "blood_song/AudioEngine.hpp"
 #include "blood_song/CanonicalData.hpp"
 #include "umbra/ui/Presentation25D.hpp"
 
@@ -94,8 +95,9 @@ struct PlayerState {
     std::uint32_t combo_count = 0u;
     std::uint32_t best_combo = 0u;
 
-    // Slot cooldowns
+    // Slot cooldowns & status
     std::array<float, 4> slot_cd{};
+    float snare_timer = 0.0f; // slow/root applied by Raiz-Subterrânea / Inseto-Carne
     std::uint32_t hurt_flash_ticks = 0u;
 
     [[nodiscard]] bool is_dodging() const noexcept { return dodge_timer > 0.0f; }
@@ -124,11 +126,13 @@ struct EnemyEntity {
     float attack_timer = 0.8f;
     float telegraph_timer = 0.0f; // flashes bright red before striking
     float hurt_timer = 0.0f;
+    float support_heal_cd = 3.2f; // used by Espírito da Árvore Morta
     float aura_reward = 4.0f;
     bool alive = true;
 
     // Boss-specific state (Guardião da Floresta: 65%/35%, summons galho_vivo max 2 sim / 4 total in phase B)
     std::uint8_t boss_phase = 1u; // 1 (>=65%), 2 (35%-65%), 3 (<35%)
+    std::uint8_t boss_attack_step = 0u; // cycles 4 canonical boss attacks
     std::uint32_t summons_total = 0u;
     float summon_cd = 3.5f;
 };
@@ -191,6 +195,7 @@ public:
     [[nodiscard]] std::uint32_t kills_total() const noexcept { return kills_total_; }
     [[nodiscard]] std::uint32_t total_hits_landed() const noexcept { return hits_landed_; }
     [[nodiscard]] const EnemyEntity* active_boss() const noexcept;
+    [[nodiscard]] const AudioEvents& audio_events() const noexcept { return audio_events_; }
     [[nodiscard]] std::array<float, 4> slot_cooldown_ratios() const noexcept;
 
 private:
@@ -208,6 +213,7 @@ private:
 
     CanonicalCatalog catalog_{};
     SotNPhysicsConfig phys_{};
+    AudioEvents audio_events_{};
     GameMode mode_ = GameMode::TitleMenu;
     std::uint32_t stage_number_ = 1u;
     std::uint32_t next_uid_ = 1u;

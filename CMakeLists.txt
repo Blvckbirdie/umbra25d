@@ -232,6 +232,7 @@ if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/blood_song/src
   add_library(blood_song_core STATIC
     games/blood_song/src/CanonicalData.cpp
     games/blood_song/src/GameWorld.cpp
+    games/blood_song/src/AudioEngine.cpp
     games/blood_song/src/Renderer.cpp
   )
   target_include_directories(blood_song_core
