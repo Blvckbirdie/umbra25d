@@ -40,6 +40,7 @@ add_library(umbra_engine STATIC
   src/audio/BgmStreamer.cpp
   src/platform/Window.cpp
   src/platform/PlatformTarget.cpp
+  src/platform/PlatformContractHarness.cpp
   src/art/Art25D.cpp
   src/art/Flipbook.cpp
   src/art/Animation2D.cpp

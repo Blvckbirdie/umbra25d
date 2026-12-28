@@ -8,6 +8,7 @@
 #include "umbra/math/Math.hpp"
 #include "umbra/physics/LevelMechanics.hpp"
 #include "umbra/platform/MobileTouchBridge.hpp"
+#include "umbra/platform/PlatformContractHarness.hpp"
 #include "umbra/platform/PlatformTarget.hpp"
 #include "umbra/profiler/DebugTools.hpp"
 #include "umbra/rhi/Rhi.hpp"
@@ -987,6 +988,45 @@ void test_18_rendering_features() {
     }
 }
 
+void test_platform_contract_harness() {
+    using namespace umbra::platform;
+
+    // Negative gate test: without verified cross-target shaders, iOS/console must fail the shader gate.
+    {
+        ContractRunOptions unverified{};
+        unverified.simulation_frames = 8u;
+        unverified.shader_translation_verified = false;
+        const auto ios_unv = PlatformContractHarness::run_profile(
+            PlatformContractHarness::make_profile(ContractProfileKind::IosMetalArm64), unverified);
+        const auto con_unv = PlatformContractHarness::run_profile(
+            PlatformContractHarness::make_profile(ContractProfileKind::ConsoleBaseline), unverified);
+        check(!ios_unv.ok() && ios_unv.checks_failed == 1u,
+              "contract: iOS profile rejects unverified MSL shader gate");
+        check(!con_unv.ok() && con_unv.checks_failed == 1u,
+              "contract: console baseline profile rejects unverified HLSL shader gate");
+    }
+
+    // Full run across all 5 vendor-neutral constraint profiles (shader syntax verified by validate_cross_shaders.sh).
+    {
+        ContractRunOptions opts{};
+        opts.simulation_frames = 120u;
+        opts.shader_translation_verified = true;
+        const auto reports = PlatformContractHarness::run_all(opts);
+        check(reports.size() == 5u, "contract: runs all 5 platform constraint profiles");
+        for (const auto& r : reports) {
+            const std::string msg = "contract: profile " + r.profile_name + " passes all checks";
+            check(r.ok() && r.checks_passed == 6u && r.frames_simulated == 120u, msg.c_str());
+            const auto json = r.to_json();
+            check(json.find("\"failed\": 0") != std::string::npos &&
+                      json.find(r.profile_name) != std::string::npos,
+                  "contract: JSON report serializes cleanly");
+            std::printf("  [CONTRACT] %-32s pass=%u fail=%u max_ms=%.4f (%s)\n",
+                        r.profile_name.c_str(), r.checks_passed, r.checks_failed,
+                        r.max_sim_frame_ms, r.shader_target_label.c_str());
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1001,6 +1041,7 @@ int main() {
     test_gap7_level_mechanics();
     test_gap8_audio_mixer();
     test_gap9_scripting();
+    test_platform_contract_harness();
     test_limitations_fixed();
     test_18_rendering_features();
     std::printf("umbra_upgrade_tests: %d checks, %d failures\n", g_checks, g_failures);
