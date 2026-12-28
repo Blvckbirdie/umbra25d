@@ -296,3 +296,33 @@ jobs:
           .\build\win-release\umbra_game.exe --headless --room=2 --frames=30 --backend=headless --out-frame=build\win_game.ppm --out-wav=build\win_game.wav
           .\build\win-release\umbra_descent.exe --headless --phase=151 --frames=30 --backend=cpu --out-frame=build\win_descent_151.ppm
           Get-Item build\win_game.ppm, build\win_game.wav, build\win_descent_151.ppm | Format-Table Name, Length
+
+  package-and-template:
+    name: Package (CPack), Install & Minimal Template
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            g++ cmake ninja-build pkg-config \
+            libvulkan-dev glslang-tools spirv-tools mesa-vulkan-drivers \
+            libglfw3-dev libasound2-dev libvorbis-dev
+
+      - name: Configure, Build, Install & CPack
+        run: |
+          cmake --preset release
+          cmake --build --preset release --target umbra_engine umbra_editor umbra_editor_gui umbra_upgrade_tests
+          ./build/release/umbra_upgrade_tests
+          cmake --install build/release --prefix build/stage
+          cpack --config build/release/CPackConfig.cmake -B build/pkg
+          ls -lh build/pkg
+
+      - name: Build & Run Minimal Game Template
+        run: |
+          cmake -S templates/minimal_game -B build/tpl -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/stage"
+          cmake --build build/tpl
+          (cd templates/minimal_game && "$OLDPWD/build/tpl/minimal_game")

@@ -1,7 +1,12 @@
 #include "umbra/art/Animation2D.hpp"
 #include "umbra/assets/AssetPipeline.hpp"
+#include "umbra/audio/AudioMixerGraph.hpp"
 #include "umbra/math/Math.hpp"
+#include "umbra/physics/LevelMechanics.hpp"
+#include "umbra/platform/PlatformTarget.hpp"
 #include "umbra/profiler/DebugTools.hpp"
+#include "umbra/scripting/ScriptVm.hpp"
+#include "umbra/scripting/umbra_script_c_api.h"
 #include "umbra/vfx/VfxSystem.hpp"
 
 #if UMBRA_HAS_EDITOR
@@ -333,6 +338,175 @@ void test_gap5_profiler_and_replay() {
     check(!InputReplayLog::deserialize(bytes).has_value(), "gap5: InputReplayLog CRC32 rejects corruption");
 }
 
+void test_gap6_platforms() {
+    using namespace umbra::platform;
+    const auto caps = PlatformRuntime::query_capabilities();
+    check(caps.os == TargetOS::Linux, "gap6: detects Linux target OS");
+    check(PlatformRuntime::os_name(TargetOS::Android) == "Android", "gap6: Android os name");
+    check(PlatformRuntime::gfx_name(GraphicsApiHint::Metal) == "Metal", "gap6: Metal gfx name");
+
+    SafeAreaInsets insets{44.0f, 34.0f, 16.0f, 16.0f, 3.0f};
+    check(std::fabs(insets.usable_width(1280.0f) - 1248.0f) < 1e-3f &&
+          std::fabs(insets.usable_height(720.0f) - 642.0f) < 1e-3f,
+          "gap6: mobile safe-area inset calculation");
+
+    PlatformRuntime rt;
+    int events = 0;
+    rt.add_lifecycle_listener([&](AppLifecycleEvent) { ++events; });
+    rt.dispatch_lifecycle(AppLifecycleEvent::Paused);
+    check(rt.is_suspended() && events == 1, "gap6: pause suspends runtime");
+    rt.dispatch_lifecycle(AppLifecycleEvent::Resumed);
+    check(!rt.is_suspended() && events == 2, "gap6: resume restores runtime");
+
+    const std::filesystem::path root =
+#ifdef UMBRA_REPO_ROOT
+        UMBRA_REPO_ROOT;
+#else
+        ".";
+#endif
+    check(std::filesystem::exists(root / "cmake/toolchains/android-arm64.cmake") &&
+          std::filesystem::exists(root / "cmake/toolchains/ios-arm64.cmake") &&
+          std::filesystem::exists(root / "cmake/toolchains/emscripten-wasm.cmake") &&
+          std::filesystem::exists(root / "platform/android/AndroidManifest.xml") &&
+          std::filesystem::exists(root / "platform/web/index.html"),
+          "gap6: platform toolchains and manifests exist");
+}
+
+void test_gap7_level_mechanics() {
+    using namespace umbra::physics;
+    TriggerWorld2D tw;
+    TriggerZone2D z{};
+    z.tag = "boss_gate";
+    z.kind = TriggerKind::BossGate;
+    z.bounds = {2.0f, -2.0f, 4.0f, 2.0f};
+    z.one_shot = true;
+    (void)tw.add_zone(z);
+
+    std::vector<TriggerEvent2D> evs;
+    tw.step({0.0f, -1.0f, 1.0f, 1.0f}, 1u, 1.0f / 60.0f, evs);
+    check(evs.empty(), "gap7: trigger does not fire outside");
+    tw.step({2.5f, -1.0f, 3.5f, 1.0f}, 1u, 1.0f / 60.0f, evs);
+    check(evs.size() == 1u && evs[0].phase == TriggerPhase::Enter && evs[0].tag == "boss_gate",
+          "gap7: trigger fires Enter event");
+    evs.clear();
+    tw.step({2.5f, -1.0f, 3.5f, 1.0f}, 1u, 1.0f / 60.0f, evs);
+    check(evs.empty(), "gap7: one-shot trigger does not re-fire");
+
+    MovingPlatform2D mp{};
+    mp.waypoints = {{0.0f, 0.0f}, {4.0f, 0.0f}};
+    mp.speed = 2.0f;
+    mp.reset_to_start();
+    CharacterState2D hero{};
+    hero.pos = {0.0f, 0.175f + hero.half_extents.y};
+    hero.grounded = true;
+    mp.step(0.5f);
+    check(std::fabs(mp.center.x - 1.0f) < 1e-3f, "gap7: moving platform advances along waypoints");
+    check(mp.carry_actor_if_riding(hero) && std::fabs(hero.pos.x - 1.0f) < 1e-3f,
+          "gap7: moving platform carries riding actor");
+
+    RoomGraph g;
+    const uint32_t r1 = g.add_room({0u, "Entrada", "floresta", 0, 0, 24, 12, true, false, ""});
+    const uint32_t r2 = g.add_room({0u, "Clareira", "floresta", 24, 0, 24, 12, false, false, ""});
+    const uint32_t r3 = g.add_room({0u, "Arena Guardiao", "floresta", 48, 0, 24, 12, false, true, ""});
+    g.connect_bidirectional(r1, r2, "right");
+    check(!g.validate().valid && g.validate().unreachable_rooms.size() == 1u,
+          "gap7: RoomGraph detects unreachable boss room");
+    g.connect_bidirectional(r2, r3, "right");
+    check(g.validate().valid && g.to_json().find("Arena Guardiao") != std::string::npos,
+          "gap7: RoomGraph BFS valid & JSON export");
+}
+
+void test_gap8_audio_mixer() {
+    using namespace umbra::audio;
+    AudioMixerGraph mixer;
+    mixer.set_reverb_preset(ReverbPreset::Cathedral);
+    mixer.set_bus_gain(AudioBusId::Music, 0.5f);
+    mixer.set_bus_gain(AudioBusId::Sfx, 1.0f);
+    mixer.set_bus_reverb_send(AudioBusId::Sfx, 0.4f);
+
+    std::vector<float> music(512u, 0.4f);
+    std::vector<float> sfx(512u, 0.0f);
+    for (std::size_t i = 0u; i < 64u; ++i) sfx[i] = (i % 2u == 0u) ? 0.5f : -0.5f;
+    std::vector<float> master(512u, 0.0f);
+
+    std::array<std::span<const float>, static_cast<std::size_t>(AudioBusId::Count)> inputs{};
+    inputs[static_cast<std::size_t>(AudioBusId::Music)] = music;
+    inputs[static_cast<std::size_t>(AudioBusId::Sfx)] = sfx;
+    mixer.process_master(inputs, master, 48000u);
+    check(mixer.bus_state(AudioBusId::Master).last_peak_l > 0.05f, "gap8: master bus meters non-zero peak");
+
+    const float rms_before_duck = mixer.bus_state(AudioBusId::Music).last_rms;
+    mixer.trigger_music_duck(0.25f, 0.5f);
+    mixer.process_master(inputs, master, 48000u);
+    check(mixer.bus_state(AudioBusId::Music).last_rms < rms_before_duck, "gap8: sidechain ducking lowers music bus");
+
+    mixer.set_bus_solo(AudioBusId::Sfx, true);
+    mixer.process_master(inputs, master, 48000u);
+    check(mixer.bus_state(AudioBusId::Music).last_rms == 0.0f, "gap8: solo mutes non-soloed buses");
+
+    StreamingRingBuffer ring(1024u);
+    const std::array<float, 4> chunk{0.1f, 0.2f, 0.3f, 0.4f};
+    std::array<float, 4> out{};
+    check(ring.write(chunk) == 4u && ring.read(out) == 4u && std::fabs(out[3] - 0.4f) < 1e-5f,
+          "gap8: StreamingRingBuffer FIFO integrity");
+}
+
+void test_gap9_scripting() {
+    using namespace umbra::scripting;
+    static_assert(UMBRA_C_ABI_VERSION == kScriptAbiVersion, "C99 ABI matches C++ ScriptHost ABI");
+    static_assert(sizeof(UmbraCEvent) == sizeof(UmbraScriptEvent), "C99 event struct layout matches C++");
+
+    struct HostCapture {
+        uint32_t unlocked = 0u;
+        uint32_t sparks = 0u;
+        std::string last_banner{};
+    } cap;
+
+    UmbraScriptHostServices host{};
+    host.user_data = &cap;
+    host.show_banner = [](void* u, const char* t) { static_cast<HostCapture*>(u)->last_banner = t; };
+    host.unlock_room_portal = [](void* u, uint32_t r) { static_cast<HostCapture*>(u)->unlocked = r; };
+    host.emit_sparks = [](void* u, float, float, uint32_t c) { static_cast<HostCapture*>(u)->sparks += c; };
+
+    const std::string script_path = "/tmp/umbra_gap9_test.uscript";
+    {
+        std::ofstream f(script_path);
+        f << "on on_enter_room\n"
+          << "  set kills = 0\n"
+          << "  banner \"Nave Gotica\"\n"
+          << "end\n"
+          << "on on_enemy_defeated\n"
+          << "  add kills 1\n"
+          << "  sparks 1.0 0.5 12\n"
+          << "  if kills >= 2\n"
+          << "    unlock 7\n"
+          << "    banner \"Portal Aberto\"\n"
+          << "  end\n"
+          << "end\n";
+    }
+
+    UmbraScriptVm vm;
+    auto loaded = vm.load_file(script_path);
+    check(loaded.has_value() && vm.handler_count() == 2u, "gap9: .uscript loaded cleanly");
+    vm.dispatch_event({UmbraScriptEventKind::OnEnterRoom, 1u, 0u, 0.0f, 0.0f, 0.0f}, host);
+    check(cap.last_banner == "Nave Gotica" && vm.get_var("kills") == 0.0, "gap9: on_enter_room ran");
+    vm.dispatch_event({UmbraScriptEventKind::OnEnemyDefeated, 1u, 0u, 0.0f, 0.0f, 0.0f}, host);
+    check(cap.unlocked == 0u && cap.sparks == 12u, "gap9: portal stays locked after 1 kill");
+    vm.dispatch_event({UmbraScriptEventKind::OnEnemyDefeated, 1u, 0u, 0.0f, 0.0f, 0.0f}, host);
+    check(cap.unlocked == 7u && cap.last_banner == "Portal Aberto", "gap9: portal unlocks after 2 kills");
+
+    // Hot-reload with atomic rollback on syntax error
+    auto mt = std::filesystem::last_write_time(script_path);
+    {
+        std::ofstream f(script_path);
+        f << "on on_enter_room\n  broken_unclosed\n";
+    }
+    std::filesystem::last_write_time(script_path, mt + std::chrono::seconds(2));
+    check(!vm.poll_hot_reload() && vm.handler_count() == 2u, "gap9: bad reload rolls back atomically");
+    std::error_code ec;
+    std::filesystem::remove(script_path, ec);
+}
+
 } // namespace
 
 int main() {
@@ -343,6 +517,10 @@ int main() {
     test_gap3_vfx_particles();
     test_gap4_hot_reload_and_baker();
     test_gap5_profiler_and_replay();
+    test_gap6_platforms();
+    test_gap7_level_mechanics();
+    test_gap8_audio_mixer();
+    test_gap9_scripting();
     std::printf("umbra_upgrade_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

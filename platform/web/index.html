@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Umbra25D — WebAssembly Shell</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0c0d14; color: #e2e8f0; font-family: system-ui, sans-serif; display: grid; place-items: center; }
+    canvas { width: min(100vw, 1280px); aspect-ratio: 16/9; background: #11131d; border: 1px solid #334155; }
+    #status { font-size: 13px; opacity: 0.8; margin-top: 8px; text-align: center; }
+  </style>
+</head>
+<body>
+  <main>
+    <canvas id="canvas" width="1280" height="720"></canvas>
+    <div id="status">Umbra25D Web shell (compile com cmake/toolchains/emscripten-wasm.cmake)</div>
+  </main>
+  <script>
+    var Module = {
+      canvas: document.getElementById('canvas'),
+      setStatus: function(text) { document.getElementById('status').textContent = text || 'Ready'; }
+    };
+  </script>
+</body>
+</html>

@@ -817,8 +817,8 @@ void render_overlay_into(
         }
 
         // Action label & shortcut hints anchored near bottom of Inspector
-        if (canvas.height >= py0 + 180) {
-            const int32_t foot_y = canvas.height - 38;
+        if (canvas.height >= py0 + 200) {
+            const int32_t foot_y = canvas.height - 62;
             canvas.draw_line(px0 + 8, foot_y - 4, canvas.width - 8, foot_y - 4, kDividerCol, 0.90f);
             const std::string_view act = doc.last_action_label().empty() ? "READY" : doc.last_action_label();
             canvas.draw_text(tx, foot_y, truncate_str("ACT: " + std::string{act}, 36U), kLabelCol, 0.95f);

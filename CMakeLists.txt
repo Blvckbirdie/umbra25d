@@ -30,11 +30,14 @@ add_library(umbra_engine STATIC
   src/profiler/Profiler.cpp
   src/profiler/DebugTools.cpp
   src/physics/Physics2D.cpp
+  src/physics/LevelMechanics.cpp
   src/audio/Audio2D.cpp
+  src/audio/AudioMixerGraph.cpp
   src/audio/WavLoader.cpp
   src/audio/AudioDevice.cpp
   src/audio/BgmStreamer.cpp
   src/platform/Window.cpp
+  src/platform/PlatformTarget.cpp
   src/art/Art25D.cpp
   src/art/Flipbook.cpp
   src/art/Animation2D.cpp
@@ -52,6 +55,7 @@ add_library(umbra_engine STATIC
   src/vfx/VfxSystem.cpp
   src/game/GameSystems.cpp
   src/scripting/ScriptHost.cpp
+  src/scripting/ScriptVm.cpp
   src/input/SemanticInput.cpp
   src/ui/Localization.cpp
   src/ui/BitmapFont.cpp
@@ -71,6 +75,7 @@ add_library(umbra::engine ALIAS umbra_engine)
 target_include_directories(umbra_engine
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
 )
 
 target_compile_definitions(umbra_engine
@@ -191,6 +196,7 @@ if(UMBRA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/upgrade_tests
   else()
     target_compile_definitions(umbra_upgrade_tests PRIVATE UMBRA_HAS_EDITOR=0)
   endif()
+  target_compile_definitions(umbra_upgrade_tests PRIVATE UMBRA_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME umbra_upgrade_tests COMMAND umbra_upgrade_tests)
 endif()
 
@@ -282,6 +288,8 @@ if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/blood_song/src
   endif()
 endif()
 
+include(Install)
+
 # Configuration summary
 message(STATUS "========================================")
 message(STATUS "Umbra25D ${PROJECT_VERSION} Configuration")
@@ -298,6 +306,7 @@ message(STATUS "  Window GLFW3  : ${UMBRA_HAS_GLFW} (opt=${UMBRA_ENABLE_GLFW})")
 message(STATUS "  Audio ALSA    : ${UMBRA_HAS_ALSA} (opt=${UMBRA_ENABLE_ALSA})")
 message(STATUS "  Audio Ogg     : ${UMBRA_HAS_OGG} (opt=${UMBRA_ENABLE_OGG})")
 message(STATUS "  Editor ImGui  : ${UMBRA_HAS_IMGUI} (opt=${UMBRA_ENABLE_IMGUI})")
+message(STATUS "  Scripting Lua : ${UMBRA_HAS_LUA} (opt=${UMBRA_ENABLE_LUA})")
 message(STATUS "  Shaders SPIRV : ${UMBRA_SHADER_COMPILER_DESC} (count=${UMBRA_SHADER_COUNT}, spirv-val=${UMBRA_SPIRV_VAL_STATUS})")
 message(STATUS "  Editor Tools  : ${UMBRA_WITH_EDITOR}")
 message(STATUS "========================================")

@@ -171,6 +171,22 @@ if(NOT _umbra_imgui_opt STREQUAL "OFF")
   endif()
 endif()
 
+set(UMBRA_ENABLE_LUA "AUTO" CACHE STRING "Enable optional Lua 5.4 scripting backend: AUTO, ON, OFF")
+set_property(CACHE UMBRA_ENABLE_LUA PROPERTY STRINGS "AUTO" "ON" "OFF")
+string(TOUPPER "${UMBRA_ENABLE_LUA}" _umbra_lua_opt)
+
+set(UMBRA_HAS_LUA 0)
+if(NOT _umbra_lua_opt STREQUAL "OFF")
+  find_package(Lua QUIET)
+  if(LUA_FOUND)
+    set(UMBRA_HAS_LUA 1)
+    target_include_directories(umbra_backends INTERFACE ${LUA_INCLUDE_DIR})
+    target_link_libraries(umbra_backends INTERFACE ${LUA_LIBRARIES})
+  elseif(_umbra_lua_opt STREQUAL "ON")
+    message(FATAL_ERROR "Umbra25D: UMBRA_ENABLE_LUA=ON, but Lua was not found.")
+  endif()
+endif()
+
 target_compile_definitions(umbra_backends INTERFACE
   UMBRA_HAS_VULKAN=${UMBRA_HAS_VULKAN}
   UMBRA_HAS_SDL_GPU=${UMBRA_HAS_SDL_GPU}
@@ -178,4 +194,5 @@ target_compile_definitions(umbra_backends INTERFACE
   UMBRA_HAS_ALSA=${UMBRA_HAS_ALSA}
   UMBRA_HAS_OGG=${UMBRA_HAS_OGG}
   UMBRA_HAS_IMGUI=${UMBRA_HAS_IMGUI}
+  UMBRA_HAS_LUA=${UMBRA_HAS_LUA}
 )
