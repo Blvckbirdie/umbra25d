@@ -48,7 +48,30 @@ bool BloodSongAudio::init(bool prefer_null_device) {
     device_ = new AudioDevice(mixer_, cfg);
     device_->attach_bgm(&bgm_);
     initialized_ = true;
+    paused_ = false;
+    if (!prefer_null_device) {
+        (void)start();
+    }
     return true;
+}
+
+bool BloodSongAudio::start() {
+    if (!initialized_ || device_ == nullptr) {
+        return false;
+    }
+    return device_->start();
+}
+
+void BloodSongAudio::stop() noexcept {
+    if (device_ != nullptr) {
+        device_->attach_bgm(nullptr);
+        device_->stop();
+    }
+}
+
+void BloodSongAudio::set_paused(bool paused) noexcept {
+    paused_ = paused;
+    bgm_.set_paused(paused);
 }
 
 void BloodSongAudio::dispatch(const AudioEvents& ev, float player_x, float camera_x) {

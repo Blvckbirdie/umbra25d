@@ -52,7 +52,9 @@ bool BloodSongRenderer::init(const std::string& repo_root) {
         !p33_atlas_.load_from_files(repo_root + "/assets/ui/ui_p33_atlas.png", repo_root + "/assets/ui/ui_p33_atlas.json")) {
         return false;
     }
-    if (auto e_atlas = umbra::art::load_flipbook_atlas_png(repo_root + "/games/blood_song/assets/enemies_atlas.png"); e_atlas) {
+    if (auto e_atlas = umbra::art::load_flipbook_atlas_png(
+            repo_root + "/games/blood_song/assets/enemies_atlas.png",
+            repo_root + "/games/blood_song/assets/enemies_atlas_normal.png"); e_atlas) {
         enemies_atlas_ = std::move(*e_atlas);
         // Exact packed rects inside 1024x512 enemies_atlas.png
         uv_galho_    = {  8.0f / 1024.0f,  24.0f / 512.0f, 290.0f / 1024.0f, 480.0f / 512.0f};
@@ -62,6 +64,51 @@ bool BloodSongRenderer::init(const std::string& repo_root) {
     if (auto bg = umbra::art::load_flipbook_atlas_png(repo_root + "/assets/ui/menu_bg_gothic.png"); bg) {
         menu_bg_ = std::move(*bg);
     }
+
+    // Load Alaric 12-frame Locomotion & Combat Flipbook Atlases + Normal Maps + 19 Sidecar JSONs
+    if (auto loco = umbra::art::load_flipbook_atlas_png(
+            repo_root + "/games/blood_song/assets/alaric_locomotion.png",
+            repo_root + "/games/blood_song/assets/alaric_locomotion_normal.png"); loco) {
+        alaric_locomotion_atlas_ = std::move(*loco);
+    } else {
+        return false;
+    }
+    if (auto combat = umbra::art::load_flipbook_atlas_png(
+            repo_root + "/games/blood_song/assets/alaric_combat.png",
+            repo_root + "/games/blood_song/assets/alaric_combat_normal.png"); combat) {
+        alaric_combat_atlas_ = std::move(*combat);
+    } else {
+        return false;
+    }
+
+    static constexpr std::array<std::string_view, 9> kLocomotionMovements{{
+        "idle", "run", "jump", "double_jump", "fall", "dash", "dodge", "hurt", "death"
+    }};
+    static constexpr std::array<std::string_view, 10> kCombatMovements{{
+        "n1", "n2", "n3", "atk_forward", "atk_up", "atk_down", "slot1", "slot2", "slot3", "slot4"
+    }};
+    alaric_clips_.clear();
+    for (std::string_view mv : kLocomotionMovements) {
+        auto clip = umbra::art::load_flipbook_sidecar_file(
+            repo_root + "/games/blood_song/assets/alaric_" + std::string(mv) + ".json",
+            alaric_locomotion_atlas_.width,
+            alaric_locomotion_atlas_.height);
+        if (!clip) return false;
+        alaric_clips_.emplace(std::string(mv), std::move(*clip));
+    }
+    for (std::string_view mv : kCombatMovements) {
+        auto clip = umbra::art::load_flipbook_sidecar_file(
+            repo_root + "/games/blood_song/assets/alaric_" + std::string(mv) + ".json",
+            alaric_combat_atlas_.width,
+            alaric_combat_atlas_.height);
+        if (!clip) return false;
+        alaric_clips_.emplace(std::string(mv), std::move(*clip));
+    }
+    if (const auto* idle_clip = alaric_clip("idle")) {
+        alaric_player_.play(*idle_clip, true);
+        active_alaric_clip_name_ = "idle";
+    }
+
     if (!loc_.load_csv_file(repo_root + "/assets/localization/strings.csv", "pt-BR")) {
         return false;
     }
@@ -78,18 +125,27 @@ bool BloodSongRenderer::init(const std::string& repo_root) {
     return true;
 }
 
+const umbra::art::FlipbookClip* BloodSongRenderer::alaric_clip(std::string_view movement) const noexcept {
+    for (const auto& kv : alaric_clips_) {
+        if (kv.first == movement) {
+            return &kv.second;
+        }
+    }
+    return nullptr;
+}
+
 void BloodSongRenderer::render_frame(
     const GameWorld& world,
     umbra::rhi::RenderScene25D& scene,
     std::uint32_t fb_w,
     std::uint32_t fb_h,
-    bool show_touch_controls) {
+    bool show_touch_controls,
+    const umbra::input::SemanticInputState& sem) {
     if (!initialized_) return;
 
     scene.viewport_world_height = 10.0f;
     const auto vp = umbra::ui::UiViewport::compute(fb_w, fb_h);
     touch_pad_.rebuild_layout(vp.logical_w, vp.logical_h);
-    umbra::input::SemanticInputState sem{};
 
     ui_.begin_frame(scene, vp, sem);
 
@@ -99,6 +155,63 @@ void BloodSongRenderer::render_frame(
 
     if (world.mode() == GameMode::TitleMenu) {
         (void)ui_.draw_title_menu();
+        ui_.end_frame();
+        return;
+    }
+
+    if (world.mode() == GameMode::StageSelect) {
+        ui_.draw_menu_backdrop(0.32f);
+        const umbra::input::LogicalRect safe = vp.safe_bounds();
+        const float panel_w = std::min(820.0f, safe.w);
+        const float panel_h = std::min(740.0f, safe.h);
+        const umbra::input::LogicalRect panel_rect{
+            safe.x + (safe.w - panel_w) * 0.5f,
+            safe.y + (safe.h - panel_h) * 0.5f,
+            panel_w,
+            panel_h
+        };
+        umbra::ui::PanelStyle pstyle{};
+        pstyle.tint = {0.09f, 0.08f, 0.13f, 0.96f};
+        pstyle.accent_color = {0.90f, 0.18f, 0.24f, 1.0f};
+        pstyle.draw_border = true;
+        ui_.panel(panel_rect, pstyle, 8.0f);
+
+        umbra::ui::TextStyle title_style{};
+        title_style.font = umbra::ui::FontId::TitleGothic;
+        title_style.size_px = 48.0f;
+        title_style.color = {1.28f, 1.18f, 1.05f, 1.0f};
+        title_style.outline_color = {0.02f, 0.01f, 0.03f, 1.0f};
+        title_style.outline_px = 2.0f;
+        ui_.label(
+            {panel_rect.x + panel_rect.w * 0.5f, panel_rect.y + 32.0f},
+            "menu.principal.selecionar",
+            title_style,
+            umbra::ui::TextAlign::Center,
+            std::max(0.0f, panel_rect.w - 48.0f),
+            9.0f);
+
+        const auto& stages = world.catalog().slice_stages;
+        const std::uint32_t unlocked = world.unlocked_stages_mask() | 1u;
+        const std::uint32_t cursor = world.stage_select_cursor();
+        const float row_h = 52.0f;
+        const float row_gap = 6.0f;
+        const float start_y = panel_rect.y + 112.0f;
+        for (std::size_t i = 0; i < stages.size(); ++i) {
+            const std::uint32_t st_num = stages[i].number;
+            const bool is_unlocked = (unlocked & (1u << (st_num - 1u))) != 0u;
+            const bool is_selected = (st_num == cursor);
+            const umbra::input::LogicalRect row_rect{
+                panel_rect.x + 48.0f,
+                start_y + static_cast<float>(i) * (row_h + row_gap),
+                panel_w - 96.0f,
+                row_h
+            };
+            const auto state = !is_unlocked
+                ? umbra::ui::ButtonVisualState::Disabled
+                : (is_selected ? umbra::ui::ButtonVisualState::Focus : umbra::ui::ButtonVisualState::Normal);
+            const std::string row_label = std::to_string(st_num) + ". " + stages[i].display_name;
+            (void)ui_.button_ex(row_rect, row_label, state, {0.90f, 0.18f, 0.24f, 1.0f}, true);
+        }
         ui_.end_frame();
         return;
     }
@@ -120,6 +233,55 @@ void BloodSongRenderer::render_frame(
     auto world_to_screen_x = [&](float wx) {
         return vp.logical_w * 0.5f + (wx - world.camera_x()) * px_per_m + shake_x;
     };
+    const float world_w = scene.viewport_world_height * (vp.logical_w / vp.logical_h);
+    const float ground_world_y = scene.camera_pos.y + (0.5f - ground_y / vp.logical_h) * scene.viewport_world_height;
+
+    // 1b. Populate 2.5D Scene Lighting (Directional Moonlight + Point Lights + Ground Platform)
+    scene.time_sec = time_s;
+    scene.sun.dir = umbra::math::normalize(umbra::math::Vec3{-0.42f, -0.74f, -0.52f});
+    scene.sun.color = {biome_light.x * 0.45f + 0.45f, biome_light.y * 0.45f + 0.50f, biome_light.z * 0.45f + 0.62f};
+    scene.sun.intensity = is_boss_intro ? 1.35f : 1.15f;
+
+    scene.platforms.clear();
+    umbra::rhi::PlatformDrawCmd floor_plat{};
+    floor_plat.bounds = {
+        scene.camera_pos.x - world_w * 0.65f,
+        ground_world_y - 0.85f,
+        scene.camera_pos.x + world_w * 0.65f,
+        ground_world_y
+    };
+    floor_plat.one_way = false;
+    scene.platforms.push_back(floor_plat);
+
+    scene.lights.clear();
+    const auto& player_ref = world.player();
+    const float hero_wx = scene.camera_pos.x + ((world_to_screen_x(player_ref.x) / vp.logical_w) - 0.5f) * world_w;
+    scene.lights.push_back(umbra::rhi::PointLight25D{
+        {hero_wx, ground_world_y + player_ref.y + 1.2f, 2.5f},
+        {hero_aura.x, hero_aura.y, hero_aura.z},
+        1.75f,
+        5.5f
+    });
+    scene.lights.push_back(umbra::rhi::PointLight25D{
+        {scene.camera_pos.x, ground_world_y + 2.6f, 3.0f},
+        {biome_light.x, biome_light.y, biome_light.z},
+        1.25f,
+        9.0f
+    });
+    for (const auto& e : world.enemies()) {
+        if (!e.alive || scene.lights.size() >= 8u) break;
+        if (!e.is_boss && e.telegraph_timer <= 0.0f) continue;
+        const float ex = scene.camera_pos.x + ((world_to_screen_x(e.x) / vp.logical_w) - 0.5f) * world_w;
+        const umbra::math::Vec3 lcol = e.is_boss
+            ? ((e.boss_phase >= 3u) ? umbra::math::Vec3{0.96f, 0.25f, 0.20f} : umbra::math::Vec3{0.22f, 0.92f, 0.45f})
+            : umbra::math::Vec3{0.95f, 0.35f, 0.28f};
+        scene.lights.push_back(umbra::rhi::PointLight25D{
+            {ex, ground_world_y + e.y + 1.4f, 2.5f},
+            lcol,
+            e.is_boss ? 2.10f : 1.40f,
+            e.is_boss ? 6.5f : 4.2f
+        });
+    }
 
     // 2. Active Enemies & Guardião da Floresta (REAL DEDICATED SPRITES from enemies_atlas.png!)
     std::vector<std::array<float, 3>> enemy_bars;
@@ -179,24 +341,99 @@ void BloodSongRenderer::render_frame(
         }
     }
 
-    // 3. Player Hero (Alaric von Kreiger) with ground shadow, flame aura, dash ghosts & weapon slash arc
+    // 3. Player Hero (Alaric von Kreiger) via 12-Frame Flipbook + 2.5D Normal Map + Elliptical Contact Shadow
     const auto& p = world.player();
     const float hero_sx = world_to_screen_x(p.x);
-    const bool draw_slash = !world.slashes().empty();
-    const float slash_p = draw_slash ? std::clamp(world.slashes().back().age_s / std::max(0.001f, world.slashes().back().duration_s), 0.0f, 1.0f) : 0.0f;
-    ui_.draw_hero_actor_25d(
-        umbra::ui::HeroId::Alaric,
-        hero_sx,
-        ground_y,
-        p.y,
-        365.0f,
-        time_s,
-        draw_slash,
-        slash_p,
-        p.is_dodging(),
-        p.is_dodging() ? 0.92f : 0.0f,
-        p.facing,
-        7.55f);
+    const std::string_view desired_clip_name = world.desired_alaric_clip();
+    const umbra::art::FlipbookClip* desired_clip = alaric_clip(desired_clip_name);
+    if (desired_clip == nullptr) {
+        desired_clip = alaric_clip("idle");
+    }
+
+    if (desired_clip != nullptr) {
+        const std::uint64_t nonce = world.alaric_action_nonce();
+        const std::uint64_t sim_tick = world.sim_tick_count();
+        if (desired_clip_name != active_alaric_clip_name_ || nonce != last_alaric_nonce_ || alaric_player_.clip() == nullptr) {
+            alaric_player_.play(*desired_clip, true);
+            active_alaric_clip_name_ = std::string(desired_clip_name);
+            last_alaric_nonce_ = nonce;
+            last_alaric_sim_tick_ = sim_tick;
+        } else {
+            if (sim_tick < last_alaric_sim_tick_) {
+                last_alaric_sim_tick_ = sim_tick;
+            }
+            const std::uint64_t delta_ticks = std::min<std::uint64_t>(sim_tick - last_alaric_sim_tick_, 1200u);
+            for (std::uint64_t t = 0u; t < delta_ticks; ++t) {
+                alaric_player_.tick();
+            }
+            last_alaric_sim_tick_ = sim_tick;
+        }
+
+        const bool is_locomotion =
+            desired_clip_name == "idle" || desired_clip_name == "run" || desired_clip_name == "jump" ||
+            desired_clip_name == "double_jump" || desired_clip_name == "fall" || desired_clip_name == "dash" ||
+            desired_clip_name == "dodge" || desired_clip_name == "hurt" || desired_clip_name == "death";
+        const umbra::art::FlipbookAtlas* active_atlas = is_locomotion
+            ? &alaric_locomotion_atlas_
+            : &alaric_combat_atlas_;
+
+        const float draw_h = 365.0f;
+        const float draw_w = draw_h * (static_cast<float>(desired_clip->canvas_width) /
+                                       static_cast<float>(std::max<std::uint32_t>(1u, desired_clip->canvas_height)));
+        const float world_h = std::max(scene.viewport_world_height, 0.5f);
+        const float lift_world = (p.y * 92.0f / vp.logical_h) * world_h;
+        const umbra::math::Vec2 hero_world_size{(draw_w / vp.logical_w) * world_w, (draw_h / vp.logical_h) * world_h};
+        const umbra::art::UvRect frame_uv = alaric_player_.current_frame().uv;
+
+        // Dash / Dodge crimson afterimages using active FlipbookFrame UV
+        if (p.is_dodging()) {
+            for (int g = 1; g <= 2; ++g) {
+                umbra::rhi::SpriteDrawCmd ghost{};
+                ghost.atlas = active_atlas;
+                ghost.uv_rect = frame_uv;
+                ghost.world_pos = {hero_wx - p.facing * (0.35f * static_cast<float>(g)), ground_world_y + lift_world};
+                ghost.world_size = hero_world_size;
+                ghost.pivot = desired_clip->pivot;
+                ghost.z_layer = 1.95f - 0.02f * static_cast<float>(g);
+                ghost.flip_x = (p.facing < 0.0f);
+                ghost.is_ghost = true;
+                ghost.ghost_tint = {0.90f, 0.18f, 0.24f};
+                ghost.alpha = (g == 1) ? 0.45f : 0.24f;
+                ghost.tint = {1.0f, 0.35f, 0.40f, ghost.alpha};
+                scene.sprites.push_back(ghost);
+            }
+        }
+
+        // Main Alaric SpriteDrawCmd (z_layer = 2.0f < 7.0f -> Pass 2b vk_sprite25d normal-mapped lighting + rim light + contact shadow)
+        umbra::rhi::SpriteDrawCmd hero_cmd{};
+        hero_cmd.atlas = active_atlas;
+        hero_cmd.uv_rect = frame_uv;
+        hero_cmd.world_pos = {hero_wx, ground_world_y + lift_world};
+        hero_cmd.world_size = hero_world_size;
+        hero_cmd.pivot = desired_clip->pivot;
+        hero_cmd.z_layer = 2.0f;
+        hero_cmd.flip_x = (p.facing < 0.0f);
+        hero_cmd.alpha = 1.0f;
+        hero_cmd.tint = {1.0f, 1.0f, 1.0f, 1.0f};
+        hero_cmd.material = umbra::art::Material25D::shadow_hunter_default();
+        hero_cmd.material.hit_flash = (p.hurt_flash_ticks > 0u) ? 0.65f : 0.0f;
+        hero_cmd.material.rim_intensity = 1.15f;
+        hero_cmd.material.normal_strength = 1.0f;
+        scene.sprites.push_back(hero_cmd);
+    }
+
+    if (!world.slashes().empty()) {
+        const float slash_p = std::clamp(world.slashes().back().age_s / std::max(0.001f, world.slashes().back().duration_s), 0.0f, 1.0f);
+        const float sa = (1.0f - slash_p) * 0.90f;
+        emit_logical_sprite(scene, vp, &p33_atlas_.atlas,
+                            hero_sx + p.facing * 92.0f,
+                            ground_y - p.y * 92.0f - 175.0f,
+                            185.0f, 130.0f,
+                            p33_atlas_.uv_slash_ribbon,
+                            {1.35f, 0.28f, 0.34f, sa},
+                            2.15f,
+                            p.facing < 0.0f);
+    }
 
     // 4. Painted Projectiles (Player blood wave = crimson; Enemy poison/root = toxic emerald-violet!)
     for (const auto& proj : world.projectiles()) {

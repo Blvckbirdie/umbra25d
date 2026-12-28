@@ -131,7 +131,9 @@ struct CachedAtlasSlot {
     uint32_t height = 0U;
     uint64_t last_used_frame = 0U;
     VkImageResource image{};
+    VkImageResource normal_image{};
     VkDescriptorSet desc_set = VK_NULL_HANDLE;
+    bool has_normal = false;
     bool uploaded = false;
     bool in_use = false;
 };
@@ -148,6 +150,7 @@ struct PendingAtlasUpload {
     uint32_t width = 0U;
     uint32_t height = 0U;
     VkDeviceSize staging_offset = 0U;
+    bool is_normal = false;
 };
 
 void warn_legacy_texel_cap_once(
@@ -418,6 +421,7 @@ public:
         frame_counter_ += 1U;
         legacy_texel_verts_frame_ = 0U;
         mesh_verts_cpu_.clear();
+        shadow_verts_cpu_.clear();
         vfx_verts_cpu_.clear();
         sprite_verts_cpu_.clear();
         flipbook_batches_.clear();
@@ -436,6 +440,11 @@ public:
             return;
         }
         if (!ensure_vertex_buffer_capacity(
+                shadow_vb_,
+                shadow_verts_cpu_.size() * sizeof(VfxVertex25D))) {
+            return;
+        }
+        if (!ensure_vertex_buffer_capacity(
                 vfx_vb_,
                 vfx_verts_cpu_.size() * sizeof(VfxVertex25D))) {
             return;
@@ -451,6 +460,12 @@ public:
                 mesh_vb_.mapped,
                 mesh_verts_cpu_.data(),
                 mesh_verts_cpu_.size() * sizeof(MeshVertex25D));
+        }
+        if (!shadow_verts_cpu_.empty()) {
+            std::memcpy(
+                shadow_vb_.mapped,
+                shadow_verts_cpu_.data(),
+                shadow_verts_cpu_.size() * sizeof(VfxVertex25D));
         }
         if (!vfx_verts_cpu_.empty()) {
             std::memcpy(
@@ -637,14 +652,94 @@ public:
             vkCmdEndRendering(cmd_buf_);
         }
 
+        // ---- PASS 2s: Alpha-Blended Elliptical Contact Shadows ----
+        if (!shadow_verts_cpu_.empty() && pipe_shadow25d_ != VK_NULL_HANDLE) {
+            std::array<VkImageMemoryBarrier2, 2> barriers{};
+            barriers[0] = make_image_barrier(
+                hdr_img_.image,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            barriers[1] = make_image_barrier(
+                depth_img_.image,
+                VK_IMAGE_ASPECT_DEPTH_BIT,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                    VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                    VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+            VkDependencyInfo dep{};
+            dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            dep.imageMemoryBarrierCount = static_cast<uint32_t>(barriers.size());
+            dep.pImageMemoryBarriers = barriers.data();
+            vkCmdPipelineBarrier2(cmd_buf_, &dep);
+
+            VkRenderingAttachmentInfo color_att{};
+            color_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            color_att.imageView = hdr_img_.view;
+            color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+            VkRenderingAttachmentInfo depth_att{};
+            depth_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            depth_att.imageView = depth_img_.view;
+            depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            depth_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            depth_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+            VkRenderingInfo ri{};
+            ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            ri.renderArea = scissor;
+            ri.layerCount = 1U;
+            ri.colorAttachmentCount = 1U;
+            ri.pColorAttachments = &color_att;
+            ri.pDepthAttachment = &depth_att;
+
+            vkCmdBeginRendering(cmd_buf_, &ri);
+            vkCmdSetViewport(cmd_buf_, 0U, 1U, &viewport);
+            vkCmdSetScissor(cmd_buf_, 0U, 1U, &scissor);
+            vkCmdBindPipeline(cmd_buf_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_shadow25d_);
+            vkCmdBindDescriptorSets(
+                cmd_buf_,
+                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                layout_mesh_,
+                0U,
+                1U,
+                &mesh_desc_set_,
+                0U,
+                nullptr);
+            const VkDeviceSize vb_offset = 0U;
+            vkCmdBindVertexBuffers(cmd_buf_, 0U, 1U, &shadow_vb_.buffer, &vb_offset);
+            vkCmdDraw(
+                cmd_buf_,
+                static_cast<uint32_t>(shadow_verts_cpu_.size()),
+                1U,
+                0U,
+                0U);
+            vkCmdEndRendering(cmd_buf_);
+            stats_.draw_calls += 1U;
+        }
+
         // ---- PASS 2b: Flipbook 2D Textured Quads (6 verts/sprite, grouped by atlas) ----
         if (!flipbook_batches_.empty() && pipe_sprite25d_ != VK_NULL_HANDLE) {
             if (!pending_atlas_uploads_.empty()) {
                 std::vector<VkImageMemoryBarrier2> to_dst;
                 to_dst.reserve(pending_atlas_uploads_.size());
                 for (const PendingAtlasUpload& up : pending_atlas_uploads_) {
+                    VkImage target_img = up.is_normal
+                        ? atlas_cache_[up.atlas_slot].normal_image.image
+                        : atlas_cache_[up.atlas_slot].image.image;
                     to_dst.push_back(make_image_barrier(
-                        atlas_cache_[up.atlas_slot].image.image,
+                        target_img,
                         VK_IMAGE_ASPECT_COLOR_BIT,
                         VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
                         0U,
@@ -660,6 +755,9 @@ public:
                 vkCmdPipelineBarrier2(cmd_buf_, &dep_dst);
 
                 for (const PendingAtlasUpload& up : pending_atlas_uploads_) {
+                    VkImage target_img = up.is_normal
+                        ? atlas_cache_[up.atlas_slot].normal_image.image
+                        : atlas_cache_[up.atlas_slot].image.image;
                     VkBufferImageCopy region{};
                     region.bufferOffset = up.staging_offset;
                     region.bufferRowLength = 0U;
@@ -674,7 +772,7 @@ public:
                     vkCmdCopyBufferToImage(
                         cmd_buf_,
                         atlas_staging_buf_.buffer,
-                        atlas_cache_[up.atlas_slot].image.image,
+                        target_img,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                         1U,
                         &region);
@@ -683,8 +781,11 @@ public:
                 std::vector<VkImageMemoryBarrier2> to_read;
                 to_read.reserve(pending_atlas_uploads_.size());
                 for (const PendingAtlasUpload& up : pending_atlas_uploads_) {
+                    VkImage target_img = up.is_normal
+                        ? atlas_cache_[up.atlas_slot].normal_image.image
+                        : atlas_cache_[up.atlas_slot].image.image;
                     to_read.push_back(make_image_barrier(
-                        atlas_cache_[up.atlas_slot].image.image,
+                        target_img,
                         VK_IMAGE_ASPECT_COLOR_BIT,
                         VK_PIPELINE_STAGE_2_COPY_BIT,
                         VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -778,13 +879,17 @@ public:
                 if (batch.is_ui) {
                     continue;
                 }
+                const std::array<VkDescriptorSet, 2> sets = {
+                    atlas_cache_[batch.atlas_slot].desc_set,
+                    mesh_desc_set_
+                };
                 vkCmdBindDescriptorSets(
                     cmd_buf_,
                     VK_PIPELINE_BIND_POINT_GRAPHICS,
                     layout_sprite25d_,
                     0U,
-                    1U,
-                    &atlas_cache_[batch.atlas_slot].desc_set,
+                    static_cast<uint32_t>(sets.size()),
+                    sets.data(),
                     0U,
                     nullptr);
                 vkCmdDraw(cmd_buf_, batch.vertex_count, 1U, batch.first_vertex, 0U);
@@ -925,13 +1030,17 @@ public:
                 if (!batch.is_ui) {
                     continue;
                 }
+                const std::array<VkDescriptorSet, 2> sets = {
+                    atlas_cache_[batch.atlas_slot].desc_set,
+                    mesh_desc_set_
+                };
                 vkCmdBindDescriptorSets(
                     cmd_buf_,
                     VK_PIPELINE_BIND_POINT_GRAPHICS,
                     layout_sprite25d_,
                     0U,
-                    1U,
-                    &atlas_cache_[batch.atlas_slot].desc_set,
+                    static_cast<uint32_t>(sets.size()),
+                    sets.data(),
                     0U,
                     nullptr);
                 vkCmdDraw(cmd_buf_, batch.vertex_count, 1U, batch.first_vertex, 0U);
@@ -1559,6 +1668,14 @@ private:
                 sprite_vb_)) {
             return false;
         }
+        if (!create_buffer(
+                4096U * sizeof(VfxVertex25D),
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                kHostCoherent,
+                true,
+                shadow_vb_)) {
+            return false;
+        }
         const VkDeviceSize readback_bytes =
             static_cast<VkDeviceSize>(width_) * static_cast<VkDeviceSize>(height_) * 4U;
         if (!create_buffer(
@@ -1567,6 +1684,10 @@ private:
                 kHostCoherent,
                 true,
                 readback_buf_)) {
+            return false;
+        }
+
+        if (!create_flat_normal_texture()) {
             return false;
         }
 
@@ -1618,10 +1739,32 @@ private:
             }
         }
 
-        // Descriptor Pool (mesh UBO + tonemap sampler + 8 cached flipbook atlas samplers)
+        // Sprite25D Combined Image Sampler Layout (set=0, binding=0 albedo + binding=1 normal)
+        {
+            std::array<VkDescriptorSetLayoutBinding, 2> bindings{};
+            bindings[0].binding = 0U;
+            bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            bindings[0].descriptorCount = 1U;
+            bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+            bindings[1].binding = 1U;
+            bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            bindings[1].descriptorCount = 1U;
+            bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+            VkDescriptorSetLayoutCreateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+            info.bindingCount = static_cast<uint32_t>(bindings.size());
+            info.pBindings = bindings.data();
+            if (vkCreateDescriptorSetLayout(device_, &info, nullptr, &sprite_dsl_) != VK_SUCCESS) {
+                return false;
+            }
+        }
+
+        // Descriptor Pool (mesh UBO + tonemap sampler + 8 cached flipbook atlas albedo+normal samplers)
         std::array<VkDescriptorPoolSize, 2> pool_sizes{};
         pool_sizes[0] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1U};
-        pool_sizes[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1U + kMaxCachedFlipbookAtlases};
+        pool_sizes[1] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1U + kMaxCachedFlipbookAtlases * 2U};
 
         VkDescriptorPoolCreateInfo dpci{};
         dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -1646,7 +1789,7 @@ private:
         tonemap_desc_set_ = sets[1];
 
         std::array<VkDescriptorSetLayout, kMaxCachedFlipbookAtlases> atlas_layouts{};
-        atlas_layouts.fill(tonemap_dsl_);
+        atlas_layouts.fill(sprite_dsl_);
         std::array<VkDescriptorSet, kMaxCachedFlipbookAtlases> atlas_sets{};
         VkDescriptorSetAllocateInfo atlas_dsai{};
         atlas_dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -1742,10 +1885,11 @@ private:
             pcr.offset = 0U;
             pcr.size = sizeof(SpritePushConstants);
 
+            const std::array<VkDescriptorSetLayout, 2> dsls = {sprite_dsl_, mesh_dsl_};
             VkPipelineLayoutCreateInfo plci{};
             plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            plci.setLayoutCount = 1U;
-            plci.pSetLayouts = &tonemap_dsl_;
+            plci.setLayoutCount = static_cast<uint32_t>(dsls.size());
+            plci.pSetLayouts = dsls.data();
             plci.pushConstantRangeCount = 1U;
             plci.pPushConstantRanges = &pcr;
             if (vkCreatePipelineLayout(device_, &plci, nullptr, &layout_sprite25d_) != VK_SUCCESS) {
@@ -2155,6 +2299,92 @@ private:
             }
         }
 
+        // ---- Pipeline 6: Alpha-Blended Elliptical Contact Shadows (HDR RGBA16F + Depth Test, SRC_ALPHA) ----
+        {
+            const VkShaderModule sm_sh_f = load_shader_module("vk_shadow25d.frag.spv");
+            if (sm_vfx_v != VK_NULL_HANDLE && sm_sh_f != VK_NULL_HANDLE) {
+                const auto stages = make_stages(sm_vfx_v, sm_sh_f);
+
+                VkVertexInputBindingDescription binding{};
+                binding.binding = 0U;
+                binding.stride = sizeof(VfxVertex25D);
+                binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+                std::array<VkVertexInputAttributeDescription, 4> attrs{};
+                attrs[0] = {0U, 0U, VK_FORMAT_R32G32B32_SFLOAT, offsetof(VfxVertex25D, pos)};
+                attrs[1] = {1U, 0U, VK_FORMAT_R32G32_SFLOAT, offsetof(VfxVertex25D, uv)};
+                attrs[2] = {2U, 0U, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(VfxVertex25D, color_alpha)};
+                attrs[3] = {3U, 0U, VK_FORMAT_R32_SFLOAT, offsetof(VfxVertex25D, vfx_mode)};
+
+                VkPipelineVertexInputStateCreateInfo vi{};
+                vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+                vi.vertexBindingDescriptionCount = 1U;
+                vi.pVertexBindingDescriptions = &binding;
+                vi.vertexAttributeDescriptionCount = static_cast<uint32_t>(attrs.size());
+                vi.pVertexAttributeDescriptions = attrs.data();
+
+                VkPipelineRasterizationStateCreateInfo rs{};
+                rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+                rs.polygonMode = VK_POLYGON_MODE_FILL;
+                rs.cullMode = VK_CULL_MODE_NONE;
+                rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+                rs.lineWidth = 1.0f;
+
+                VkPipelineDepthStencilStateCreateInfo ds{};
+                ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+                ds.depthTestEnable = VK_TRUE;
+                ds.depthWriteEnable = VK_FALSE;
+                ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+
+                VkPipelineColorBlendAttachmentState cba{};
+                cba.blendEnable = VK_TRUE;
+                cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+                cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                cba.colorBlendOp = VK_BLEND_OP_ADD;
+                cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                cba.alphaBlendOp = VK_BLEND_OP_ADD;
+                cba.colorWriteMask =
+                    VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                    VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+
+                VkPipelineColorBlendStateCreateInfo cb{};
+                cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+                cb.attachmentCount = 1U;
+                cb.pAttachments = &cba;
+
+                const VkFormat hdr_fmt = hdr_img_.format;
+                VkPipelineRenderingCreateInfo prci{};
+                prci.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+                prci.colorAttachmentCount = 1U;
+                prci.pColorAttachmentFormats = &hdr_fmt;
+                prci.depthAttachmentFormat = depth_img_.format;
+
+                VkGraphicsPipelineCreateInfo gpci{};
+                gpci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+                gpci.pNext = &prci;
+                gpci.stageCount = static_cast<uint32_t>(stages.size());
+                gpci.pStages = stages.data();
+                gpci.pVertexInputState = &vi;
+                gpci.pInputAssemblyState = &ia_info;
+                gpci.pViewportState = &vp_info;
+                gpci.pRasterizationState = &rs;
+                gpci.pMultisampleState = &ms_info;
+                gpci.pDepthStencilState = &ds;
+                gpci.pColorBlendState = &cb;
+                gpci.pDynamicState = &dyn_info;
+                gpci.layout = layout_mesh_;
+
+                if (vkCreateGraphicsPipelines(
+                        device_, VK_NULL_HANDLE, 1U, &gpci, nullptr, &pipe_shadow25d_) != VK_SUCCESS) {
+                    pipe_shadow25d_ = VK_NULL_HANDLE;
+                }
+            }
+            if (sm_sh_f != VK_NULL_HANDLE) {
+                vkDestroyShaderModule(device_, sm_sh_f, nullptr);
+            }
+        }
+
         cleanup_modules();
         return true;
     }
@@ -2163,6 +2393,9 @@ private:
         if (device_ != VK_NULL_HANDLE) {
             vkDeviceWaitIdle(device_);
 
+            if (pipe_shadow25d_ != VK_NULL_HANDLE) {
+                vkDestroyPipeline(device_, pipe_shadow25d_, nullptr);
+            }
             if (pipe_sprite25d_ != VK_NULL_HANDLE) {
                 vkDestroyPipeline(device_, pipe_sprite25d_, nullptr);
             }
@@ -2193,13 +2426,19 @@ private:
             }
 
             for (CachedAtlasSlot& slot : atlas_cache_) {
+                destroy_image(slot.normal_image);
                 destroy_image(slot.image);
+                slot.has_normal = false;
                 slot.in_use = false;
                 slot.uploaded = false;
             }
+            destroy_image(flat_normal_img_);
 
             if (desc_pool_ != VK_NULL_HANDLE) {
                 vkDestroyDescriptorPool(device_, desc_pool_, nullptr);
+            }
+            if (sprite_dsl_ != VK_NULL_HANDLE) {
+                vkDestroyDescriptorSetLayout(device_, sprite_dsl_, nullptr);
             }
             if (tonemap_dsl_ != VK_NULL_HANDLE) {
                 vkDestroyDescriptorSetLayout(device_, tonemap_dsl_, nullptr);
@@ -2217,6 +2456,7 @@ private:
             destroy_image(hdr_img_);
 
             destroy_buffer(atlas_staging_buf_);
+            destroy_buffer(shadow_vb_);
             destroy_buffer(sprite_vb_);
             destroy_buffer(readback_buf_);
             destroy_buffer(vfx_vb_);
@@ -2351,20 +2591,38 @@ private:
         }
 
         const float height_fade = 1.0f - saturate(std::max(best_gap, 0.0f) / 2.6f);
-        const float rx = std::max(half_w * lerp(0.55f, 1.0f, height_fade), 0.15f);
-        const float ry = 0.085f;
+        const float rx = std::max(half_w * lerp(0.55f, 1.05f, height_fade), 0.15f);
+        const float ry = 0.12f;
         const float cy = ground->bounds.max_y - 0.04f;
         const float shadow_z = (ground->one_way ? -0.05f : -0.10f) + 0.012f;
+        const float shadow_alpha = 0.72f * height_fade;
 
-        push_mesh_quad_ccw(
-            {feet_pos.x - rx, cy - ry},
-            {feet_pos.x + rx, cy + ry},
-            shadow_z,
-            {0.0f, 0.65f, 0.76f},
-            {0.02f, 0.022f, 0.032f, 1.0f},
-            {0.5f, 0.95f, 0.0f, 0.25f},
-            {0.0f, 0.0f, 0.0f},
-            0.0f);
+        auto mk = [&](float x, float y, float u, float v) noexcept {
+            VfxVertex25D sv{};
+            sv.pos[0] = x;
+            sv.pos[1] = y;
+            sv.pos[2] = shadow_z;
+            sv.uv[0] = u;
+            sv.uv[1] = v;
+            sv.color_alpha[0] = 0.015f;
+            sv.color_alpha[1] = 0.018f;
+            sv.color_alpha[2] = 0.028f;
+            sv.color_alpha[3] = shadow_alpha;
+            sv.vfx_mode = 0.0f;
+            return sv;
+        };
+
+        const VfxVertex25D bl = mk(feet_pos.x - rx, cy - ry, -1.0f, -1.0f);
+        const VfxVertex25D br = mk(feet_pos.x + rx, cy - ry,  1.0f, -1.0f);
+        const VfxVertex25D tr = mk(feet_pos.x + rx, cy + ry,  1.0f,  1.0f);
+        const VfxVertex25D tl = mk(feet_pos.x - rx, cy + ry, -1.0f,  1.0f);
+
+        shadow_verts_cpu_.push_back(bl);
+        shadow_verts_cpu_.push_back(br);
+        shadow_verts_cpu_.push_back(tr);
+        shadow_verts_cpu_.push_back(bl);
+        shadow_verts_cpu_.push_back(tr);
+        shadow_verts_cpu_.push_back(tl);
     }
 
     void append_contact_shadows(const RenderScene25D& scene) {
@@ -2492,10 +2750,132 @@ private:
         }
     }
 
+    [[nodiscard]] bool create_flat_normal_texture() noexcept {
+        if (!create_image_2d(
+                1U,
+                1U,
+                VK_FORMAT_R8G8B8A8_UNORM,
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                flat_normal_img_)) {
+            return false;
+        }
+
+        VkBufferResource staging{};
+        if (!create_buffer(
+                64U,
+                VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                true,
+                staging)) {
+            return false;
+        }
+        const std::array<uint8_t, 4> flat_normal = {128U, 128U, 255U, 255U};
+        std::memcpy(staging.mapped, flat_normal.data(), flat_normal.size());
+
+        vkResetCommandBuffer(cmd_buf_, 0U);
+        VkCommandBufferBeginInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (vkBeginCommandBuffer(cmd_buf_, &bi) != VK_SUCCESS) {
+            destroy_buffer(staging);
+            return false;
+        }
+
+        const VkImageMemoryBarrier2 to_dst = make_image_barrier(
+            flat_normal_img_.image,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+            0U,
+            VK_PIPELINE_STAGE_2_COPY_BIT,
+            VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkDependencyInfo dep_dst{};
+        dep_dst.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        dep_dst.imageMemoryBarrierCount = 1U;
+        dep_dst.pImageMemoryBarriers = &to_dst;
+        vkCmdPipelineBarrier2(cmd_buf_, &dep_dst);
+
+        VkBufferImageCopy region{};
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1U;
+        region.imageExtent = {1U, 1U, 1U};
+        vkCmdCopyBufferToImage(
+            cmd_buf_,
+            staging.buffer,
+            flat_normal_img_.image,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            1U,
+            &region);
+
+        const VkImageMemoryBarrier2 to_read = make_image_barrier(
+            flat_normal_img_.image,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_PIPELINE_STAGE_2_COPY_BIT,
+            VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        VkDependencyInfo dep_read{};
+        dep_read.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        dep_read.imageMemoryBarrierCount = 1U;
+        dep_read.pImageMemoryBarriers = &to_read;
+        vkCmdPipelineBarrier2(cmd_buf_, &dep_read);
+
+        if (vkEndCommandBuffer(cmd_buf_) != VK_SUCCESS) {
+            destroy_buffer(staging);
+            return false;
+        }
+        VkSubmitInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1U;
+        si.pCommandBuffers = &cmd_buf_;
+        if (vkQueueSubmit(graphics_queue_, 1U, &si, VK_NULL_HANDLE) != VK_SUCCESS) {
+            destroy_buffer(staging);
+            return false;
+        }
+        vkQueueWaitIdle(graphics_queue_);
+        destroy_buffer(staging);
+        return true;
+    }
+
+    void write_atlas_descriptors(const CachedAtlasSlot& slot) noexcept {
+        std::array<VkDescriptorImageInfo, 2> infos{};
+        infos[0].sampler = linear_sampler_;
+        infos[0].imageView = slot.image.view;
+        infos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        infos[1].sampler = linear_sampler_;
+        infos[1].imageView = slot.has_normal ? slot.normal_image.view : flat_normal_img_.view;
+        infos[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        std::array<VkWriteDescriptorSet, 2> writes{};
+        for (uint32_t b = 0U; b < 2U; ++b) {
+            writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[b].dstSet = slot.desc_set;
+            writes[b].dstBinding = b;
+            writes[b].descriptorCount = 1U;
+            writes[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[b].pImageInfo = &infos[b];
+        }
+        vkUpdateDescriptorSets(
+            device_,
+            static_cast<uint32_t>(writes.size()),
+            writes.data(),
+            0U,
+            nullptr);
+    }
+
     [[nodiscard]] bool acquire_cached_atlas_slot(
         const umbra::art::FlipbookAtlas& atlas,
         std::vector<std::pair<uint32_t, const umbra::art::FlipbookAtlas*>>& upload_queue,
         uint32_t& out_slot) {
+        const bool want_normal =
+            !atlas.normal_rgba8.empty() &&
+            atlas.normal_rgba8.size() == atlas.albedo_rgba8.size();
+
         // 1. Check for existing resident slot with matching atlas_id
         for (uint32_t i = 0U; i < kMaxCachedFlipbookAtlases; ++i) {
             CachedAtlasSlot& slot = atlas_cache_[i];
@@ -2504,13 +2884,16 @@ private:
                 if (slot.uploaded &&
                     slot.content_version == atlas.content_version &&
                     slot.width == atlas.width &&
-                    slot.height == atlas.height) {
+                    slot.height == atlas.height &&
+                    slot.has_normal == want_normal) {
                     out_slot = i;
                     return true;
                 }
                 // Content or dimensions changed: wait GPU idle and re-upload into same slot
                 vkDeviceWaitIdle(device_);
+                destroy_image(slot.normal_image);
                 destroy_image(slot.image);
+                slot.has_normal = false;
                 if (!create_image_2d(
                         atlas.width,
                         atlas.height,
@@ -2522,18 +2905,22 @@ private:
                     slot.uploaded = false;
                     return false;
                 }
-                VkDescriptorImageInfo info{};
-                info.sampler = linear_sampler_;
-                info.imageView = slot.image.view;
-                info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                VkWriteDescriptorSet write{};
-                write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                write.dstSet = slot.desc_set;
-                write.dstBinding = 0U;
-                write.descriptorCount = 1U;
-                write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                write.pImageInfo = &info;
-                vkUpdateDescriptorSets(device_, 1U, &write, 0U, nullptr);
+                if (want_normal) {
+                    if (!create_image_2d(
+                            atlas.width,
+                            atlas.height,
+                            VK_FORMAT_R8G8B8A8_UNORM,
+                            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                            VK_IMAGE_ASPECT_COLOR_BIT,
+                            slot.normal_image)) {
+                        destroy_image(slot.image);
+                        slot.in_use = false;
+                        slot.uploaded = false;
+                        return false;
+                    }
+                    slot.has_normal = true;
+                }
+                write_atlas_descriptors(slot);
 
                 slot.content_version = atlas.content_version;
                 slot.width = atlas.width;
@@ -2569,7 +2956,9 @@ private:
         CachedAtlasSlot& slot = atlas_cache_[chosen];
         if (slot.in_use) {
             vkDeviceWaitIdle(device_);
+            destroy_image(slot.normal_image);
             destroy_image(slot.image);
+            slot.has_normal = false;
             slot.in_use = false;
             slot.uploaded = false;
         }
@@ -2582,18 +2971,20 @@ private:
                 slot.image)) {
             return false;
         }
-        VkDescriptorImageInfo info{};
-        info.sampler = linear_sampler_;
-        info.imageView = slot.image.view;
-        info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        VkWriteDescriptorSet write{};
-        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = slot.desc_set;
-        write.dstBinding = 0U;
-        write.descriptorCount = 1U;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        write.pImageInfo = &info;
-        vkUpdateDescriptorSets(device_, 1U, &write, 0U, nullptr);
+        if (want_normal) {
+            if (!create_image_2d(
+                    atlas.width,
+                    atlas.height,
+                    VK_FORMAT_R8G8B8A8_UNORM,
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT,
+                    slot.normal_image)) {
+                destroy_image(slot.image);
+                return false;
+            }
+            slot.has_normal = true;
+        }
+        write_atlas_descriptors(slot);
 
         slot.atlas_id = atlas.atlas_id;
         slot.content_version = atlas.content_version;
@@ -2696,6 +3087,12 @@ private:
                 rim_strength = std::max(cmd.material.rim_intensity, 0.0f);
             }
 
+            const bool cmd_is_ui = (cmd.z_layer >= 7.0f);
+            const bool is_unlit_ui = cmd_is_ui;
+            const float signed_normal_strength = is_unlit_ui
+                ? 0.0f
+                : ((cmd.flip_x ? -1.0f : 1.0f) * std::clamp(cmd.material.normal_strength, 0.002f, 2.0f));
+
             auto mk = [&](float x, float y, float u, float v) noexcept {
                 SpriteVertex25D sv{};
                 sv.pos[0] = x;
@@ -2709,8 +3106,8 @@ private:
                 sv.tint[3] = tint.w;
                 sv.extra[0] = hit_flash;
                 sv.extra[1] = is_ghost;
-                sv.extra[2] = (cmd.z_layer >= 7.0f) ? 0.0f : rim_strength;
-                sv.extra[3] = 0.0f;
+                sv.extra[2] = is_unlit_ui ? 0.0f : rim_strength;
+                sv.extra[3] = signed_normal_strength;
                 return sv;
             };
 
@@ -2727,7 +3124,6 @@ private:
             sprite_verts_cpu_.push_back(tr);
             sprite_verts_cpu_.push_back(tl);
 
-            const bool cmd_is_ui = (cmd.z_layer >= 7.0f);
             if (!flipbook_batches_.empty() &&
                 flipbook_batches_.back().atlas_slot == slot_idx &&
                 flipbook_batches_.back().is_ui == cmd_is_ui) {
@@ -2742,9 +3138,12 @@ private:
         if (!upload_queue.empty()) {
             VkDeviceSize total_bytes = 0U;
             for (const auto& [slot_idx, atlas_ptr] : upload_queue) {
-                (void)slot_idx;
                 const VkDeviceSize bytes = static_cast<VkDeviceSize>(atlas_ptr->albedo_rgba8.size());
                 total_bytes = ((total_bytes + 15U) & ~static_cast<VkDeviceSize>(15U)) + bytes;
+                if (atlas_cache_[slot_idx].has_normal) {
+                    const VkDeviceSize n_bytes = static_cast<VkDeviceSize>(atlas_ptr->normal_rgba8.size());
+                    total_bytes = ((total_bytes + 15U) & ~static_cast<VkDeviceSize>(15U)) + n_bytes;
+                }
             }
             if (!ensure_staging_buffer_capacity(
                     atlas_staging_buf_,
@@ -2767,9 +3166,24 @@ private:
                     slot_idx,
                     atlas_ptr->width,
                     atlas_ptr->height,
-                    offset
+                    offset,
+                    false
                 });
                 offset += static_cast<VkDeviceSize>(bytes);
+
+                if (atlas_cache_[slot_idx].has_normal) {
+                    offset = (offset + 15U) & ~static_cast<VkDeviceSize>(15U);
+                    const std::size_t n_bytes = atlas_ptr->normal_rgba8.size();
+                    std::memcpy(dst_base + offset, atlas_ptr->normal_rgba8.data(), n_bytes);
+                    pending_atlas_uploads_.push_back(PendingAtlasUpload{
+                        slot_idx,
+                        atlas_ptr->width,
+                        atlas_ptr->height,
+                        offset,
+                        true
+                    });
+                    offset += static_cast<VkDeviceSize>(n_bytes);
+                }
             }
         }
 
@@ -3114,17 +3528,20 @@ private:
     VkImageResource hdr_img_{};
     VkImageResource depth_img_{};
     VkImageResource srgb_img_{};
+    VkImageResource flat_normal_img_{};
     VkSampler linear_sampler_ = VK_NULL_HANDLE;
 
     VkBufferResource ubo_buf_{};
     VkBufferResource mesh_vb_{};
     VkBufferResource vfx_vb_{};
     VkBufferResource sprite_vb_{};
+    VkBufferResource shadow_vb_{};
     VkBufferResource atlas_staging_buf_{};
     VkBufferResource readback_buf_{};
 
     VkDescriptorSetLayout mesh_dsl_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout tonemap_dsl_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout sprite_dsl_ = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool_ = VK_NULL_HANDLE;
     VkDescriptorSet mesh_desc_set_ = VK_NULL_HANDLE;
     VkDescriptorSet tonemap_desc_set_ = VK_NULL_HANDLE;
@@ -3139,12 +3556,14 @@ private:
     VkPipeline pipe_vfx25d_ = VK_NULL_HANDLE;
     VkPipeline pipe_tonemap_ = VK_NULL_HANDLE;
     VkPipeline pipe_sprite25d_ = VK_NULL_HANDLE;
+    VkPipeline pipe_shadow25d_ = VK_NULL_HANDLE;
 
     std::array<CachedAtlasSlot, kMaxCachedFlipbookAtlases> atlas_cache_{};
     uint64_t frame_counter_ = 0U;
     uint32_t legacy_texel_verts_frame_ = 0U;
 
     std::vector<MeshVertex25D> mesh_verts_cpu_;
+    std::vector<VfxVertex25D> shadow_verts_cpu_;
     std::vector<VfxVertex25D> vfx_verts_cpu_;
     std::vector<SpriteVertex25D> sprite_verts_cpu_;
     std::vector<FlipbookBatch> flipbook_batches_;

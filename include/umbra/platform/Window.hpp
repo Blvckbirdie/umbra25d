@@ -29,6 +29,20 @@ struct WindowInputState {
     bool mouse_left_held = false;
     bool mouse_left_pressed = false;
     bool save_pressed = false;         // Ctrl+S or F5
+
+    // Extended directional, combat skill, item, UI navigation & focus fields (M2 / Stage 4)
+    bool move_up_held = false;         // W / Up / D-pad Up / Left Stick Y < -0.55
+    bool move_up_pressed = false;
+    bool move_down_held = false;       // S / Down / D-pad Down / Left Stick Y > 0.55
+    bool move_down_pressed = false;
+    bool slot1_pressed = false;        // 1 / U / Gamepad LB
+    bool slot2_pressed = false;        // 2 / I / Gamepad RB
+    bool slot3_pressed = false;        // 3 / O / Gamepad LT (> 0.5)
+    bool slot4_pressed = false;        // 4 / L / Gamepad RT (> 0.5)
+    bool potion_pressed = false;       // Q / E / Gamepad Y
+    bool confirm_pressed = false;      // Enter / Gamepad A
+    bool cancel_pressed = false;       // Esc / Backspace / Gamepad B
+    bool focused = true;               // Window focus state
 };
 
 class IWindow {
@@ -45,6 +59,7 @@ public:
     [[nodiscard]] virtual std::uint32_t framebuffer_width() const noexcept = 0;
     [[nodiscard]] virtual std::uint32_t framebuffer_height() const noexcept = 0;
     [[nodiscard]] virtual bool consume_resized() noexcept = 0;
+    [[nodiscard]] virtual bool is_focused() const noexcept { return true; }
 
     [[nodiscard]] virtual WindowInputState sample_input() noexcept = 0;
     virtual void set_title(std::string_view title) = 0;
@@ -71,6 +86,7 @@ public:
     [[nodiscard]] std::uint32_t framebuffer_width() const noexcept override { return width_; }
     [[nodiscard]] std::uint32_t framebuffer_height() const noexcept override { return height_; }
     [[nodiscard]] bool consume_resized() noexcept override;
+    [[nodiscard]] bool is_focused() const noexcept override { return injected_input_.focused; }
 
     [[nodiscard]] WindowInputState sample_input() noexcept override;
     void set_title(std::string_view title) override;
@@ -92,6 +108,8 @@ private:
     bool resized_ = false;
     bool prev_jump_held_ = false;
     bool prev_mouse_left_held_ = false;
+    bool prev_move_up_held_ = false;
+    bool prev_move_down_held_ = false;
     WindowInputState injected_input_{};
 };
 

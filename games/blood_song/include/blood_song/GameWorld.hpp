@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace blood_song {
@@ -171,6 +172,7 @@ public:
     explicit GameWorld(CanonicalCatalog catalog);
 
     void start_stage(std::uint32_t stage_number);
+    void respawn_at_checkpoint(float checkpoint_x, float checkpoint_y, float hp = -1.0f);
     void set_mode(GameMode mode) noexcept { mode_ = mode; }
     void step(const FrameInput& input, float dt_sec = kSimFixedDt);
 
@@ -194,9 +196,27 @@ public:
     [[nodiscard]] float stage_banner_timer() const noexcept { return stage_banner_timer_; }
     [[nodiscard]] std::uint32_t kills_total() const noexcept { return kills_total_; }
     [[nodiscard]] std::uint32_t total_hits_landed() const noexcept { return hits_landed_; }
+    [[nodiscard]] std::uint32_t perfect_dodges() const noexcept { return perfect_dodges_; }
+    [[nodiscard]] bool boss_defeated() const noexcept { return boss_defeated_; }
+    void set_perfect_dodges(std::uint32_t count) noexcept { perfect_dodges_ = count; }
+    void set_boss_defeated(bool defeated) noexcept { boss_defeated_ = defeated; }
+    void set_stage_select_cursor(std::uint32_t stage) noexcept {
+        const std::uint32_t max_stage = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(catalog_.slice_stages.size()));
+        stage_select_cursor_ = std::clamp(stage, 1u, max_stage);
+    }
+    [[nodiscard]] std::uint32_t stage_select_cursor() const noexcept { return stage_select_cursor_; }
+    void set_unlocked_stages_mask(std::uint32_t mask) noexcept { unlocked_stages_mask_ = (mask | 1u); }
+    [[nodiscard]] std::uint32_t unlocked_stages_mask() const noexcept { return unlocked_stages_mask_; }
+    void set_selected_hero_id(std::uint8_t hero_id) noexcept { selected_hero_id_ = (hero_id <= 4u) ? hero_id : 0u; }
+    [[nodiscard]] std::uint8_t selected_hero_id() const noexcept { return selected_hero_id_; }
+    void set_blood_accessibility(std::uint8_t mode) noexcept { blood_accessibility_ = (mode <= 2u) ? mode : 0u; }
+    [[nodiscard]] std::uint8_t blood_accessibility() const noexcept { return blood_accessibility_; }
     [[nodiscard]] const EnemyEntity* active_boss() const noexcept;
     [[nodiscard]] const AudioEvents& audio_events() const noexcept { return audio_events_; }
     [[nodiscard]] std::array<float, 4> slot_cooldown_ratios() const noexcept;
+    [[nodiscard]] std::string_view desired_alaric_clip() const noexcept;
+    [[nodiscard]] std::uint64_t alaric_action_nonce() const noexcept { return alaric_action_nonce_; }
+    [[nodiscard]] std::uint64_t sim_tick_count() const noexcept { return sim_tick_count_; }
 
 private:
     void spawn_room_wave(std::uint32_t room_idx);
@@ -235,6 +255,14 @@ private:
     float boss_intro_timer_ = 0.0f;
     std::uint32_t kills_total_ = 0u;
     std::uint32_t hits_landed_ = 0u;
+    std::uint32_t perfect_dodges_ = 0u;
+    bool boss_defeated_ = false;
+    std::uint32_t stage_select_cursor_ = 1u;
+    std::uint32_t unlocked_stages_mask_ = 1u;
+    std::uint8_t selected_hero_id_ = 0u;
+    std::uint8_t blood_accessibility_ = 0u;
+    std::uint64_t alaric_action_nonce_ = 0u;
+    std::uint64_t sim_tick_count_ = 0u;
 };
 
 } // namespace blood_song

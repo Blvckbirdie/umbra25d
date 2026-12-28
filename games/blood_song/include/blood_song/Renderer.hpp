@@ -9,6 +9,8 @@
 #include "umbra/ui/UiSystem.hpp"
 
 #include <string>
+#include <string_view>
+#include <unordered_map>
 
 namespace blood_song {
 
@@ -23,10 +25,16 @@ public:
         umbra::rhi::RenderScene25D& scene,
         std::uint32_t fb_w,
         std::uint32_t fb_h,
-        bool show_touch_controls = true);
+        bool show_touch_controls = true,
+        const umbra::input::SemanticInputState& sem = {});
 
     [[nodiscard]] bool ready() const noexcept { return initialized_; }
     [[nodiscard]] bool has_enemy_atlas() const noexcept { return enemies_atlas_.valid(); }
+    [[nodiscard]] const umbra::art::FlipbookAtlas& enemies_atlas() const noexcept { return enemies_atlas_; }
+    [[nodiscard]] const umbra::art::FlipbookAtlas& alaric_locomotion_atlas() const noexcept { return alaric_locomotion_atlas_; }
+    [[nodiscard]] const umbra::art::FlipbookAtlas& alaric_combat_atlas() const noexcept { return alaric_combat_atlas_; }
+    [[nodiscard]] const umbra::art::FlipbookClip* alaric_clip(std::string_view movement) const noexcept;
+    [[nodiscard]] const umbra::art::FlipbookPlayer& alaric_player() const noexcept { return alaric_player_; }
 
 private:
     bool initialized_ = false;
@@ -39,6 +47,13 @@ private:
     umbra::art::UvRect uv_galho_{};
     umbra::art::UvRect uv_sapo_{};
     umbra::art::UvRect uv_guardiao_{};
+    umbra::art::FlipbookAtlas alaric_locomotion_atlas_{};
+    umbra::art::FlipbookAtlas alaric_combat_atlas_{};
+    std::unordered_map<std::string, umbra::art::FlipbookClip> alaric_clips_{};
+    umbra::art::FlipbookPlayer alaric_player_{};
+    std::string active_alaric_clip_name_{};
+    std::uint64_t last_alaric_nonce_ = 0u;
+    std::uint64_t last_alaric_sim_tick_ = 0u;
     umbra::art::FlipbookAtlas menu_bg_{};
     umbra::ui::LocalizationTable loc_{};
     umbra::ui::UiContext ui_{};

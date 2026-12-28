@@ -1,9 +1,18 @@
 #include "blood_song/CanonicalData.hpp"
+#include "blood_song/DesktopSession.hpp"
 #include "blood_song/GameWorld.hpp"
+#include "blood_song/Renderer.hpp"
+#include "umbra/rhi/Rhi.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <string>
+#include <string_view>
+#include <unordered_set>
 
 namespace {
 
@@ -247,6 +256,502 @@ void test_stage2_enemy_ai_boss_attacks_and_audio() {
     BS_CHECK(max_step_seen >= 2u || wrapped);
 }
 
+void test_stage3_blood_song_normals_lighting_and_headless_render() {
+    const auto cat = blood_song::CanonicalCatalog::load_from_data_dir(
+        "/home/antigravity/umbra25d/games/blood_song/data");
+
+    blood_song::BloodSongRenderer renderer{};
+    BS_CHECK(renderer.init("/home/antigravity/umbra25d"));
+    BS_CHECK(renderer.enemies_atlas().valid());
+    BS_CHECK(!renderer.enemies_atlas().normal_rgba8.empty());
+    BS_CHECK(renderer.enemies_atlas().normal_rgba8.size() == renderer.enemies_atlas().albedo_rgba8.size());
+
+    blood_song::GameWorld w(cat);
+    w.start_stage(1u);
+    for (int i = 0; i < 60; ++i) {
+        w.step({});
+    }
+
+    umbra::rhi::RenderScene25D scene{};
+    renderer.render_frame(w, scene, 640u, 360u, false);
+    BS_CHECK(scene.sun.intensity > 0.5f);
+    BS_CHECK(!scene.lights.empty());
+    BS_CHECK(!scene.platforms.empty());
+
+    if (umbra::rhi::is_vulkan_backend_available()) {
+        auto backend = umbra::rhi::create_vulkan_backend(640u, 360u);
+        BS_CHECK(backend != nullptr);
+        if (backend) {
+            backend->render_frame(scene);
+            const auto fb = backend->framebuffer_rgb8();
+            BS_CHECK(fb.size() == 640u * 360u * 3u);
+            std::uint64_t sum = 0u;
+            for (const std::uint8_t b : fb) {
+                sum += b;
+            }
+            BS_CHECK(sum > 0u);
+        }
+    }
+}
+
+void test_stage4_window_input_mapping() {
+    umbra::platform::WindowInputState win{};
+    win.character.move_x = -0.85f;
+    win.character.jump_pressed = true;
+    win.character.jump_held = true;
+    win.character.backdash_pressed = true;
+    win.character.attack_pressed = true;
+    win.move_up_held = true;
+    win.move_down_held = false;
+    win.slot1_pressed = true;
+    win.slot2_pressed = true;
+    win.slot3_pressed = true;
+    win.slot4_pressed = true;
+    win.potion_pressed = true;
+    win.toggle_pause_pressed = true;
+    win.confirm_pressed = true;
+    win.cancel_pressed = true;
+
+    const blood_song::FrameInput fi = blood_song::map_window_input_to_frame_input(win);
+    BS_CHECK(std::fabs(fi.move_x - (-0.85f)) < 1e-5f);
+    BS_CHECK(fi.jump_pressed && fi.jump_held && !fi.jump_released);
+    BS_CHECK(fi.dodge_pressed && fi.attack_pressed);
+    BS_CHECK(fi.dir_up && !fi.dir_down);
+    BS_CHECK(fi.slot1_pressed && fi.slot2_pressed && fi.slot3_pressed && fi.slot4_pressed);
+    BS_CHECK(fi.potion_pressed && fi.pause_pressed);
+
+    win.move_up_held = false;
+    win.character.down_held = true;
+    const blood_song::FrameInput fi_down = blood_song::map_window_input_to_frame_input(win);
+    BS_CHECK(!fi_down.dir_up && fi_down.dir_down);
+
+    const auto sem = blood_song::map_window_input_to_semantic(win);
+    BS_CHECK(sem.was_pressed(umbra::input::SemanticAction::Slot1));
+    BS_CHECK(sem.was_pressed(umbra::input::SemanticAction::Slot4));
+    BS_CHECK(sem.was_pressed(umbra::input::SemanticAction::Potion));
+    BS_CHECK(sem.was_pressed(umbra::input::SemanticAction::Confirm));
+    BS_CHECK(sem.was_pressed(umbra::input::SemanticAction::Cancel));
+}
+
+void test_stage4_save_v2_crc32_roundtrip_and_rejection() {
+    namespace fs = std::filesystem;
+    const auto cat = blood_song::CanonicalCatalog::load_from_data_dir(
+        "/home/antigravity/umbra25d/games/blood_song/data");
+
+    const fs::path tmp_dir = fs::temp_directory_path() / "blood_song_stage4_tests";
+    fs::create_directories(tmp_dir);
+    const fs::path save_path = tmp_dir / "test_slot.usave";
+    fs::remove(save_path);
+
+    // 1. Missing file cleanly returns false and keeps safe defaults
+    {
+        blood_song::GameWorld w(cat);
+        blood_song::DesktopSession sess(w, save_path.string());
+        BS_CHECK(!sess.load_save());
+        BS_CHECK(w.unlocked_stages_mask() == 1u);
+        BS_CHECK(w.selected_hero_id() == 0u);
+        BS_CHECK(w.blood_accessibility() == 0u);
+    }
+
+    // 2. Save v2 CRC32 round-trip
+    {
+        blood_song::GameWorld w(cat);
+        w.start_stage(3u);
+        w.set_unlocked_stages_mask(0b00111u);
+        w.set_selected_hero_id(3u);
+        w.set_blood_accessibility(1u);
+        w.set_perfect_dodges(7u);
+        w.set_boss_defeated(true);
+        blood_song::DesktopSession sess(w, save_path.string());
+        BS_CHECK(sess.save_now());
+        BS_CHECK(fs::exists(save_path));
+    }
+    {
+        blood_song::GameWorld w_loaded(cat);
+        blood_song::DesktopSession sess_loaded(w_loaded, save_path.string());
+        BS_CHECK(sess_loaded.load_save());
+        BS_CHECK(w_loaded.stage_select_cursor() == 3u);
+        BS_CHECK((w_loaded.unlocked_stages_mask() & 0b00111u) == 0b00111u);
+        BS_CHECK(w_loaded.selected_hero_id() == 3u);
+        BS_CHECK(w_loaded.blood_accessibility() == 1u);
+        BS_CHECK(w_loaded.perfect_dodges() == 7u);
+        BS_CHECK(w_loaded.boss_defeated());
+    }
+
+    // 3. Single-bit tamper rejection
+    {
+        std::ifstream ifs(save_path, std::ios::binary);
+        std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        BS_CHECK(!content.empty());
+        const std::size_t pos = content.find("selected_hero_id = 3");
+        BS_CHECK(pos != std::string::npos);
+        if (pos != std::string::npos) {
+            content[pos + 19] = '2'; // tamper 1 digit
+        }
+        const fs::path tampered_path = tmp_dir / "tampered.usave";
+        {
+            std::ofstream ofs(tampered_path, std::ios::binary | std::ios::trunc);
+            ofs << content;
+        }
+        blood_song::GameWorld w_bad(cat);
+        blood_song::DesktopSession sess_bad(w_bad, tampered_path.string());
+        BS_CHECK(!sess_bad.load_save());
+        BS_CHECK(w_bad.selected_hero_id() == 0u);
+        BS_CHECK(w_bad.unlocked_stages_mask() == 1u);
+    }
+
+    // 4. Truncated & garbage file rejection
+    {
+        const fs::path trunc_path = tmp_dir / "truncated.usave";
+        {
+            std::ofstream ofs(trunc_path, std::ios::binary | std::ios::trunc);
+            ofs << "# Umbra25D Save v2\nversion = 2\n";
+        }
+        blood_song::GameWorld w_trunc(cat);
+        blood_song::DesktopSession sess_trunc(w_trunc, trunc_path.string());
+        BS_CHECK(!sess_trunc.load_save());
+
+        const fs::path corrupt_path = tmp_dir / "corrupt.usave";
+        {
+            std::ofstream ofs(corrupt_path, std::ios::binary | std::ios::trunc);
+            ofs << "\xFF\x00\xAB\xCD" "corrupt_binary_payload";
+        }
+        blood_song::GameWorld w_corrupt(cat);
+        blood_song::DesktopSession sess_corrupt(w_corrupt, corrupt_path.string());
+        BS_CHECK(!sess_corrupt.load_save());
+    }
+
+    fs::remove_all(tmp_dir);
+}
+
+void test_stage4_desktop_state_transitions_and_audio_pause() {
+    const auto cat = blood_song::CanonicalCatalog::load_from_data_dir(
+        "/home/antigravity/umbra25d/games/blood_song/data");
+    blood_song::GameWorld w(cat);
+    w.set_unlocked_stages_mask(0b00011u); // Stages 1 and 2 unlocked
+
+    blood_song::BloodSongAudio audio{};
+    BS_CHECK(audio.init(true));
+    blood_song::DesktopSession sess(w, "");
+
+    // TitleMenu -> StageSelect
+    BS_CHECK(w.mode() == blood_song::GameMode::TitleMenu);
+    umbra::platform::WindowInputState in{};
+    in.confirm_pressed = true;
+    sess.handle_window_input(in, &audio);
+    BS_CHECK(w.mode() == blood_song::GameMode::StageSelect);
+
+    // Render StageSelect cleanly
+    blood_song::BloodSongRenderer renderer{};
+    BS_CHECK(renderer.init("/home/antigravity/umbra25d"));
+    umbra::rhi::RenderScene25D scene{};
+    renderer.render_frame(w, scene, 1280u, 720u, false, blood_song::map_window_input_to_semantic(in));
+    BS_CHECK(!scene.sprites.empty());
+
+    // StageSelect navigate down to Stage 2 and confirm -> Playing
+    in = {};
+    in.move_down_pressed = true;
+    sess.handle_window_input(in, &audio);
+    BS_CHECK(w.stage_select_cursor() == 2u);
+    in = {};
+    in.confirm_pressed = true;
+    sess.handle_window_input(in, &audio);
+    BS_CHECK(w.mode() == blood_song::GameMode::Playing);
+    BS_CHECK(w.current_stage_number() == 2u);
+
+    // Focus-loss auto-pause
+    in = {};
+    in.focused = false;
+    sess.handle_window_input(in, &audio);
+    BS_CHECK(w.mode() == blood_song::GameMode::Paused);
+    BS_CHECK(sess.auto_paused_by_focus());
+    BS_CHECK(audio.is_paused());
+
+    // Resume from pause
+    in = {};
+    in.focused = true;
+    in.toggle_pause_pressed = true;
+    sess.handle_window_input(in, &audio);
+    BS_CHECK(w.mode() == blood_song::GameMode::Playing);
+    BS_CHECK(!sess.auto_paused_by_focus());
+    BS_CHECK(!audio.is_paused());
+
+    // GameOver -> checkpoint respawn
+    w.set_mode(blood_song::GameMode::GameOver);
+    in = {};
+    in.confirm_pressed = true;
+    sess.handle_window_input(in, &audio);
+    BS_CHECK(w.mode() == blood_song::GameMode::Playing);
+    BS_CHECK(w.player().hp > 0.0f);
+
+    // Victory -> next stage
+    w.set_mode(blood_song::GameMode::Victory);
+    in = {};
+    in.confirm_pressed = true;
+    sess.handle_window_input(in, &audio);
+    BS_CHECK(w.current_stage_number() == 3u);
+    BS_CHECK(w.mode() == blood_song::GameMode::Playing);
+
+    audio.pump_deterministic(256u);
+    audio.stop();
+}
+
+void test_stage5_alaric_flipbook_sheets_and_sidecars() {
+    blood_song::BloodSongRenderer renderer{};
+    BS_CHECK(renderer.init("/home/antigravity/umbra25d"));
+
+    const auto& loco = renderer.alaric_locomotion_atlas();
+    const auto& combat = renderer.alaric_combat_atlas();
+    BS_CHECK(loco.valid());
+    BS_CHECK(combat.valid());
+    BS_CHECK(loco.width <= umbra::art::kMaxFlipbookAtlasDimension && loco.height <= umbra::art::kMaxFlipbookAtlasDimension);
+    BS_CHECK(combat.width <= umbra::art::kMaxFlipbookAtlasDimension && combat.height <= umbra::art::kMaxFlipbookAtlasDimension);
+    BS_CHECK(!loco.normal_rgba8.empty() && loco.normal_rgba8.size() == loco.albedo_rgba8.size());
+    BS_CHECK(!combat.normal_rgba8.empty() && combat.normal_rgba8.size() == combat.albedo_rgba8.size());
+
+    static constexpr std::array<std::string_view, 19> kAllMovements{{
+        "idle", "run", "jump", "double_jump", "fall", "dash", "dodge", "hurt", "death",
+        "n1", "n2", "n3", "atk_forward", "atk_up", "atk_down", "slot1", "slot2", "slot3", "slot4"
+    }};
+
+    auto frame_checksum = [](const umbra::art::FlipbookAtlas& atlas, const umbra::art::PixelRect& r) -> std::uint64_t {
+        std::uint64_t h = 14695981039346656037ull;
+        for (std::uint32_t y = r.y; y < r.y + r.h; ++y) {
+            for (std::uint32_t x = r.x; x < r.x + r.w; ++x) {
+                const std::size_t idx = (static_cast<std::size_t>(y) * atlas.width + x) * 4u;
+                for (std::size_t c = 0; c < 4u; ++c) {
+                    h ^= atlas.albedo_rgba8[idx + c];
+                    h *= 1099511628211ull;
+                }
+            }
+        }
+        return h;
+    };
+
+    for (std::size_t m_idx = 0; m_idx < kAllMovements.size(); ++m_idx) {
+        const std::string_view mv = kAllMovements[m_idx];
+        const auto* clip = renderer.alaric_clip(mv);
+        BS_CHECK(clip != nullptr);
+        if (clip == nullptr) continue;
+
+        BS_CHECK(clip->version == 1u);
+        BS_CHECK(clip->subject == "alaric");
+        BS_CHECK(clip->movement == mv);
+        BS_CHECK(clip->control == "canonical_alaric_v1");
+        BS_CHECK(clip->canvas_width == 128u && clip->canvas_height == 160u);
+        BS_CHECK(std::fabs(clip->pivot.x - 0.5f) < 1e-4f && std::fabs(clip->pivot.y - 1.0f) < 1e-4f);
+        BS_CHECK(clip->frames.size() == 12u);
+
+        const bool expect_loop = (mv == "idle" || mv == "run" || mv == "fall");
+        BS_CHECK(clip->loop == (expect_loop ? umbra::art::FlipbookLoopMode::Loop : umbra::art::FlipbookLoopMode::Once));
+
+        const auto& atlas = (m_idx < 9u) ? loco : combat;
+        std::unordered_set<std::uint64_t> checksums;
+        std::size_t total_events = 0u;
+        for (const auto& f : clip->frames) {
+            BS_CHECK(f.duration_ticks > 0u);
+            BS_CHECK(f.canvas_w == 128u && f.canvas_h == 160u);
+            BS_CHECK(f.atlas_rect.w == 128u && f.atlas_rect.h == 160u);
+            BS_CHECK(f.sockets.size() == 4u);
+            BS_CHECK(f.hurt_regions.size() == 3u);
+            total_events += f.events.size();
+            checksums.insert(frame_checksum(atlas, f.atlas_rect));
+        }
+        BS_CHECK(total_events > 0u);
+        BS_CHECK(checksums.size() == 12u); // Every frame visually distinct!
+    }
+}
+
+void test_stage5_alaric_state_machine_and_renderer_wiring() {
+    const auto cat = blood_song::CanonicalCatalog::load_from_data_dir(
+        "/home/antigravity/umbra25d/games/blood_song/data");
+
+    blood_song::BloodSongRenderer renderer{};
+    BS_CHECK(renderer.init("/home/antigravity/umbra25d"));
+
+    std::unordered_set<std::string> observed_clips;
+    auto record_render = [&](blood_song::GameWorld& w, bool expect_combat_atlas) {
+        umbra::rhi::RenderScene25D scene{};
+        renderer.render_frame(w, scene, 1280u, 720u, false);
+        observed_clips.insert(std::string(w.desired_alaric_clip()));
+
+        bool found_alaric_cmd = false;
+        const auto* expected_atlas = expect_combat_atlas
+            ? &renderer.alaric_combat_atlas()
+            : &renderer.alaric_locomotion_atlas();
+        for (const auto& cmd : scene.sprites) {
+            if (cmd.atlas == expected_atlas && !cmd.is_ghost) {
+                found_alaric_cmd = true;
+                BS_CHECK(cmd.z_layer < 7.0f);
+                BS_CHECK(!cmd.atlas->normal_rgba8.empty());
+                BS_CHECK(std::fabs(cmd.pivot.x - 0.5f) < 1e-4f && std::fabs(cmd.pivot.y - 1.0f) < 1e-4f);
+            }
+        }
+        BS_CHECK(found_alaric_cmd);
+        BS_CHECK(renderer.alaric_player().clip() != nullptr);
+    };
+
+    // 1. Locomotion: idle, run, jump, double_jump, fall, dash, dodge
+    {
+        blood_song::GameWorld w(cat);
+        w.start_stage(1u);
+        BS_CHECK(w.desired_alaric_clip() == "idle");
+        record_render(w, false);
+
+        // Advance idle to verify FlipbookPlayer ticks at 120 Hz
+        for (int i = 0; i < 12; ++i) w.step({});
+        record_render(w, false);
+        BS_CHECK(renderer.alaric_player().current_frame_index() >= 1u);
+
+        // Run
+        for (int i = 0; i < 8; ++i) {
+            blood_song::FrameInput in{};
+            in.move_x = 1.0f;
+            w.step(in);
+        }
+        BS_CHECK(w.desired_alaric_clip() == "run");
+        record_render(w, false);
+
+        // Jump -> Double Jump -> Fall
+        blood_song::FrameInput jmp{};
+        jmp.jump_pressed = true;
+        jmp.jump_held = true;
+        w.step(jmp);
+        BS_CHECK(w.desired_alaric_clip() == "jump");
+        record_render(w, false);
+
+        for (int i = 0; i < 4; ++i) w.step({});
+        w.step(jmp);
+        BS_CHECK(w.desired_alaric_clip() == "double_jump");
+        record_render(w, false);
+
+        for (int i = 0; i < 60; ++i) {
+            w.step({});
+            if (w.desired_alaric_clip() == "fall") break;
+        }
+        BS_CHECK(w.desired_alaric_clip() == "fall");
+        record_render(w, false);
+
+        // Land, then Dash (forward) & Dodge (backdash)
+        for (int i = 0; i < 80 && !w.player().on_ground; ++i) w.step({});
+        blood_song::FrameInput dash_in{};
+        dash_in.move_x = 1.0f;
+        dash_in.dodge_pressed = true;
+        w.step(dash_in);
+        BS_CHECK(w.desired_alaric_clip() == "dash");
+        record_render(w, false);
+
+        for (int i = 0; i < 90; ++i) w.step({}); // clear dodge cooldown
+        blood_song::FrameInput back_in{};
+        back_in.dodge_pressed = true; // neutral dodge = SotN backdash!
+        w.step(back_in);
+        BS_CHECK(w.desired_alaric_clip() == "dodge");
+        record_render(w, false);
+    }
+
+    // Verify all 10 combat clips: n1, n2, n3, atk_forward, atk_up, atk_down, slot1..4
+    {
+        blood_song::GameWorld w(cat);
+        w.start_stage(8u); // aura = 100.0f for slot4!
+
+        // n1 -> n2 -> n3
+        blood_song::FrameInput atk{};
+        atk.attack_pressed = true;
+        w.step(atk);
+        BS_CHECK(w.desired_alaric_clip() == "n1");
+        record_render(w, true);
+        for (int i = 0; i < 60 && w.player().is_attacking(); ++i) w.step({});
+
+        w.step(atk);
+        BS_CHECK(w.desired_alaric_clip() == "n2");
+        record_render(w, true);
+        for (int i = 0; i < 60 && w.player().is_attacking(); ++i) w.step({});
+
+        w.step(atk);
+        BS_CHECK(w.desired_alaric_clip() == "n3");
+        record_render(w, true);
+        for (int i = 0; i < 80 && w.player().is_attacking(); ++i) w.step({});
+
+        // atk_forward
+        blood_song::FrameInput fwd{};
+        fwd.move_x = 1.0f;
+        fwd.attack_pressed = true;
+        w.step(fwd);
+        BS_CHECK(w.desired_alaric_clip() == "atk_forward");
+        record_render(w, true);
+        for (int i = 0; i < 80 && w.player().is_attacking(); ++i) w.step({});
+
+        // atk_up
+        blood_song::FrameInput up{};
+        up.dir_up = true;
+        up.attack_pressed = true;
+        w.step(up);
+        BS_CHECK(w.desired_alaric_clip() == "atk_up");
+        record_render(w, true);
+        for (int i = 0; i < 120 && (!w.player().on_ground || w.player().is_attacking()); ++i) w.step({});
+
+        // atk_down
+        blood_song::FrameInput dn{};
+        dn.dir_down = true;
+        dn.attack_pressed = true;
+        w.step(dn);
+        BS_CHECK(w.desired_alaric_clip() == "atk_down");
+        record_render(w, true);
+        for (int i = 0; i < 80 && w.player().is_attacking(); ++i) w.step({});
+
+        // slot1..4 (fresh stage 8 so enemy melee doesn't trigger hurt_flash and aura=100 for slot4)
+        w.start_stage(8u);
+        blood_song::FrameInput s1{}; s1.slot1_pressed = true;
+        w.step(s1);
+        BS_CHECK(w.desired_alaric_clip() == "slot1");
+        record_render(w, true);
+        for (int i = 0; i < 100 && w.player().is_attacking(); ++i) w.step({});
+
+        blood_song::FrameInput s2{}; s2.slot2_pressed = true;
+        w.step(s2);
+        BS_CHECK(w.desired_alaric_clip() == "slot2");
+        record_render(w, true);
+        for (int i = 0; i < 100 && w.player().is_attacking(); ++i) w.step({});
+
+        blood_song::FrameInput s3{}; s3.slot3_pressed = true;
+        w.step(s3);
+        BS_CHECK(w.desired_alaric_clip() == "slot3");
+        record_render(w, true);
+        for (int i = 0; i < 100 && w.player().is_attacking(); ++i) w.step({});
+
+        w.start_stage(8u); // restore 100.0f aura for Ultimate
+        blood_song::FrameInput s4{}; s4.slot4_pressed = true;
+        w.step(s4);
+        BS_CHECK(w.desired_alaric_clip() == "slot4");
+        record_render(w, true);
+        for (int i = 0; i < 140 && w.player().is_attacking(); ++i) w.step({});
+    }
+
+    // Hurt & Death via real enemy / projectile collision in Stage 2
+    {
+        blood_song::GameWorld w(cat);
+        w.start_stage(2u);
+        bool saw_hurt = false;
+        bool saw_death = false;
+        for (int i = 0; i < 4800; ++i) {
+            w.step({});
+            if (w.desired_alaric_clip() == "hurt" && !saw_hurt) {
+                saw_hurt = true;
+                record_render(w, false);
+            }
+            if (w.desired_alaric_clip() == "death") {
+                saw_death = true;
+                record_render(w, false);
+                break;
+            }
+        }
+        BS_CHECK(saw_hurt);
+        BS_CHECK(saw_death);
+    }
+
+    BS_CHECK(observed_clips.size() == 19u);
+}
+
 } // namespace
 
 int main() {
@@ -255,6 +760,12 @@ int main() {
     test_dodge_cancel_double_jump_and_pause();
     test_multihit_combo_boss_and_projectiles();
     test_stage2_enemy_ai_boss_attacks_and_audio();
+    test_stage3_blood_song_normals_lighting_and_headless_render();
+    test_stage4_window_input_mapping();
+    test_stage4_save_v2_crc32_roundtrip_and_rejection();
+    test_stage4_desktop_state_transitions_and_audio_pause();
+    test_stage5_alaric_flipbook_sheets_and_sidecars();
+    test_stage5_alaric_state_machine_and_renderer_wiring();
 
     if (g_failures == 0) {
         std::cout << "[PASS] Blood Song test suite passed (" << g_checks << " checks, 0 failures)\n";

@@ -70,6 +70,8 @@ void GameWorld::start_stage(std::uint32_t stage_number) {
     camera_x_ = 6.5f;
     kills_total_ = 0u;
     hits_landed_ = 0u;
+    sim_tick_count_ = 0u;
+    ++alaric_action_nonce_;
 
     if (!st.boss_id.empty()) {
         room_ = RoomState{1u, 1u, 0.0f, 18.0f, false, false};
@@ -85,6 +87,40 @@ void GameWorld::start_stage(std::uint32_t stage_number) {
         mode_ = GameMode::Playing;
         spawn_room_wave(1u);
     }
+}
+
+void GameWorld::respawn_at_checkpoint(float checkpoint_x, float checkpoint_y, float hp) {
+    if (enemies_.empty() && !room_.room_cleared) {
+        if (!catalog_.stage(stage_number_).boss_id.empty()) {
+            spawn_boss_stage10();
+        } else {
+            spawn_room_wave(room_.room_index);
+        }
+    }
+    projectiles_.clear();
+    slashes_.clear();
+    floating_damages_.clear();
+
+    player_.x = std::clamp(checkpoint_x, room_.room_min_x + 0.8f, room_.room_max_x - 0.8f);
+    player_.y = std::max(0.0f, checkpoint_y);
+    player_.vx = 0.0f;
+    player_.vy = 0.0f;
+    player_.on_ground = (player_.y <= kGroundFloorY);
+    player_.jumps_used = 0;
+    player_.coyote_timer = phys_.coyote_ticks;
+    player_.jump_buffer_timer = 0u;
+    player_.jump_cut_applied = false;
+    player_.pending_jump_release = false;
+    player_.hp = (hp > 0.0f) ? std::min(hp, player_.max_hp) : player_.max_hp;
+    player_.potions = std::max(player_.potions, 1u);
+    player_.dodge_timer = 0.0f;
+    player_.dodge_invuln_timer = 0.0f;
+    player_.attack_timer = 0.0f;
+    player_.snare_timer = 0.0f;
+    player_.hurt_flash_ticks = 0u;
+    camera_x_ = std::clamp(player_.x + 1.4f, 6.0f, room_.room_max_x - 6.0f);
+    mode_ = GameMode::Playing;
+    ++alaric_action_nonce_;
 }
 
 void GameWorld::spawn_enemy(const std::string& enemy_id, float x, float hp_override) {
@@ -179,6 +215,7 @@ void GameWorld::try_start_attack(const FrameInput& input) {
         player_.attack_hits_total = canonical_hit_count(kind);
         player_.attack_hits_done = 0u;
         audio_events_.slash = true;
+        ++alaric_action_nonce_;
 
         // Forward lunge / launcher / slam momentum (Shadow Hunter + SotN sync)
         if (kind == AttackKind::FrenteInvestida) {
@@ -450,6 +487,7 @@ void GameWorld::update_enemies(float dt) {
                         player_.hp = std::max(0.0f, player_.hp - 8.0f);
                         player_.aura = std::min(player_.max_aura, player_.aura + catalog_.alaric.aura_on_hurt);
                         player_.hurt_flash_ticks = 18u;
+                        ++alaric_action_nonce_;
                         player_.vx = -player_.facing * 4.8f;
                         player_.vy = 5.4f;
                         player_.on_ground = false;
@@ -528,9 +566,11 @@ void GameWorld::update_projectiles(float dt) {
             if (std::fabs(player_.x - p.x) < 0.85f && std::fabs(player_.y - p.y) < 1.4f) {
                 if (player_.is_invulnerable()) {
                     audio_events_.perfect_dodge = true;
+                    perfect_dodges_++;
                 } else {
                     player_.hp = std::max(0.0f, player_.hp - p.damage);
                     player_.hurt_flash_ticks = 14u;
+                    ++alaric_action_nonce_;
                     audio_events_.hurt = true;
                     if (player_.hp <= 0.0f) mode_ = GameMode::GameOver;
                     p.alive = false;
@@ -581,6 +621,7 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
     }
     if (mode_ == GameMode::BossIntro) {
         elapsed_s_ += dt_sec;
+        ++sim_tick_count_;
         boss_intro_timer_ -= dt_sec;
         if (boss_intro_timer_ <= 0.0f) {
             mode_ = GameMode::Playing;
@@ -590,6 +631,7 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
     if (mode_ != GameMode::Playing) {
         return;
     }
+    ++sim_tick_count_;
 
     // Preserve jump_pressed & jump_released even during hit-stop!
     if (input.jump_pressed) {
@@ -639,11 +681,15 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
         player_.dodge_elapsed = 0.0f;
         player_.dodge_invuln_timer = catalog_.alaric.dodge_invuln_s;
         player_.dodge_cd_timer = catalog_.alaric.dodge_cooldown_s;
-        const float dir = (std::fabs(input.move_x) > 0.1f) ? (input.move_x > 0.0f ? 1.0f : -1.0f) : player_.facing;
-        player_.facing = dir;
+        const bool has_dir = (std::fabs(input.move_x) > 0.1f);
+        const float dir = has_dir ? (input.move_x > 0.0f ? 1.0f : -1.0f) : -player_.facing;
+        if (has_dir) {
+            player_.facing = dir;
+        }
         player_.vx = dir * (catalog_.alaric.dodge_distance_m / catalog_.alaric.dodge_duration_s);
         player_.attack_timer = 0.0f;
         audio_events_.dodge = true;
+        ++alaric_action_nonce_;
     }
 
     // Movement & SotN crisp linear accel/decel (snare applies 0.45x slow)
@@ -679,6 +725,7 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
             player_.jump_cut_applied = false;
             player_.dodge_timer = 0.0f; // dash-jump keeps momentum!
             player_.attack_timer = 0.0f;
+            ++alaric_action_nonce_;
         } else if (player_.jumps_used < 2) {
             player_.vy = phys_.double_jump_impulse;
             player_.jump_buffer_timer = 0u;
@@ -686,6 +733,7 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
             player_.jump_cut_applied = false;
             player_.dodge_timer = 0.0f;
             player_.attack_timer = 0.0f;
+            ++alaric_action_nonce_;
         }
     }
 
@@ -735,6 +783,13 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
             }
         } else {
             mode_ = GameMode::Victory;
+            if (!catalog_.stage(stage_number_).boss_id.empty()) {
+                boss_defeated_ = true;
+            }
+            const std::uint32_t max_stage = static_cast<std::uint32_t>(catalog_.slice_stages.size());
+            if (stage_number_ < max_stage) {
+                unlocked_stages_mask_ |= (1u << stage_number_);
+            }
         }
     }
 }
@@ -761,6 +816,42 @@ std::array<float, 4> GameWorld::slot_cooldown_ratios() const noexcept {
             : std::clamp(player_.slot_cd[i] / max_cd, 0.0f, 1.0f);
     }
     return out;
+}
+
+std::string_view GameWorld::desired_alaric_clip() const noexcept {
+    if (player_.hp <= 0.0f || mode_ == GameMode::GameOver) {
+        return "death";
+    }
+    if (player_.hurt_flash_ticks > 0u) {
+        return "hurt";
+    }
+    if (player_.is_dodging()) {
+        return (player_.vx * player_.facing >= 0.0f) ? "dash" : "dodge";
+    }
+    if (player_.is_attacking()) {
+        switch (player_.active_attack) {
+            case AttackKind::Neutro1:                 return "n1";
+            case AttackKind::Neutro2:                 return "n2";
+            case AttackKind::Neutro3:                 return "n3";
+            case AttackKind::FrenteInvestida:         return "atk_forward";
+            case AttackKind::CimaLancador:            return "atk_up";
+            case AttackKind::BaixoEsmagamento:        return "atk_down";
+            case AttackKind::Slot1CorteGiratorio:     return "slot1";
+            case AttackKind::Slot2InvestidaAprimorada:return "slot2";
+            case AttackKind::Slot3ProjetilVermelho:   return "slot3";
+            case AttackKind::Slot4Ultimate:           return "slot4";
+        }
+    }
+    if (!player_.on_ground) {
+        if (player_.vy > 0.0f) {
+            return (player_.jumps_used >= 2) ? "double_jump" : "jump";
+        }
+        return "fall";
+    }
+    if (std::fabs(player_.vx) > 0.25f) {
+        return "run";
+    }
+    return "idle";
 }
 
 } // namespace blood_song

@@ -234,6 +234,7 @@ if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/blood_song/src
     games/blood_song/src/GameWorld.cpp
     games/blood_song/src/AudioEngine.cpp
     games/blood_song/src/Renderer.cpp
+    games/blood_song/src/DesktopSession.cpp
   )
   target_include_directories(blood_song_core
     PUBLIC

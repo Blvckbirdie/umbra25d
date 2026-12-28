@@ -1866,6 +1866,36 @@ void test_platform_window() {
     UMBRA_CHECK(!s2.character.jump_held);
     UMBRA_CHECK(s2.character.jump_released);
 
+    // Stage 4 extended fields: move_up/move_down edge synthesis, one-shot pulses, and focus state
+    WindowInputState ext{};
+    ext.move_up_held = true;
+    ext.move_down_held = true;
+    ext.slot1_pressed = true;
+    ext.slot2_pressed = true;
+    ext.slot3_pressed = true;
+    ext.slot4_pressed = true;
+    ext.potion_pressed = true;
+    ext.confirm_pressed = true;
+    ext.cancel_pressed = true;
+    ext.focused = false;
+    win.inject_headless_input(ext);
+    UMBRA_CHECK(!win.is_focused());
+
+    const WindowInputState e0 = win.sample_input();
+    UMBRA_CHECK(e0.move_up_held && e0.move_up_pressed);
+    UMBRA_CHECK(e0.move_down_held && e0.move_down_pressed);
+    UMBRA_CHECK(e0.slot1_pressed && e0.slot2_pressed && e0.slot3_pressed && e0.slot4_pressed);
+    UMBRA_CHECK(e0.potion_pressed && e0.confirm_pressed && e0.cancel_pressed);
+    UMBRA_CHECK(!e0.focused);
+
+    // Next sample without re-injection: held remains, one-shot pulses are consumed
+    const WindowInputState e1 = win.sample_input();
+    UMBRA_CHECK(e1.move_up_held && !e1.move_up_pressed);
+    UMBRA_CHECK(e1.move_down_held && !e1.move_down_pressed);
+    UMBRA_CHECK(!e1.slot1_pressed && !e1.slot2_pressed && !e1.slot3_pressed && !e1.slot4_pressed);
+    UMBRA_CHECK(!e1.potion_pressed && !e1.confirm_pressed && !e1.cancel_pressed);
+    UMBRA_CHECK(!e1.focused);
+
     // Request close & create_window(..., force_headless = true)
     win.request_close();
     UMBRA_CHECK(win.should_close());
@@ -4607,6 +4637,165 @@ void test_prompt33_depth_animation() {
     }
 }
 
+#if defined(UMBRA_HAS_VULKAN) && UMBRA_HAS_VULKAN
+void test_stage3_normal_lighting_and_contact_shadow() {
+    if (!umbra::rhi::is_vulkan_backend_available()) {
+        return;
+    }
+
+    auto backend = umbra::rhi::create_vulkan_backend(256u, 144u);
+    UMBRA_CHECK(backend != nullptr);
+    if (!backend) {
+        return;
+    }
+
+    auto sample_luma = [&](int px, int py) -> float {
+        const auto fb = backend->framebuffer_rgb8();
+        const std::size_t idx = (static_cast<std::size_t>(py) * 256u + static_cast<std::size_t>(px)) * 3u;
+        if (idx + 2u >= fb.size()) {
+            return 0.0f;
+        }
+        return (static_cast<float>(fb[idx]) + static_cast<float>(fb[idx + 1u]) + static_cast<float>(fb[idx + 2u])) / 3.0f;
+    };
+
+    // 1. Normal-mapped FlipbookAtlas vs flat fallback (missing normal_rgba8)
+    umbra::art::FlipbookAtlas flat_atlas{};
+    flat_atlas.atlas_id = 9001u;
+    flat_atlas.content_version = 1u;
+    flat_atlas.width = 16u;
+    flat_atlas.height = 16u;
+    flat_atlas.albedo_rgba8.resize(16u * 16u * 4u);
+    for (std::size_t i = 0u; i < 16u * 16u; ++i) {
+        flat_atlas.albedo_rgba8[i * 4u + 0u] = 190u;
+        flat_atlas.albedo_rgba8[i * 4u + 1u] = 190u;
+        flat_atlas.albedo_rgba8[i * 4u + 2u] = 190u;
+        flat_atlas.albedo_rgba8[i * 4u + 3u] = 255u;
+    }
+
+    umbra::art::FlipbookAtlas normal_atlas = flat_atlas;
+    normal_atlas.atlas_id = 9002u;
+    normal_atlas.normal_rgba8.resize(16u * 16u * 4u);
+    for (std::size_t i = 0u; i < 16u * 16u; ++i) {
+        // Strongly tilted normal pointing away from right-side light (-X, -Y, +Z)
+        normal_atlas.normal_rgba8[i * 4u + 0u] = 24u;
+        normal_atlas.normal_rgba8[i * 4u + 1u] = 24u;
+        normal_atlas.normal_rgba8[i * 4u + 2u] = 180u;
+        normal_atlas.normal_rgba8[i * 4u + 3u] = 255u;
+    }
+
+    umbra::rhi::RenderScene25D scene{};
+    scene.camera_pos = {0.0f, 0.0f};
+    scene.viewport_world_height = 6.0f;
+    scene.sun.dir = umbra::math::normalize(umbra::math::Vec3{-0.85f, -0.45f, -0.25f});
+    scene.sun.color = {1.0f, 0.95f, 0.90f};
+    scene.sun.intensity = 1.6f;
+
+    umbra::rhi::SpriteDrawCmd sp{};
+    sp.atlas = &flat_atlas;
+    sp.world_pos = {0.0f, 0.0f};
+    sp.world_size = {3.0f, 3.0f};
+    sp.pivot = {0.5f, 0.5f};
+    sp.z_layer = 1.0f;
+    sp.uv_rect = {0.0f, 0.0f, 1.0f, 1.0f};
+    sp.material.rim_intensity = 0.0f;
+    scene.sprites = {sp};
+
+    backend->render_frame(scene);
+    const float flat_center_luma = sample_luma(128, 72);
+    UMBRA_CHECK(flat_center_luma > 20.0f);
+
+    sp.atlas = &normal_atlas;
+    scene.sprites = {sp};
+    backend->render_frame(scene);
+    const float tilted_center_luma = sample_luma(128, 72);
+    UMBRA_CHECK(std::fabs(flat_center_luma - tilted_center_luma) > 5.0f);
+
+    // 2. SceneLightingUBO point light + Fresnel rim boost
+    scene.lights.push_back(umbra::rhi::PointLight25D{
+        {-1.5f, 0.5f, 1.8f},
+        {1.0f, 0.35f, 0.25f},
+        2.8f,
+        6.0f
+    });
+    sp.material.rim_intensity = 2.0f;
+    sp.material.rim_color = {0.5f, 0.7f, 1.0f};
+    scene.sprites = {sp};
+    backend->render_frame(scene);
+    const float lit_rim_luma = sample_luma(128, 72);
+    UMBRA_CHECK(lit_rim_luma > tilted_center_luma + 5.0f);
+
+    // 3. Alpha-blended elliptical contact shadow on platform
+    umbra::rhi::RenderScene25D sh_scene{};
+    sh_scene.camera_pos = {0.0f, -0.5f};
+    sh_scene.viewport_world_height = 4.0f;
+    sh_scene.sun.dir = umbra::math::normalize(umbra::math::Vec3{0.0f, -0.8f, -0.6f});
+    sh_scene.sun.color = {0.9f, 0.92f, 1.0f};
+    sh_scene.sun.intensity = 1.4f;
+    sh_scene.platforms.push_back(umbra::rhi::PlatformDrawCmd{
+        {-5.0f, -2.5f, 5.0f, -0.5f},
+        false
+    });
+
+    // Baseline platform brightness without shadow
+    backend->render_frame(sh_scene);
+    const float plat_unshadowed = sample_luma(128, 74);
+
+    // Add sprite standing on platform at y = -0.5 (feet at -0.5 -> pivot bottom-center)
+    umbra::rhi::SpriteDrawCmd stand{};
+    stand.atlas = &flat_atlas;
+    stand.world_pos = {0.0f, -0.5f};
+    stand.world_size = {2.0f, 2.0f};
+    stand.pivot = {0.5f, 1.0f};
+    stand.z_layer = 1.0f;
+    stand.uv_rect = {0.0f, 0.0f, 1.0f, 1.0f};
+    sh_scene.sprites.push_back(stand);
+
+    backend->render_frame(sh_scene);
+    // Just below feet center (ellipse center) vs far edge of platform
+    const float shadow_center = sample_luma(128, 74);
+    const float plat_far = sample_luma(220, 74);
+    UMBRA_CHECK(plat_unshadowed > 5.0f);
+    UMBRA_CHECK(shadow_center < plat_far);
+
+    // 4. UI flipbook (z_layer >= 7.0f) with a normal-mapped FlipbookAtlas remains unlit
+    // regardless of world directional/point lighting.
+    umbra::rhi::SpriteDrawCmd ui_sp{};
+    ui_sp.atlas = &normal_atlas;
+    ui_sp.world_pos = {0.0f, 0.0f};
+    ui_sp.world_size = {3.0f, 3.0f};
+    ui_sp.pivot = {0.5f, 0.5f};
+    ui_sp.z_layer = 7.0f;
+    ui_sp.uv_rect = {0.0f, 0.0f, 1.0f, 1.0f};
+    ui_sp.material.rim_intensity = 2.0f;
+    ui_sp.material.rim_color = {0.5f, 0.7f, 1.0f};
+
+    umbra::rhi::RenderScene25D ui_dark{};
+    ui_dark.camera_pos = {0.0f, 0.0f};
+    ui_dark.viewport_world_height = 6.0f;
+    ui_dark.sun.dir = umbra::math::normalize(umbra::math::Vec3{0.0f, 0.0f, -1.0f});
+    ui_dark.sun.color = {0.0f, 0.0f, 0.0f};
+    ui_dark.sun.intensity = 0.0f;
+    ui_dark.sprites = {ui_sp};
+    backend->render_frame(ui_dark);
+    const float ui_dark_luma = sample_luma(128, 72);
+
+    umbra::rhi::RenderScene25D ui_bright = ui_dark;
+    ui_bright.sun.dir = umbra::math::normalize(umbra::math::Vec3{-0.85f, -0.45f, -0.25f});
+    ui_bright.sun.color = {1.0f, 0.95f, 0.90f};
+    ui_bright.sun.intensity = 3.0f;
+    ui_bright.lights.push_back(umbra::rhi::PointLight25D{
+        {0.0f, 0.0f, 1.5f},
+        {1.0f, 0.8f, 0.4f},
+        5.0f,
+        8.0f
+    });
+    backend->render_frame(ui_bright);
+    const float ui_bright_luma = sample_luma(128, 72);
+    UMBRA_CHECK(ui_dark_luma > 20.0f);
+    UMBRA_CHECK(std::fabs(ui_dark_luma - ui_bright_luma) < 0.5f);
+}
+#endif
+
 } // namespace
 
 int main() {
@@ -4631,6 +4820,7 @@ int main() {
     test_rhi_hybrid_3d_skinned_and_sprite();
 #if defined(UMBRA_HAS_VULKAN) && UMBRA_HAS_VULKAN
     test_vulkan_backend();
+    test_stage3_normal_lighting_and_contact_shadow();
 #endif
 #if defined(UMBRA_HAS_EDITOR) && UMBRA_HAS_EDITOR
     test_scene_serializer_extended();

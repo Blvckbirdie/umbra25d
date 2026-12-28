@@ -1,9 +1,16 @@
 #include "blood_song/AudioEngine.hpp"
 #include "blood_song/CanonicalData.hpp"
+#include "blood_song/DesktopSession.hpp"
 #include "blood_song/GameWorld.hpp"
 #include "blood_song/Renderer.hpp"
+#include "umbra/core/EngineLoop.hpp"
+#include "umbra/platform/Window.hpp"
 #include "umbra/rhi/Rhi.hpp"
+#include "umbra/rhi/VulkanSwapchain.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -18,6 +25,7 @@ int main(int argc, char** argv) {
         repo_root = "/home/antigravity/umbra25d";
     }
     std::string dump_dir;
+    std::string save_path = "blood_song.usave";
     bool headless_demo = false;
     std::uint32_t start_stage = 1u;
 
@@ -29,6 +37,8 @@ int main(int argc, char** argv) {
             repo_root = argv[++i];
         } else if (arg == "--dump-dir" && i + 1 < argc) {
             dump_dir = argv[++i];
+        } else if (arg == "--save-path" && i + 1 < argc) {
+            save_path = argv[++i];
         } else if (arg == "--stage" && i + 1 < argc) {
             start_stage = static_cast<std::uint32_t>(std::max(1, std::atoi(argv[++i])));
         }
@@ -36,6 +46,8 @@ int main(int argc, char** argv) {
 
     const auto catalog = blood_song::CanonicalCatalog::load_from_data_dir(repo_root + "/games/blood_song/data");
     blood_song::GameWorld world(catalog);
+    blood_song::DesktopSession session(world, save_path);
+    (void)session.load_save();
 
     blood_song::BloodSongRenderer renderer{};
     if (!renderer.init(repo_root)) {
@@ -43,10 +55,23 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    blood_song::BloodSongAudio audio{};
-    (void)audio.init(headless_demo || std::getenv("DISPLAY") == nullptr);
+    const bool force_headless = headless_demo || !umbra::platform::has_desktop_display();
+    std::unique_ptr<umbra::platform::IWindow> window;
+    if (!force_headless) {
+        umbra::platform::WindowDesc wdesc{};
+        wdesc.width = 1280u;
+        wdesc.height = 720u;
+        wdesc.title = "Blood Song";
+        wdesc.vsync = true;
+        wdesc.resizable = true;
+        window = umbra::platform::create_window(wdesc, false);
+    }
 
-    if (headless_demo || std::getenv("DISPLAY") == nullptr) {
+    const bool use_headless = force_headless || !window || window->is_headless();
+    blood_song::BloodSongAudio audio{};
+    (void)audio.init(use_headless);
+
+    if (use_headless) {
         auto vk = umbra::rhi::create_vulkan_backend(1920u, 1080u);
         if (!vk) {
             std::cerr << "[blood_song] ERROR: Vulkan headless backend unavailable\n";
@@ -169,6 +194,79 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    std::cout << "[blood_song] Desktop display detected — run with --headless-demo --dump-dir <dir> for automated Vulkan verification.\n";
+    umbra::rhi::VulkanWindowRenderer swapchain_renderer{};
+    umbra::rhi::SwapchainConfig sc_cfg{};
+    sc_cfg.width = std::max(window->framebuffer_width(), 1u);
+    sc_cfg.height = std::max(window->framebuffer_height(), 1u);
+    sc_cfg.vsync = true;
+    if (!swapchain_renderer.initialize(*window, sc_cfg)) {
+        std::cerr << "[blood_song] ERROR: failed to initialize VulkanWindowRenderer swapchain\n";
+        audio.stop();
+        window.reset();
+        return 1;
+    }
+
+    world.set_mode(blood_song::GameMode::TitleMenu);
+    umbra::core::FixedClock clock(umbra::core::kFixedDt, umbra::core::kMaxSubsteps);
+    auto prev_time = std::chrono::steady_clock::now();
+
+    while (!window->should_close() && !session.quit_requested()) {
+        window->poll_events();
+
+        if (window->consume_resized()) {
+            const std::uint32_t fbw = window->framebuffer_width();
+            const std::uint32_t fbh = window->framebuffer_height();
+            if (fbw > 0u && fbh > 0u) {
+                (void)swapchain_renderer.resize(fbw, fbh);
+            }
+        }
+
+        const umbra::platform::WindowInputState win_in = window->sample_input();
+        session.handle_window_input(win_in, &audio);
+        if (session.quit_requested()) {
+            break;
+        }
+
+        const blood_song::FrameInput frame_in = blood_song::map_window_input_to_frame_input(win_in);
+        const umbra::input::SemanticInputState sem_in = blood_song::map_window_input_to_semantic(win_in);
+
+        const auto now = std::chrono::steady_clock::now();
+        const double real_dt = std::chrono::duration<double>(now - prev_time).count();
+        prev_time = now;
+
+        bool consumed_edges = false;
+        (void)clock.advance(real_dt, [&](double fixed_dt) {
+            blood_song::FrameInput step_in = frame_in;
+            if (consumed_edges) {
+                step_in.jump_pressed = false;
+                step_in.jump_released = false;
+                step_in.dodge_pressed = false;
+                step_in.attack_pressed = false;
+                step_in.slot1_pressed = false;
+                step_in.slot2_pressed = false;
+                step_in.slot3_pressed = false;
+                step_in.slot4_pressed = false;
+                step_in.potion_pressed = false;
+                step_in.pause_pressed = false;
+            }
+            consumed_edges = true;
+
+            world.step(step_in, static_cast<float>(fixed_dt));
+            audio.dispatch(world.audio_events(), world.player().x, world.camera_x());
+        });
+
+        const std::uint32_t rw = std::max(window->framebuffer_width(), 1u);
+        const std::uint32_t rh = std::max(window->framebuffer_height(), 1u);
+        if (rw > 0u && rh > 0u) {
+            umbra::rhi::RenderScene25D scene{};
+            renderer.render_frame(world, scene, rw, rh, false, sem_in);
+            (void)swapchain_renderer.render_and_present(scene);
+        }
+    }
+
+    (void)session.save_now();
+    audio.stop();
+    swapchain_renderer.shutdown();
+    window.reset();
     return 0;
 }
