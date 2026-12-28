@@ -28,6 +28,7 @@ find_package(Threads REQUIRED)
 add_library(umbra_engine STATIC
   src/jobs/JobSystem.cpp
   src/profiler/Profiler.cpp
+  src/profiler/DebugTools.cpp
   src/physics/Physics2D.cpp
   src/audio/Audio2D.cpp
   src/audio/WavLoader.cpp
@@ -36,16 +37,19 @@ add_library(umbra_engine STATIC
   src/platform/Window.cpp
   src/art/Art25D.cpp
   src/art/Flipbook.cpp
+  src/art/Animation2D.cpp
   src/art/SkinnedAnimator.cpp
   src/art/Baker3Dto25D.cpp
   src/assets/GltfLoader.cpp
   src/assets/PngCodec.cpp
+  src/assets/AssetPipeline.cpp
   src/scene/SceneSerializer.cpp
   src/scene/TiledLoader.cpp
   src/combat/Combat2D.cpp
   src/gameplay/EnemyAI.cpp
   src/gameplay/Camera25D.cpp
   src/gameplay/SparkParticles.cpp
+  src/vfx/VfxSystem.cpp
   src/game/GameSystems.cpp
   src/scripting/ScriptHost.cpp
   src/input/SemanticInput.cpp
@@ -128,11 +132,12 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/modules/sample_game_module/SampleModule.c
   )
 endif()
 
-# Isolated Editor library & CLI (excluded from final runtime when UMBRA_WITH_EDITOR=OFF)
+# Isolated Editor library, CLI & interactive visual GUI (excluded when UMBRA_WITH_EDITOR=OFF)
 if(UMBRA_WITH_EDITOR)
   add_library(umbra_editor STATIC
     src/editor/EditorDocument.cpp
     src/editor/EditorOverlay.cpp
+    src/editor/EditorApp.cpp
   )
   add_library(umbra::editor ALIAS umbra_editor)
 
@@ -147,6 +152,11 @@ if(UMBRA_WITH_EDITOR)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/editor/main.cpp")
     add_executable(umbra_editor_cli apps/editor/main.cpp)
     target_link_libraries(umbra_editor_cli PRIVATE umbra::editor)
+  endif()
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/editor_gui/main.cpp")
+    add_executable(umbra_editor_gui apps/editor_gui/main.cpp)
+    target_link_libraries(umbra_editor_gui PRIVATE umbra::editor)
   endif()
 endif()
 
@@ -170,6 +180,18 @@ if(UMBRA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_main.cpp
     target_compile_definitions(umbra_tests PRIVATE UMBRA_SAMPLE_MODULE_PATH="$<TARGET_FILE:umbra_sample_module>")
   endif()
   add_test(NAME umbra_tests COMMAND umbra_tests)
+endif()
+
+if(UMBRA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/upgrade_tests.cpp")
+  add_executable(umbra_upgrade_tests tests/upgrade_tests.cpp)
+  target_link_libraries(umbra_upgrade_tests PRIVATE umbra::engine)
+  if(TARGET umbra_editor)
+    target_link_libraries(umbra_upgrade_tests PRIVATE umbra::editor)
+    target_compile_definitions(umbra_upgrade_tests PRIVATE UMBRA_HAS_EDITOR=1)
+  else()
+    target_compile_definitions(umbra_upgrade_tests PRIVATE UMBRA_HAS_EDITOR=0)
+  endif()
+  add_test(NAME umbra_upgrade_tests COMMAND umbra_upgrade_tests)
 endif()
 
 if(UMBRA_BUILD_BENCHMARKS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/bench_main.cpp")

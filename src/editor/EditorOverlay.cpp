@@ -965,24 +965,150 @@ bool EditorOverlay::handle_shortcut(EditorDocument& doc, char key_ascii) {
 
 #if defined(UMBRA_HAS_IMGUI) && UMBRA_HAS_IMGUI
 void EditorOverlay::draw_imgui_panels(EditorDocument& doc, EditorOverlayConfig& cfg) {
-    // DockSpace root + Inspector + LookDev Orbit + Validation panels.
+    // DockSpace root + Hierarchy + Inspector + LookDev Orbit + Validation panels.
     // Isolated inside umbra_editor so final game runtime builds stay ImGui-free.
-    ImGui::Begin("Umbra25D Inspector");
-    ImGui::Checkbox("Grid (1m)", &cfg.show_grid);
-    ImGui::Checkbox("Gizmos", &cfg.show_gizmos);
-    ImGui::Checkbox("Patrol Ranges", &cfg.show_patrol_ranges);
-    ImGui::Checkbox("LookDev Orbit Rig", &doc.lookdev().enabled);
-    if (doc.lookdev().enabled) {
-        ImGui::SliderFloat("Azimuth (deg)", &doc.lookdev().azimuth_deg, 0.0f, 360.0f);
-        ImGui::SliderFloat("Elevation Z", &doc.lookdev().elevation_z, 0.2f, 4.0f);
-        ImGui::SliderFloat("Orbit Radius", &doc.lookdev().orbit_radius, 0.5f, 6.0f);
+#ifdef IMGUI_HAS_DOCK
+    ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
+#endif
+
+    // --- Toolbar ---
+    if (ImGui::Begin("Umbra25D Toolbar")) {
+        if (ImGui::Button("Undo") && doc.can_undo()) { (void)doc.undo(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Redo") && doc.can_redo()) { (void)doc.redo(); }
+        ImGui::SameLine();
+        bool snap = doc.snap_enabled();
+        if (ImGui::Checkbox("Snap", &snap)) { doc.set_snap_enabled(snap); }
+        ImGui::SameLine();
+        if (ImGui::Button("+Platform")) {
+            doc.add_platform({-1.5f, -0.15f, 1.5f, 0.15f, false});
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("+OneWay")) {
+            doc.add_platform({-1.5f, -0.12f, 1.5f, 0.12f, true});
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("+Light")) {
+            doc.add_light({{0.0f, 1.0f, 1.5f}, {1.0f, 0.72f, 0.35f}, 3.2f, 6.5f});
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("+Enemy")) {
+            doc.add_enemy({"shadow_stalker", {0.0f, -1.5f}, 2.0f});
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Duplicate")) { (void)doc.duplicate_selected(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Delete")) { (void)doc.delete_selected(); }
     }
-    if (ImGui::Button("Undo") && doc.can_undo()) {
-        (void)doc.undo();
+    ImGui::End();
+
+    // --- Hierarchy ---
+    if (ImGui::Begin("Hierarchy")) {
+        const auto& sc = doc.scene();
+        const Selection cur = doc.selection();
+        if (ImGui::Selectable("Player Spawn", cur.kind == SelectionKind::PlayerSpawn)) {
+            doc.select({SelectionKind::PlayerSpawn, 0u});
+        }
+        for (std::size_t i = 0u; i < sc.platforms.size(); ++i) {
+            const std::string lbl = (sc.platforms[i].one_way ? "OneWay #" : "Platform #") + std::to_string(i);
+            if (ImGui::Selectable(lbl.c_str(), cur.kind == SelectionKind::Platform && cur.index == i)) {
+                doc.select({SelectionKind::Platform, i});
+            }
+        }
+        for (std::size_t i = 0u; i < sc.slopes.size(); ++i) {
+            const std::string lbl = "Slope #" + std::to_string(i);
+            if (ImGui::Selectable(lbl.c_str(), cur.kind == SelectionKind::Slope && cur.index == i)) {
+                doc.select({SelectionKind::Slope, i});
+            }
+        }
+        for (std::size_t i = 0u; i < sc.pillars.size(); ++i) {
+            const std::string lbl = "Pillar #" + std::to_string(i);
+            if (ImGui::Selectable(lbl.c_str(), cur.kind == SelectionKind::Pillar && cur.index == i)) {
+                doc.select({SelectionKind::Pillar, i});
+            }
+        }
+        for (std::size_t i = 0u; i < sc.lights.size(); ++i) {
+            const std::string lbl = "Light #" + std::to_string(i);
+            if (ImGui::Selectable(lbl.c_str(), cur.kind == SelectionKind::Light && cur.index == i)) {
+                doc.select({SelectionKind::Light, i});
+            }
+        }
+        for (std::size_t i = 0u; i < sc.enemies.size(); ++i) {
+            const std::string lbl = sc.enemies[i].archetype + " #" + std::to_string(i);
+            if (ImGui::Selectable(lbl.c_str(), cur.kind == SelectionKind::Enemy && cur.index == i)) {
+                doc.select({SelectionKind::Enemy, i});
+            }
+        }
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Redo") && doc.can_redo()) {
-        (void)doc.redo();
+    ImGui::End();
+
+    // --- Inspector & LookDev ---
+    if (ImGui::Begin("Umbra25D Inspector")) {
+        ImGui::Checkbox("Grid (1m)", &cfg.show_grid);
+        ImGui::Checkbox("Gizmos", &cfg.show_gizmos);
+        ImGui::Checkbox("Patrol Ranges", &cfg.show_patrol_ranges);
+        ImGui::SliderFloat("Zoom Height (m)", &cfg.viewport_world_height, 3.0f, 30.0f);
+        ImGui::Separator();
+
+        const Selection sel = doc.selection();
+        const auto& sc = doc.scene();
+        if (sel.kind == SelectionKind::PlayerSpawn) {
+            float p[2] = {sc.player_spawn.x, sc.player_spawn.y};
+            if (ImGui::DragFloat2("Spawn Pos", p, 0.1f)) { doc.set_player_spawn({p[0], p[1]}); }
+        } else if (sel.kind == SelectionKind::Platform && sel.index < sc.platforms.size()) {
+            auto p = sc.platforms[sel.index];
+            float rect[4] = {p.min_x, p.min_y, p.max_x, p.max_y};
+            bool changed = ImGui::DragFloat4("Bounds (minX,minY,maxX,maxY)", rect, 0.1f);
+            changed = ImGui::Checkbox("One-Way", &p.one_way) || changed;
+            if (changed) {
+                p.min_x = rect[0]; p.min_y = rect[1]; p.max_x = rect[2]; p.max_y = rect[3];
+                (void)doc.update_platform(sel.index, p);
+            }
+        } else if (sel.kind == SelectionKind::Light && sel.index < sc.lights.size()) {
+            auto l = sc.lights[sel.index];
+            float pos[3] = {l.pos.x, l.pos.y, l.pos.z};
+            float col[3] = {l.color.x, l.color.y, l.color.z};
+            bool changed = ImGui::DragFloat3("Light Pos", pos, 0.1f);
+            changed = ImGui::ColorEdit3("Color", col) || changed;
+            changed = ImGui::SliderFloat("Intensity", &l.intensity, 0.0f, 12.0f) || changed;
+            changed = ImGui::SliderFloat("Radius", &l.radius, 0.5f, 20.0f) || changed;
+            if (changed) {
+                l.pos = {pos[0], pos[1], pos[2]};
+                l.color = {col[0], col[1], col[2]};
+                (void)doc.update_light(sel.index, l);
+            }
+        } else if (sel.kind == SelectionKind::Enemy && sel.index < sc.enemies.size()) {
+            auto e = sc.enemies[sel.index];
+            float pos[2] = {e.pos.x, e.pos.y};
+            bool changed = ImGui::DragFloat2("Enemy Pos", pos, 0.1f);
+            changed = ImGui::SliderFloat("Patrol Radius", &e.patrol_radius, 0.0f, 12.0f) || changed;
+            if (changed) {
+                e.pos = {pos[0], pos[1]};
+                (void)doc.update_enemy(sel.index, e);
+            }
+        } else {
+            auto t = sc.tuning;
+            bool changed = ImGui::DragFloat("Gravity Up", &t.gravity_up, 0.5f, -80.0f, -5.0f);
+            changed = ImGui::DragFloat("Gravity Down", &t.gravity_down, 0.5f, -100.0f, -5.0f) || changed;
+            changed = ImGui::DragFloat("Jump Impulse", &t.jump_impulse, 0.2f, 4.0f, 30.0f) || changed;
+            changed = ImGui::DragFloat("Max Run Speed", &t.max_run_speed, 0.2f, 1.0f, 20.0f) || changed;
+            if (changed) { doc.set_tuning(t); }
+        }
+
+        ImGui::Separator();
+        ImGui::Checkbox("LookDev Orbit Rig", &doc.lookdev().enabled);
+        if (doc.lookdev().enabled) {
+            ImGui::SliderFloat("Azimuth (deg)", &doc.lookdev().azimuth_deg, 0.0f, 360.0f);
+            ImGui::SliderFloat("Elevation Z", &doc.lookdev().elevation_z, 0.2f, 4.0f);
+            ImGui::SliderFloat("Orbit Radius", &doc.lookdev().orbit_radius, 0.5f, 6.0f);
+        }
+
+        ImGui::Separator();
+        const auto val = doc.validate();
+        ImGui::Text("Validation: %s (%zu err, %zu warn)",
+                    val.ok ? "OK" : "FAILED", val.errors.size(), val.warnings.size());
+        for (const auto& e : val.errors) { ImGui::TextColored({1.0f, 0.4f, 0.4f, 1.0f}, "! %s", e.c_str()); }
+        for (const auto& w : val.warnings) { ImGui::TextColored({1.0f, 0.85f, 0.4f, 1.0f}, "* %s", w.c_str()); }
     }
     ImGui::End();
 }
