@@ -8,6 +8,17 @@ RELEASE_DIR="${REPO_ROOT}/build/release"
 
 mkdir -p "${E2E_BUILD_DIR}"
 
+EXTRA_DEFS=()
+EXTRA_LIBS=()
+if pkg-config --exists lua5.4; then
+    EXTRA_DEFS+=(-DUMBRA_HAS_LUA=1)
+    read -r -a LUA_FLAGS <<< "$(pkg-config --libs lua5.4)"
+    EXTRA_LIBS+=("${LUA_FLAGS[@]}")
+fi
+if pkg-config --exists imgui; then
+    EXTRA_DEFS+=(-DUMBRA_HAS_IMGUI=1)
+fi
+
 echo "[E2E] Compiling e2e_engine_tests.cpp -> ${E2E_BUILD_DIR}/blood_song_e2e ..."
 g++-13 -std=c++23 -O2 -Wall -Wextra -Wpedantic -Werror \
     -DUMBRA_PLATFORM_LINUX=1 \
@@ -15,6 +26,7 @@ g++-13 -std=c++23 -O2 -Wall -Wextra -Wpedantic -Werror \
     -DUMBRA_HAS_GLFW=1 \
     -DUMBRA_HAS_ALSA=1 \
     -DUMBRA_HAS_OGG=1 \
+    "${EXTRA_DEFS[@]}" \
     -DUMBRA_SHADER_SPV_DIR="\"${RELEASE_DIR}/shaders\"" \
     -I"${REPO_ROOT}/games/blood_song/include" \
     -I"${REPO_ROOT}/include" \
@@ -25,6 +37,7 @@ g++-13 -std=c++23 -O2 -Wall -Wextra -Wpedantic -Werror \
     /usr/lib/x86_64-linux-gnu/libglfw.so.3.3 \
     /usr/lib/x86_64-linux-gnu/libasound.so \
     /usr/lib/x86_64-linux-gnu/libvorbisfile.so \
+    "${EXTRA_LIBS[@]}" \
     -ldl -lpthread \
     -o "${E2E_BUILD_DIR}/blood_song_e2e"
 

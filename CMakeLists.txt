@@ -53,6 +53,7 @@ add_library(umbra_engine STATIC
   src/gameplay/Camera25D.cpp
   src/gameplay/SparkParticles.cpp
   src/vfx/VfxSystem.cpp
+  src/vfx/GpuParticleSimulator.cpp
   src/game/GameSystems.cpp
   src/scripting/ScriptHost.cpp
   src/scripting/ScriptVm.cpp

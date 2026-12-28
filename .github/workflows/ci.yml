@@ -310,7 +310,7 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             g++ cmake ninja-build pkg-config \
             libvulkan-dev glslang-tools spirv-tools mesa-vulkan-drivers \
-            libglfw3-dev libasound2-dev libvorbis-dev
+            libglfw3-dev libasound2-dev libvorbis-dev libimgui-dev liblua5.4-dev
 
       - name: Configure, Build, Install & CPack
         run: |

@@ -14,6 +14,7 @@ constexpr std::uint16_t kSfxSlam  = 4u;
 
 BloodSongAudio::~BloodSongAudio() {
     if (device_ != nullptr) {
+        device_->attach_mixer_graph(nullptr);
         device_->attach_bgm(nullptr);
         device_->stop();
         delete device_;
@@ -38,6 +39,12 @@ bool BloodSongAudio::init(bool prefer_null_device) {
         return false;
     }
 
+    mixer_graph_.set_bus_gain(AudioBusId::Master, 1.0f);
+    mixer_graph_.set_bus_gain(AudioBusId::Music, 0.72f);
+    mixer_graph_.set_bus_gain(AudioBusId::Sfx, 1.0f);
+    mixer_graph_.set_bus_reverb_send(AudioBusId::Sfx, 0.25f);
+    mixer_graph_.set_reverb_preset(ReverbPreset::Forest);
+
     bgm_.set_volume(0.45f);
     bgm_.load_procedural_cathedral_bgm(48000u, 0.0f);
 
@@ -47,6 +54,7 @@ bool BloodSongAudio::init(bool prefer_null_device) {
     cfg.prefer_null_device = prefer_null_device;
     device_ = new AudioDevice(mixer_, cfg);
     device_->attach_bgm(&bgm_);
+    device_->attach_mixer_graph(&mixer_graph_);
     initialized_ = true;
     paused_ = false;
     if (!prefer_null_device) {
@@ -64,6 +72,7 @@ bool BloodSongAudio::start() {
 
 void BloodSongAudio::stop() noexcept {
     if (device_ != nullptr) {
+        device_->attach_mixer_graph(nullptr);
         device_->attach_bgm(nullptr);
         device_->stop();
     }
@@ -72,6 +81,13 @@ void BloodSongAudio::stop() noexcept {
 void BloodSongAudio::set_paused(bool paused) noexcept {
     paused_ = paused;
     bgm_.set_paused(paused);
+    mixer_graph_.set_bus_occlusion_lowpass(
+        umbra::audio::AudioBusId::Music,
+        paused ? 850.0f : 20000.0f);
+}
+
+void BloodSongAudio::set_reverb_preset(umbra::audio::ReverbPreset preset) noexcept {
+    mixer_graph_.set_reverb_preset(preset);
 }
 
 void BloodSongAudio::dispatch(const AudioEvents& ev, float player_x, float camera_x) {
@@ -86,10 +102,16 @@ void BloodSongAudio::dispatch(const AudioEvents& ev, float player_x, float camer
     };
 
     if (ev.slash)         play(kSfxSlash, 0.72f, 1.0f);
-    if (ev.heavy_hit)     play(kSfxHeavy, 0.90f, 0.94f);
+    if (ev.heavy_hit) {
+        play(kSfxHeavy, 0.90f, 0.94f);
+        mixer_graph_.trigger_music_duck(0.65f, 0.25f);
+    }
     if (ev.dodge)         play(kSfxDodge, 0.65f, 1.08f);
     if (ev.perfect_dodge) play(kSfxChime, 0.85f, 1.0f);
-    if (ev.boss_slam)     play(kSfxSlam,  0.95f, 0.86f);
+    if (ev.boss_slam) {
+        play(kSfxSlam,  0.95f, 0.86f);
+        mixer_graph_.trigger_music_duck(0.38f, 0.60f);
+    }
     if (ev.hurt)          play(kSfxHeavy, 0.70f, 0.72f);
     if (ev.potion)        play(kSfxChime, 0.75f, 1.18f);
     if (ev.room_clear)    play(kSfxChime, 0.82f, 1.32f);

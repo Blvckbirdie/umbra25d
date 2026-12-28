@@ -1,17 +1,25 @@
 #include "umbra/art/Animation2D.hpp"
 #include "umbra/assets/AssetPipeline.hpp"
+#include "umbra/audio/AudioDevice.hpp"
 #include "umbra/audio/AudioMixerGraph.hpp"
+#include "umbra/audio/BgmStreamer.hpp"
 #include "umbra/math/Math.hpp"
 #include "umbra/physics/LevelMechanics.hpp"
 #include "umbra/platform/PlatformTarget.hpp"
 #include "umbra/profiler/DebugTools.hpp"
 #include "umbra/scripting/ScriptVm.hpp"
 #include "umbra/scripting/umbra_script_c_api.h"
+#include "umbra/vfx/GpuParticleSimulator.hpp"
 #include "umbra/vfx/VfxSystem.hpp"
 
 #if UMBRA_HAS_EDITOR
 #include "umbra/editor/EditorApp.hpp"
 #include "umbra/editor/EditorDocument.hpp"
+#include "umbra/editor/EditorOverlay.hpp"
+#endif
+
+#if defined(UMBRA_HAS_IMGUI) && UMBRA_HAS_IMGUI
+#include <imgui.h>
 #endif
 
 #include <chrono>
@@ -507,6 +515,202 @@ void test_gap9_scripting() {
     std::filesystem::remove(script_path, ec);
 }
 
+void test_limitations_fixed() {
+    // 1. Real Dear ImGui 1.90.1 rendering of EditorOverlay::draw_imgui_panels
+#if UMBRA_HAS_EDITOR && defined(UMBRA_HAS_IMGUI) && UMBRA_HAS_IMGUI
+    {
+        IMGUI_CHECKVERSION();
+        ImGuiContext* ctx = ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(1280.0f, 720.0f);
+        io.DeltaTime = 1.0f / 60.0f;
+        io.IniFilename = nullptr;
+        unsigned char* tex_pixels = nullptr;
+        int tex_w = 0, tex_h = 0;
+        io.Fonts->GetTexDataAsRGBA32(&tex_pixels, &tex_w, &tex_h);
+        io.Fonts->SetTexID(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(1u)));
+
+        auto doc = umbra::editor::EditorDocument::make_gothic_cathedral_sample();
+        umbra::editor::EditorOverlayConfig cfg{};
+        // Run 2 frames so ImGui auto-sizes windows on frame 1 and lays out full geometry on frame 2.
+        const ImDrawData* dd = nullptr;
+        for (int frame = 0; frame < 2; ++frame) {
+            ImGui::NewFrame();
+            umbra::editor::EditorOverlay::draw_imgui_panels(doc, cfg);
+            ImGui::Render();
+            dd = ImGui::GetDrawData();
+        }
+        if (dd == nullptr || dd->TotalVtxCount <= 100 || dd->CmdListsCount < 3) {
+            std::fprintf(stderr, "ImGui draw stats: valid=%d vtx=%d cmdlists=%d\n",
+                         dd ? static_cast<int>(dd->Valid) : 0,
+                         dd ? dd->TotalVtxCount : 0,
+                         dd ? dd->CmdListsCount : 0);
+        }
+        check(dd != nullptr && dd->TotalVtxCount > 100 && dd->CmdListsCount >= 3,
+              "fix: real Dear ImGui draw_imgui_panels emits Toolbar+Hierarchy+Inspector geometry");
+        ImGui::DestroyContext(ctx);
+    }
+#endif
+
+    // 2. Real Lua 5.4 runtime + sandbox + instruction budget + atomic hot-reload rollback
+#if defined(UMBRA_HAS_LUA) && UMBRA_HAS_LUA
+    {
+        using namespace umbra::scripting;
+        struct LuaCap {
+            std::string banner{};
+            uint32_t sparks = 0u;
+            uint32_t unlocked = 0u;
+        } cap;
+        UmbraScriptHostServices host{};
+        host.user_data = &cap;
+        host.show_banner = [](void* u, const char* t) { static_cast<LuaCap*>(u)->banner = t; };
+        host.emit_sparks = [](void* u, float, float, uint32_t c) { static_cast<LuaCap*>(u)->sparks += c; };
+        host.unlock_room_portal = [](void* u, uint32_t r) { static_cast<LuaCap*>(u)->unlocked = r; };
+
+        const std::string lua_path = "/tmp/umbra_real_lua_test.lua";
+        {
+            std::ofstream f(lua_path);
+            f << "kills = 0\n"
+              << "function on_enter_room(ev)\n"
+              << "  kills = 0\n"
+              << "  has_os = (os == nil) and 1 or 0\n"
+              << "  has_io = (io == nil) and 1 or 0\n"
+              << "  umbra_banner('Lua Sala ' .. tostring(ev.room_id))\n"
+              << "end\n"
+              << "function on_enemy_defeated(ev)\n"
+              << "  kills = kills + 1\n"
+              << "  umbra_sparks(ev.pos_x, ev.pos_y, 16)\n"
+              << "  if kills >= 2 then\n"
+              << "    umbra_unlock(9)\n"
+              << "    umbra_banner('Lua Portal Aberto')\n"
+              << "  end\n"
+              << "end\n";
+        }
+        UmbraScriptVm vm;
+        check(UmbraScriptVm::has_lua_backend(), "fix: has_lua_backend() is true");
+        auto ok = vm.load_file(lua_path);
+        check(ok.has_value() && vm.is_lua_mode() && vm.handler_count() == 2u,
+              "fix: Lua 5.4 script loaded cleanly");
+        vm.dispatch_event({UmbraScriptEventKind::OnEnterRoom, 3u, 0u, 0.0f, 0.0f, 0.0f}, host);
+        check(cap.banner == "Lua Sala 3" && vm.get_var("has_os") == 1.0 && vm.get_var("has_io") == 1.0,
+              "fix: Lua 5.4 sandbox strips os/io and dispatches host banner");
+        vm.dispatch_event({UmbraScriptEventKind::OnEnemyDefeated, 3u, 0u, 1.0f, 0.5f, 0.0f}, host);
+        vm.dispatch_event({UmbraScriptEventKind::OnEnemyDefeated, 3u, 0u, 2.0f, 0.5f, 0.0f}, host);
+        check(cap.sparks == 32u && cap.unlocked == 9u && cap.banner == "Lua Portal Aberto",
+              "fix: Lua 5.4 event handlers drive sparks & portal unlock");
+
+        // Atomic rollback on syntax error
+        auto mt = std::filesystem::last_write_time(lua_path);
+        {
+            std::ofstream f(lua_path);
+            f << "function broken(\n";
+        }
+        std::filesystem::last_write_time(lua_path, mt + std::chrono::seconds(2));
+        check(!vm.poll_hot_reload() && vm.handler_count() == 2u,
+              "fix: Lua 5.4 hot-reload rolls back atomically on syntax error");
+
+        // Infinite loop instruction budget guard
+        UmbraScriptVm loop_vm;
+        loop_vm.set_step_budget(64u);
+        auto lres = loop_vm.load_lua_source("function on_tick(ev) while true do end end");
+        check(lres.has_value(), "fix: load infinite-loop Lua test");
+        loop_vm.dispatch_event({UmbraScriptEventKind::OnTick, 1u, 0u, 0.0f, 0.0f, 0.0f}, host);
+        check(loop_vm.last_budget_exceeded(), "fix: Lua 5.4 instruction budget aborts infinite loop");
+
+        std::error_code ec;
+        std::filesystem::remove(lua_path, ec);
+    }
+#endif
+
+    // 3. Real Vulkan 1.3 Compute Shader dispatch (`vk_particles.comp.spv`) parity vs CPU
+#if defined(UMBRA_HAS_VULKAN) && UMBRA_HAS_VULKAN
+    {
+        using namespace umbra::vfx;
+        GpuParticleSimulator sim(256u);
+        auto init_res = sim.initialize();
+        check(init_res.has_value() && sim.is_ready(), "fix: Vulkan 1.3 GpuParticleSimulator initialized");
+        if (init_res.has_value()) {
+            std::vector<GpuParticleLayout> gpu_buf(128u);
+            for (std::size_t i = 0u; i < gpu_buf.size(); ++i) {
+                gpu_buf[i].pos = {static_cast<float>(i) * 0.05f, (i % 2u == 0u) ? 0.02f : 2.0f};
+                gpu_buf[i].prev_pos = gpu_buf[i].pos;
+                gpu_buf[i].vel = {1.5f, -6.0f};
+                gpu_buf[i].life = 1.0f;
+                gpu_buf[i].max_life = 1.0f;
+                gpu_buf[i].angular_vel = 2.0f;
+            }
+            std::vector<GpuParticleLayout> cpu_buf = gpu_buf;
+
+            GpuSimPushConstants pc{};
+            pc.dt = 1.0f / 60.0f;
+            pc.gravity = -18.0f;
+            pc.drag = 0.6f;
+            pc.floor_y = 0.0f;
+            pc.restitution = 0.45f;
+            pc.count = 128u;
+            pc.frame_seed = 77u;
+            pc.flags = 1u;
+
+            auto d_res = sim.dispatch_step(gpu_buf, pc);
+            check(d_res.has_value() && sim.dispatch_count() == 1u,
+                  "fix: Vulkan 1.3 compute shader dispatched on device");
+            VfxSystem::simulate_gpu_parity_step(cpu_buf, pc);
+
+            float max_err = 0.0f;
+            for (std::size_t i = 0u; i < gpu_buf.size(); ++i) {
+                max_err = std::max(max_err, std::fabs(gpu_buf[i].pos.x - cpu_buf[i].pos.x));
+                max_err = std::max(max_err, std::fabs(gpu_buf[i].pos.y - cpu_buf[i].pos.y));
+                max_err = std::max(max_err, std::fabs(gpu_buf[i].vel.x - cpu_buf[i].vel.x));
+                max_err = std::max(max_err, std::fabs(gpu_buf[i].vel.y - cpu_buf[i].vel.y));
+            }
+            check(max_err < 1e-4f, "fix: Vulkan compute output matches CPU parity (<1e-4)");
+            check(gpu_buf[0].pos.y >= 0.0f && gpu_buf[0].vel.y > 0.0f,
+                  "fix: GPU particle bounced off floor in shader");
+        }
+    }
+#endif
+
+    // 4. Real AudioDevice + AudioMixerGraph integration (BGM + SFX + ducking + reverb)
+    {
+        using namespace umbra::audio;
+        PositionalMixer2D sfx_mixer{};
+        BgmStreamer bgm{48000u};
+        bgm.set_volume(0.6f);
+        bgm.load_procedural_cathedral_bgm(48000u, 0.0f);
+
+        AudioMixerGraph graph{};
+        graph.set_reverb_preset(ReverbPreset::Cathedral);
+        graph.set_bus_reverb_send(AudioBusId::Sfx, 0.35f);
+
+        AudioDeviceConfig cfg{};
+        cfg.sample_rate = 48000u;
+        cfg.frames_per_buffer = 256u;
+        cfg.prefer_null_device = true;
+
+        AudioDevice dev(sfx_mixer, cfg);
+        dev.attach_bgm(&bgm);
+        dev.attach_mixer_graph(&graph);
+        check(dev.attached_mixer_graph() == &graph, "fix: AudioMixerGraph attached to AudioDevice");
+
+        std::vector<float> capture;
+        (void)sfx_mixer.submit(AudioCmd::play_sfx(0.0f, 0.0f, 0.8f, 440.0f, 0.3f, SynthWaveform::Sine));
+        dev.pump_frames_deterministic(1024u, &capture);
+        check(!capture.empty() && graph.bus_state(AudioBusId::Master).last_peak_l > 0.01f &&
+              graph.bus_state(AudioBusId::Music).last_rms > 0.001f &&
+              graph.bus_state(AudioBusId::Sfx).last_rms > 0.001f,
+              "fix: AudioDevice routes live SFX + BGM through AudioMixerGraph buses");
+
+        const float music_before = graph.bus_state(AudioBusId::Music).last_rms;
+        graph.trigger_music_duck(0.25f, 1.0f);
+        dev.pump_frames_deterministic(1024u, &capture);
+        check(graph.bus_state(AudioBusId::Music).last_rms < music_before,
+              "fix: AudioDevice live ducking attenuates Music bus");
+
+        dev.attach_mixer_graph(nullptr);
+        dev.attach_bgm(nullptr);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -521,6 +725,7 @@ int main() {
     test_gap7_level_mechanics();
     test_gap8_audio_mixer();
     test_gap9_scripting();
+    test_limitations_fixed();
     std::printf("umbra_upgrade_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

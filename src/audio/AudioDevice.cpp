@@ -1,4 +1,5 @@
 #include "umbra/audio/AudioDevice.hpp"
+#include "umbra/audio/AudioMixerGraph.hpp"
 #include "umbra/audio/BgmStreamer.hpp"
 #include "umbra/math/Math.hpp"
 
@@ -93,6 +94,9 @@ AudioDevice::AudioDevice(PositionalMixer2D& mixer, AudioDeviceConfig config)
     const std::size_t stereo_samples =
         static_cast<std::size_t>(frames_per_buffer_.load(std::memory_order_relaxed)) * 2u;
     mix_buffer_.resize(stereo_samples, 0.0f);
+    // Max sanitized frames_per_buffer is 4096 stereo frames -> 8192 floats guarantees zero RT alloc.
+    sfx_scratch_lr_.resize(8192u, 0.0f);
+    bgm_scratch_lr_.resize(8192u, 0.0f);
 #if defined(_WIN32)
     pcm_s16_buffer_.resize(stereo_samples * kWinMmRingCount, int16_t{0});
 #else
@@ -107,6 +111,16 @@ AudioDevice::~AudioDevice() {
 void AudioDevice::attach_bgm(BgmStreamer* bgm) noexcept {
     bgm_.store(bgm, std::memory_order_seq_cst);
     // Ensure any in-flight RT callback using the previous BgmStreamer* exits before returning.
+    if (running_.load(std::memory_order_acquire)) {
+        while (in_bgm_callback_.load(std::memory_order_seq_cst) != 0u &&
+               running_.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+    }
+}
+
+void AudioDevice::attach_mixer_graph(AudioMixerGraph* graph) noexcept {
+    mixer_graph_.store(graph, std::memory_order_seq_cst);
     if (running_.load(std::memory_order_acquire)) {
         while (in_bgm_callback_.load(std::memory_order_seq_cst) != 0u &&
                running_.load(std::memory_order_acquire)) {
@@ -131,15 +145,35 @@ std::string_view AudioDevice::backend_name() const noexcept {
 void AudioDevice::mix_block(std::span<float> interleaved_lr) noexcept {
     const uint32_t sr = sample_rate_.load(std::memory_order_acquire);
 
-    // 1. Lock-free, zero-alloc positional SFX mix (drains SPSC queue)
-    mixer_.mix_stereo(interleaved_lr, sr);
-
-    // 2. Optional lock-free additive BGM streaming mix (guarded against attach_bgm UAF)
     in_bgm_callback_.fetch_add(1u, std::memory_order_seq_cst);
-    if (BgmStreamer* bgm = bgm_.load(std::memory_order_seq_cst)) {
-        bgm->mix_additive_stereo(interleaved_lr, sr);
+    AudioMixerGraph* graph = mixer_graph_.load(std::memory_order_seq_cst);
+    BgmStreamer* bgm = bgm_.load(std::memory_order_seq_cst);
+
+    if (graph != nullptr && interleaved_lr.size() <= sfx_scratch_lr_.size()) {
+        const std::size_t n = interleaved_lr.size();
+        std::span<float> sfx_buf{sfx_scratch_lr_.data(), n};
+        std::span<float> bgm_buf{bgm_scratch_lr_.data(), n};
+        std::fill_n(sfx_buf.data(), n, 0.0f);
+        std::fill_n(bgm_buf.data(), n, 0.0f);
+        mixer_.mix_stereo(sfx_buf, sr);
+        if (bgm != nullptr) {
+            bgm->mix_additive_stereo(bgm_buf, sr);
+        }
+        std::array<std::span<const float>, static_cast<std::size_t>(AudioBusId::Count)> inputs{};
+        inputs[static_cast<std::size_t>(AudioBusId::Sfx)] = sfx_buf;
+        inputs[static_cast<std::size_t>(AudioBusId::Music)] = bgm_buf;
+        graph->process_master(inputs, interleaved_lr, sr);
         for (float& s : interleaved_lr) {
             s = soft_clip_c1(s);
+        }
+    } else {
+        // Legacy direct path when no AudioMixerGraph is attached
+        mixer_.mix_stereo(interleaved_lr, sr);
+        if (bgm != nullptr) {
+            bgm->mix_additive_stereo(interleaved_lr, sr);
+            for (float& s : interleaved_lr) {
+                s = soft_clip_c1(s);
+            }
         }
     }
     in_bgm_callback_.fetch_sub(1u, std::memory_order_release);

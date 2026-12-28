@@ -12,6 +12,7 @@
 namespace umbra::audio {
 
 class BgmStreamer;
+class AudioMixerGraph;
 
 struct AudioDeviceConfig {
     uint32_t sample_rate = 48000;
@@ -30,9 +31,13 @@ public:
     AudioDevice& operator=(AudioDevice&&) = delete;
 
     void attach_bgm(BgmStreamer* bgm) noexcept;
+    void attach_mixer_graph(AudioMixerGraph* graph) noexcept;
 
     [[nodiscard]] BgmStreamer* attached_bgm() const noexcept {
         return bgm_.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] AudioMixerGraph* attached_mixer_graph() const noexcept {
+        return mixer_graph_.load(std::memory_order_acquire);
     }
 
     [[nodiscard]] bool start() noexcept;
@@ -69,12 +74,15 @@ private:
 
     PositionalMixer2D& mixer_;
     std::atomic<BgmStreamer*> bgm_{nullptr};
+    std::atomic<AudioMixerGraph*> mixer_graph_{nullptr};
     std::atomic<uint32_t> in_bgm_callback_{0u};
     AudioDeviceConfig config_{};
     std::atomic<uint32_t> sample_rate_{48000u};
     std::atomic<uint32_t> frames_per_buffer_{256u};
 
     std::vector<float> mix_buffer_{};
+    std::vector<float> sfx_scratch_lr_{};
+    std::vector<float> bgm_scratch_lr_{};
     std::vector<int16_t> pcm_s16_buffer_{};
 
     [[maybe_unused]] void* alsa_handle_ = nullptr;
