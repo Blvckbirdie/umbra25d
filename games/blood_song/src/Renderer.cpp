@@ -257,6 +257,28 @@ void BloodSongRenderer::render_frame(
     scene.fog_tint = is_boss_stage
         ? umbra::math::Vec3{0.06f, 0.16f, 0.09f}
         : umbra::math::Vec3{0.07f, 0.11f, 0.14f};
+    // Configure integrated 18-feature PBR / atmosphere / reflection / motion-blur / grading pipeline
+    scene.effects.gpu_particles_enabled = true;
+    scene.effects.ambient_particles_enabled = true;
+    scene.effects.atmosphere_density = is_boss_stage ? 1.20f : 0.95f;
+    scene.effects.volumetric_fog_density = is_boss_stage ? 1.05f : 0.80f;
+    scene.effects.volumetric_light_intensity = is_boss_intro ? 1.35f : 0.90f;
+    scene.effects.light_scattering_strength = 0.85f;
+    scene.effects.hdri_intensity = 1.05f;
+    scene.effects.soft_shadow_radius = 1.15f;
+    scene.effects.planar_reflection_strength = is_boss_stage ? 0.24f : 0.20f;
+    scene.effects.reflection_line_v = 0.81f;
+    const float dash_blur = world.player().is_dodging() ? 0.28f : 0.0f;
+    scene.effects.motion_velocity = {world.player().facing * (world.player().is_dodging() ? 0.016f : 0.002f), 0.0f};
+    scene.effects.motion_blur_strength = std::max(dash_blur, (world.screen_shake() > 0.25f) ? 0.16f : 0.0f);
+    scene.effects.exposure = 1.08f;
+    scene.effects.bloom_strength = is_boss_stage ? 0.78f : 0.68f;
+    scene.effects.contrast = is_boss_stage ? 1.09f : 1.05f;
+    scene.effects.saturation = is_boss_stage ? 1.12f : 1.04f;
+    scene.effects.temperature = is_boss_stage ? -0.10f : -0.04f;
+    scene.effects.vignette_strength = is_boss_intro ? 0.48f : 0.34f;
+    scene.effects.screen_scatter = 0.35f;
+    scene.effects.chromatic_aberration = (world.screen_shake() > 0.35f) ? 0.20f : 0.04f;
     for (std::size_t i = 0u; i < forest_swamp_layers_.size(); ++i) {
         scene.parallax_layers[i] = forest_swamp_layers_[i].valid() ? &forest_swamp_layers_[i] : nullptr;
     }
@@ -550,7 +572,8 @@ void BloodSongRenderer::render_frame(
         go_st.color = {1.55f, 0.58f, 0.16f, 1.0f};
         go_st.outline_color = {0.08f, 0.02f, 0.02f, 1.0f};
         go_st.outline_px = 3.0f;
-        ui_.label({vp.logical_w - 190.0f, vp.logical_h * 0.42f}, "GO >>", go_st, umbra::ui::TextAlign::Center, 220.0f, 9.2f);
+        // Flaming GO arrow label using localized key (assets/localization/strings.csv: hud.go_seta)
+        ui_.label({vp.logical_w - 190.0f, vp.logical_h * 0.42f}, "hud.go_seta", go_st, umbra::ui::TextAlign::Center, 220.0f, 9.2f);
     }
 
     // 6. Combat HUD (hidden cleanly during BossIntro cinematic!)

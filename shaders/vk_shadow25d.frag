@@ -6,12 +6,15 @@ layout(location = 2) in float vVfxMode;
 
 layout(location = 0) out vec4 outHdrColor;
 
+// #12 Soft Shadows: dual-lobe Gaussian penumbra + contact umbra core
 void main() {
     float d2 = dot(vUv, vUv);
     if (d2 >= 1.0) {
         discard;
     }
-    float falloff = (1.0 - d2) * (1.0 - d2);
+    float umbra = exp(-d2 * 5.2);
+    float penumbra = (1.0 - d2) * (1.0 - d2);
+    float falloff = mix(penumbra, umbra, 0.45);
     float shadow_alpha = clamp(falloff * vHdrColorAlpha.a, 0.0, 1.0);
     outHdrColor = vec4(vHdrColorAlpha.rgb, shadow_alpha);
 }

@@ -26,6 +26,26 @@ layout(std140, set = 1, binding = 0) uniform SceneLightingUBO {
     GpuPointLight lights[8];
 } ubo;
 
+const float kPi = 3.14159265359;
+
+// #2/#9 GGX PBR lobe for lit 2.5D sprites
+vec3 eval_sprite_ggx(vec3 albedo, vec3 n, vec3 v, vec3 l, vec3 rad, float roughness, float ao) {
+    float ndotl = clamp(dot(n, l), 0.0, 1.0);
+    float ndotv = max(dot(n, v), 0.001);
+    vec3 h = normalize(v + l);
+    float ndoth = clamp(dot(n, h), 0.0, 1.0);
+    float r = clamp(roughness, 0.08, 0.98);
+    float a2 = r * r * r * r;
+    float denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+    float d_ggx = a2 / max(kPi * denom * denom, 1e-5);
+    float f = 0.04 + 0.96 * pow(1.0 - clamp(dot(h, v), 0.0, 1.0), 5.0);
+    float spec = d_ggx * f * 0.25 * ndotl;
+    // #14 Wrap / subsurface light scattering for painterly 2.5D depth
+    float wrap_ndotl = clamp(dot(n, l) * 0.65 + 0.35, 0.0, 1.0);
+    float back_sss = pow(clamp(dot(v, -l), 0.0, 1.0), 3.0) * 0.14;
+    return (albedo * (wrap_ndotl + back_sss) * ao + vec3(spec)) * rad;
+}
+
 void main() {
     vec4 texel = texture(uAtlasTex, vUv);
     float out_alpha = clamp(texel.a * vTint.a, 0.0, 1.0);
@@ -51,26 +71,27 @@ void main() {
         float n_strength = clamp(abs(signed_normal_strength), 0.0, 2.0);
         vec3 n = normalize(mix(vec3(0.0, 0.0, 1.0), raw_n, n_strength));
 
-        // Shallow perspective view vector matching vk_mesh25d.frag
+        // #9 Derived micro-roughness (darker cloth rougher, bright armor sharper) & #10 pseudo-AO
+        float albedo_luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+        float roughness = clamp(0.72 - albedo_luma * 0.36, 0.22, 0.88);
+        float ao = clamp(0.72 + 0.28 * n.z, 0.45, 1.0);
+
         vec3 v = normalize(vec3(
             (ubo.camera_info.x - vWorldPos.x) * 0.14,
             (ubo.camera_info.y - vWorldPos.y) * 0.14,
             1.0
         ));
 
-        // Nocturnal hemisphere ambient
+        // Nocturnal HDRI hemisphere ambient (#11)
         float hemi_t = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-        vec3 ambient_col = mix(vec3(0.14, 0.13, 0.20), vec3(0.32, 0.36, 0.48), hemi_t);
-        color_hdr = albedo * ambient_col;
+        vec3 ambient_col = mix(vec3(0.14, 0.13, 0.20), max(vec3(0.32, 0.36, 0.48), ubo.sun_color_time.rgb * 0.52), hemi_t);
+        color_hdr = albedo * ambient_col * ao;
 
-        // Directional sun / moonlight diffuse + specular
+        // Directional sun / moonlight GGX PBR
         vec3 sun_l = normalize(-ubo.sun_dir_int.xyz);
         float sun_ndotl = clamp(dot(n, sun_l), 0.0, 1.0);
-        float sun_wrap = clamp(dot(n, sun_l) * 0.65 + 0.35, 0.0, 1.0);
-        vec3 sun_h = normalize(v + sun_l);
-        float sun_spec = pow(clamp(dot(n, sun_h), 0.0, 1.0), 28.0) * 0.35 * sun_ndotl;
         vec3 sun_rad = ubo.sun_color_time.rgb * max(ubo.sun_dir_int.w, 0.0);
-        color_hdr += (albedo * sun_wrap + vec3(sun_spec)) * sun_rad;
+        color_hdr += eval_sprite_ggx(albedo, n, v, sun_l, sun_rad, roughness, ao);
 
         // Dynamic point lights (up to 8)
         int light_count = clamp(int(ubo.fog_color_count.w + 0.5), 0, 8);
@@ -82,19 +103,13 @@ void main() {
             float radius = max(ubo.lights[i].pos_radius.w, 0.01);
             vec3 to_light = lpos - vWorldPos;
             float dist = length(to_light);
-            if (dist >= radius) {
-                continue;
-            }
+            if (dist >= radius) continue;
             vec3 l = to_light / max(dist, 1e-4);
             float norm_d = dist / radius;
             float window = clamp(1.0 - norm_d * norm_d, 0.0, 1.0);
             float att = (window * window) / (1.0 + 0.28 * dist * dist);
-            float ndotl = clamp(dot(n, l), 0.0, 1.0);
-            float wrap_ndotl = clamp(dot(n, l) * 0.65 + 0.35, 0.0, 1.0);
-            vec3 h = normalize(v + l);
-            float spec = pow(clamp(dot(n, h), 0.0, 1.0), 24.0) * 0.32 * ndotl;
             vec3 rad = ubo.lights[i].color_intensity.rgb * (ubo.lights[i].color_intensity.w * att);
-            color_hdr += (albedo * wrap_ndotl + vec3(spec)) * rad;
+            color_hdr += eval_sprite_ggx(albedo, n, v, l, rad, roughness, ao);
 
             float side_wrap = clamp(dot(n, l) * 0.55 + 0.45, 0.0, 1.0);
             rim_boost += att * side_wrap * 0.85;
@@ -123,7 +138,6 @@ void main() {
             color_hdr += vec3(1.8, 1.5, 1.15) * hit_flash;
         }
     } else {
-        // Crisp unlit UI flipbooks (z_layer >= 7.0f without normal map)
         if (hit_flash > 0.001) {
             color_hdr = mix(color_hdr, vec3(1.0, 0.94, 0.85), hit_flash * 0.85);
             color_hdr += vec3(1.8, 1.5, 1.15) * hit_flash;

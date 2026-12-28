@@ -1,4 +1,5 @@
 #include "umbra/art/Animation2D.hpp"
+#include "umbra/art/ProceduralAssets.hpp"
 #include "umbra/assets/AssetPipeline.hpp"
 #include "umbra/audio/AudioDevice.hpp"
 #include "umbra/audio/AudioMixerGraph.hpp"
@@ -769,6 +770,142 @@ void test_limitations_fixed() {
 #endif
 }
 
+void test_18_rendering_features() {
+    using namespace umbra::art;
+    using namespace umbra::rhi;
+
+    // #7 Procedural Noise determinism & bounds
+    const float p1 = perlin2d(1.7f, 2.3f, 42u);
+    const float p2 = perlin2d(1.7f, 2.3f, 42u);
+    const float f1 = fbm2d(0.4f, 0.9f, 4, 2.0f, 0.5f, 7u);
+    const float w1 = worley2d(1.2f, 3.4f, 11u);
+    const auto warp = domain_warp2d(0.5f, 0.5f, 0.4f, 5u);
+    const auto curl = curl_noise2d(1.1f, 0.8f, 9u);
+    check(p1 == p2 && p1 >= 0.0f && p1 <= 1.0f && f1 >= 0.0f && f1 <= 1.0f && w1 >= 0.0f && w1 <= 1.0f,
+          "fx18: procedural noise deterministic and bounded [0,1]");
+    check(std::isfinite(warp.x) && std::isfinite(warp.y) && std::isfinite(curl.x) && std::isfinite(curl.y),
+          "fx18: domain_warp2d and curl_noise2d finite");
+
+    // #1 Procedural Geometry
+    const auto arch = generate_gothic_arch(3.2f, 4.4f, 0.45f, 0.6f, 16u);
+    const auto pillar = generate_twisted_pillar(0.42f, 5.0f, 1.6f, 12u, 16u);
+    const auto rock = generate_rock_boulder(1.0f, 42u, 10u, 16u);
+    const auto terrain = generate_terrain_strip(16.0f, 3.0f, 32u, 7u);
+    check(arch.valid() && arch.triangle_count() > 64u, "fx18: procedural gothic arch valid");
+    check(pillar.valid() && pillar.triangle_count() > 100u, "fx18: procedural twisted pillar valid");
+    check(rock.valid() && rock.triangle_count() > 100u, "fx18: procedural rock boulder valid");
+    check(terrain.valid() && terrain.triangle_count() > 100u, "fx18: procedural terrain strip valid");
+
+    // #2 PBR Textures (#8 Normal, #9 Roughness, #10 AO)
+    const auto ashlar = bake_gothic_ashlar_pbr(64u, 101u);
+    const auto moss = bake_wet_moss_stone_pbr(64u, 202u);
+    const auto iron = bake_forged_iron_pbr(64u, 303u);
+    check(ashlar.valid() && moss.valid() && iron.valid(), "fx18: PBR texture sets valid (albedo/normal/rough/metal/ao/drmo)");
+    uint8_t rmin = 255u, rmax = 0u, amin = 255u, amax = 0u;
+    for (std::size_t i = 0u; i < ashlar.roughness_r8.size(); ++i) {
+        rmin = std::min(rmin, ashlar.roughness_r8[i]);
+        rmax = std::max(rmax, ashlar.roughness_r8[i]);
+        amin = std::min(amin, ashlar.ao_r8[i]);
+        amax = std::max(amax, ashlar.ao_r8[i]);
+    }
+    check(rmax > rmin + 40u && amax > amin + 40u, "fx18: roughness and AO maps have real variation");
+    const auto atlas_from_pbr = moss.to_flipbook_atlas();
+    check(atlas_from_pbr.valid() && atlas_from_pbr.normal_rgba8.size() == atlas_from_pbr.albedo_rgba8.size(),
+          "fx18: PBR set converts cleanly to FlipbookAtlas with normal map");
+
+    // #11 HDRI Sky & IBL
+    const auto sky = generate_hdri_sky_equirect(64u, 32u, {-0.42f, -0.74f, -0.52f}, HdriMood::GothicNight);
+    check(sky.valid(), "fx18: equirectangular HDRI sky map generated");
+    float max_hdr = 0.0f;
+    for (float v : sky.rgb32f) max_hdr = std::max(max_hdr, v);
+    const auto irr = sky.sample_irradiance({0.0f, 1.0f, 0.0f});
+    const auto spec = sky.sample_specular({0.4f, 0.8f, 0.4f}, 0.25f);
+    check(max_hdr > 1.0f && irr.z > 0.0f && std::isfinite(spec.x),
+          "fx18: HDRI sky HDR range > 1.0 with valid IBL irradiance/specular");
+
+#if defined(UMBRA_HAS_VULKAN) && UMBRA_HAS_VULKAN
+    // #3-#6, #12-#18 Live Vulkan 1.3 comparison (baseline vs full effects pipeline)
+    if (is_vulkan_backend_available()) {
+        auto vk = create_vulkan_backend(640u, 360u);
+        check(vk != nullptr, "fx18: Vulkan 1.3 backend created for 18-feature render check");
+        if (vk) {
+            RenderScene25D base{};
+            base.biome = BiomeKind::GothicCastle;
+            base.time_sec = 1.25f;
+            base.platforms.push_back({{-9.0f, -3.5f, 9.0f, -2.5f}, false});
+            base.lights.push_back({{0.0f, -0.8f, 2.2f}, {1.0f, 0.55f, 0.25f}, 2.4f, 6.0f});
+            base.effects.atmosphere_density = 0.0f;
+            base.effects.volumetric_fog_density = 0.0f;
+            base.effects.volumetric_light_intensity = 0.0f;
+            base.effects.light_scattering_strength = 0.0f;
+            base.effects.planar_reflection_strength = 0.0f;
+            base.effects.motion_blur_strength = 0.0f;
+            base.effects.gpu_particles_enabled = false;
+            base.effects.ambient_particles_enabled = false;
+            base.effects.screen_scatter = 0.0f;
+
+            vk->render_frame(base);
+            const std::vector<uint8_t> fb_off(vk->framebuffer_rgb8().begin(), vk->framebuffer_rgb8().end());
+
+            RenderScene25D full = base;
+            full.effects.atmosphere_density = 1.25f;
+            full.effects.volumetric_fog_density = 1.10f;
+            full.effects.volumetric_light_intensity = 1.35f;
+            full.effects.light_scattering_strength = 1.10f;
+            full.effects.hdri_intensity = 1.20f;
+            full.effects.planar_reflection_strength = 0.45f;
+            full.effects.reflection_line_v = 0.72f;
+            full.effects.motion_velocity = {0.025f, 0.0f};
+            full.effects.motion_blur_strength = 0.65f;
+            full.effects.gpu_particles_enabled = true;
+            full.effects.ambient_particles_enabled = true;
+            full.effects.contrast = 1.12f;
+            full.effects.saturation = 1.18f;
+            full.effects.temperature = -0.10f;
+            full.effects.screen_scatter = 0.55f;
+            full.effects.chromatic_aberration = 0.25f;
+
+            vk->render_frame(full);
+            const auto fb_on = vk->framebuffer_rgb8();
+            uint64_t diff_sum = 0u;
+            for (std::size_t i = 0u; i < std::min(fb_off.size(), fb_on.size()); i += 3u) {
+                diff_sum += static_cast<uint64_t>(std::abs(static_cast<int>(fb_on[i]) - static_cast<int>(fb_off[i])));
+            }
+            const double mean_diff = static_cast<double>(diff_sum) / std::max<double>(static_cast<double>(fb_on.size() / 3u), 1.0);
+            check(mean_diff > 2.0, "fx18: live Vulkan frame shows strong measurable diff with all 18 effects enabled");
+            (void)vk->save_ppm("/tmp/umbra_fx18_full.ppm");
+
+            // Also test curl-noise GPU particle mode (flags=3) differs from deterministic mode (flags=1)
+            umbra::vfx::GpuParticleSimulator sim(64u);
+            if (sim.initialize().has_value()) {
+                std::vector<umbra::vfx::GpuParticleLayout> buf_det(64u);
+                std::vector<umbra::vfx::GpuParticleLayout> buf_curl(64u);
+                for (std::size_t i = 0u; i < 64u; ++i) {
+                    buf_det[i].pos = {static_cast<float>(i) * 0.2f, 1.5f};
+                    buf_det[i].prev_pos = buf_det[i].pos;
+                    buf_det[i].vel = {0.5f, 0.2f};
+                    buf_det[i].life = 2.0f;
+                    buf_det[i].max_life = 2.0f;
+                }
+                buf_curl = buf_det;
+                umbra::vfx::GpuSimPushConstants pc{};
+                pc.dt = 0.05f; pc.gravity = -1.0f; pc.drag = 0.1f; pc.floor_y = 0.0f;
+                pc.restitution = 0.5f; pc.count = 64u; pc.frame_seed = 17u;
+                pc.flags = 1u;
+                (void)sim.dispatch_step(buf_det, pc);
+                pc.flags = 3u;
+                (void)sim.dispatch_step(buf_curl, pc);
+                float max_d = 0.0f;
+                for (std::size_t i = 0u; i < 64u; ++i) {
+                    max_d = std::max(max_d, std::fabs(buf_curl[i].vel.x - buf_det[i].vel.x));
+                }
+                check(max_d > 1e-3f, "fx18: vk_particles.comp curl-noise mode (flags=3) diverges cleanly from flags=1");
+            }
+        }
+    }
+#endif
+}
+
 } // namespace
 
 int main() {
@@ -784,6 +921,7 @@ int main() {
     test_gap8_audio_mixer();
     test_gap9_scripting();
     test_limitations_fixed();
+    test_18_rendering_features();
     std::printf("umbra_upgrade_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

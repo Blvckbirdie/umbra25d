@@ -95,14 +95,7 @@ constexpr uint32_t kMaxCachedFlipbookAtlases = 8U;
 constexpr uint32_t kLegacyTexelMaxVerticesPerSprite = 12000U; // 2,000 quads
 constexpr uint32_t kLegacyTexelMaxVerticesPerFrame = 60000U;  // 10,000 quads
 
-struct alignas(16) BackdropPushConstants {
-    float camera_pos[2]{0.0f, 0.0f};
-    float viewport_world_height = 10.0f;
-    float time_sec = 0.0f;
-    float aspect = 16.0f / 9.0f;
-    float pad[3]{0.0f, 0.0f, 0.0f};
-};
-static_assert(sizeof(BackdropPushConstants) == 32U);
+// Uses canonical BackdropPushConstants (64B) and TonemapPushConstants (64B) from Rhi.hpp.
 
 struct alignas(16) SpritePushConstants {
     float cam_pos[2]{0.0f, 0.0f};
@@ -110,13 +103,6 @@ struct alignas(16) SpritePushConstants {
     float aspect = 16.0f / 9.0f;
 };
 static_assert(sizeof(SpritePushConstants) == 16U);
-
-struct alignas(16) TonemapPushConstants {
-    float texel_size[2]{0.0f, 0.0f};
-    float exposure = 1.08f;
-    float bloom_strength = 0.65f;
-};
-static_assert(sizeof(TonemapPushConstants) == 16U);
 
 // Uses canonical umbra::rhi::GpuPointLight (32B) and umbra::rhi::SceneLightingUBO (336B) from Rhi.hpp.
 
@@ -3618,6 +3604,17 @@ struct VulkanWindowRenderer::Impl {
             pc.viewport_world_height = world_h;
             pc.time_sec = scene.time_sec;
             pc.aspect = aspect;
+            pc.biome_id = (scene.biome == BiomeKind::ForestSwamp) ? 1.0f : 0.0f;
+            pc.atmosphere_density = scene.effects.atmosphere_density;
+            pc.volumetric_light = scene.effects.volumetric_light_intensity;
+            pc.hdri_intensity = scene.effects.hdri_intensity;
+            pc.volumetric_fog = scene.effects.volumetric_fog_density;
+            pc.light_scatter = scene.effects.light_scattering_strength;
+            pc.sun_dir_x = scene.sun.dir.x;
+            pc.sun_dir_y = scene.sun.dir.y;
+            pc.fog_tint[0] = scene.fog_tint.x;
+            pc.fog_tint[1] = scene.fog_tint.y;
+            pc.fog_tint[2] = scene.fog_tint.z;
             vkCmdPushConstants(
                 frame.cmd_buf,
                 layout_backdrop,
@@ -4137,8 +4134,20 @@ struct VulkanWindowRenderer::Impl {
             TonemapPushConstants tpc{};
             tpc.texel_size[0] = 1.0f / static_cast<float>(w);
             tpc.texel_size[1] = 1.0f / static_cast<float>(h);
-            tpc.exposure = 1.08f;
-            tpc.bloom_strength = 0.68f;
+            tpc.exposure = scene.effects.exposure;
+            tpc.bloom_strength = scene.effects.bloom_strength;
+            tpc.motion_vel[0] = scene.effects.motion_velocity.x;
+            tpc.motion_vel[1] = scene.effects.motion_velocity.y;
+            tpc.motion_blur_strength = scene.effects.motion_blur_strength;
+            tpc.planar_reflection_strength = scene.effects.planar_reflection_strength;
+            tpc.reflection_line_v = scene.effects.reflection_line_v;
+            tpc.time_sec = scene.time_sec;
+            tpc.contrast = scene.effects.contrast;
+            tpc.saturation = scene.effects.saturation;
+            tpc.temperature = scene.effects.temperature;
+            tpc.vignette_strength = scene.effects.vignette_strength;
+            tpc.light_scatter = scene.effects.screen_scatter;
+            tpc.chromatic_aberration = scene.effects.chromatic_aberration;
             vkCmdPushConstants(
                 frame.cmd_buf,
                 layout_tonemap,

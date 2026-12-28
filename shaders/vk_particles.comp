@@ -28,13 +28,20 @@ layout(push_constant) uniform SimPushConstants {
     float restitution;
     uint count;
     uint frame_seed;
-    uint flags;
+    uint flags; // bit 0 = bounce jitter, bit 1 = curl-noise turbulence
 } pc;
 
 float pcg_hash_f(uint v) {
     uint state = v * 747796405u + 2891336453u;
     uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
     return float((word >> 22u) ^ word) / 4294967295.0;
+}
+
+// Analytic divergence-free 2D curl noise field (#5 GPU particles + #7 procedural noise)
+vec2 curl_turbulence(vec2 p, float phase) {
+    float sx = sin(p.y * 1.15 + phase) + 0.5 * cos(p.y * 2.31 - phase * 0.7);
+    float sy = cos(p.x * 1.07 - phase * 0.9) - 0.5 * sin(p.x * 2.17 + phase * 0.6);
+    return vec2(sx, sy);
 }
 
 void main() {
@@ -50,6 +57,14 @@ void main() {
 
     p.prev_pos = p.pos;
     p.vel.y += pc.gravity * pc.dt;
+
+    // Optional curl-noise turbulence (bit 1) — kept off by default to preserve exact CPU parity
+    if ((pc.flags & 2u) != 0u) {
+        float phase = float(pc.frame_seed) * 0.035;
+        vec2 turb = curl_turbulence(p.pos * 0.65, phase);
+        p.vel += turb * (1.85 * pc.dt);
+    }
+
     float damp = max(0.0, 1.0 - pc.drag * pc.dt);
     p.vel *= damp;
     p.pos += p.vel * pc.dt;

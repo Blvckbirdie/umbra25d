@@ -43,6 +43,7 @@ add_library(umbra_engine STATIC
   src/art/Art25D.cpp
   src/art/Flipbook.cpp
   src/art/Animation2D.cpp
+  src/art/ProceduralAssets.cpp
   src/art/SkinnedAnimator.cpp
   src/art/Baker3Dto25D.cpp
   src/assets/GltfLoader.cpp

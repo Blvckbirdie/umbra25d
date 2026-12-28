@@ -100,6 +100,64 @@ struct alignas(16) SceneLightingUBO {
 };
 static_assert(sizeof(SceneLightingUBO) == 336U);
 
+struct alignas(16) BackdropPushConstants {
+    float camera_pos[2]{0.0f, 0.0f};
+    float viewport_world_height = 10.0f;
+    float time_sec = 0.0f;
+    float aspect = 16.0f / 9.0f;
+    float biome_id = 0.0f;             // 0 = GothicCastle, 1 = ForestSwamp
+    float atmosphere_density = 1.0f;   // #3 Rayleigh/Mie atmospheric scattering
+    float volumetric_light = 0.85f;    // #18 Volumetric god rays
+    float hdri_intensity = 1.0f;       // #11 HDRI sky energy
+    float volumetric_fog = 0.75f;      // #4 Volumetric fog layers
+    float light_scatter = 0.80f;       // #14 In-scattering strength
+    float sun_dir_x = -0.42f;
+    float sun_dir_y = -0.74f;
+    float fog_tint[3]{0.08f, 0.11f, 0.18f};
+};
+static_assert(sizeof(BackdropPushConstants) == 64U);
+
+struct alignas(16) TonemapPushConstants {
+    float texel_size[2]{0.0f, 0.0f};
+    float exposure = 1.08f;
+    float bloom_strength = 0.68f;
+    float motion_vel[2]{0.0f, 0.0f};          // #6/#16 Motion blur screen-space velocity
+    float motion_blur_strength = 0.0f;        // #6/#16 Motion blur strength [0..1]
+    float planar_reflection_strength = 0.0f;  // #13 Planar reflection blend [0..1]
+    float reflection_line_v = 0.80f;          // #13 Ground/water mirror horizon in UV [0..1]
+    float time_sec = 0.0f;
+    float contrast = 1.04f;                   // #17 Color grading contrast
+    float saturation = 1.05f;                 // #17 Color grading saturation
+    float temperature = 0.0f;                 // #17 Color temperature [-1 cool .. +1 warm]
+    float vignette_strength = 0.36f;          // #17 Vignette strength
+    float light_scatter = 0.35f;              // #14/#18 Screen-space volumetric scatter
+    float chromatic_aberration = 0.0f;        // #17 Lens fringe [0..1]
+};
+static_assert(sizeof(TonemapPushConstants) == 64U);
+
+struct RenderEffectsConfig {
+    bool gpu_particles_enabled = false;       // #5 Real Vulkan compute particles on shared VkDevice
+    bool ambient_particles_enabled = false;   // #15 Floating embers/spores/fireflies
+    float atmosphere_density = 1.0f;          // #3 Atmospheric scattering
+    float volumetric_fog_density = 0.75f;     // #4 Volumetric fog environments
+    float volumetric_light_intensity = 0.85f; // #18 Volumetric god rays
+    float light_scattering_strength = 0.80f;  // #14 Light scattering / subsurface haze
+    float hdri_intensity = 1.0f;              // #11 HDRI sky intensity
+    float soft_shadow_radius = 1.0f;          // #12 Soft shadows penumbra multiplier
+    float planar_reflection_strength = 0.0f;  // #13 Planar reflection strength
+    float reflection_line_v = 0.80f;          // #13 Mirror horizon line in UV Y
+    umbra::math::Vec2 motion_velocity{0.0f, 0.0f}; // #6/#16 Motion blur velocity
+    float motion_blur_strength = 0.0f;        // #6/#16 Motion blur / desfoque de movimento
+    float exposure = 1.08f;                   // #17 Color correction exposure
+    float bloom_strength = 0.68f;             // #14/#17 HDR bloom
+    float contrast = 1.04f;                   // #17 Color grading contrast
+    float saturation = 1.05f;                 // #17 Color grading saturation
+    float temperature = 0.0f;                 // #17 Color grading temperature [-1..+1]
+    float vignette_strength = 0.36f;          // #17 Vignette
+    float screen_scatter = 0.35f;             // #14/#18 Screen-space radial scatter
+    float chromatic_aberration = 0.0f;        // #17 Subtle RGB fringe
+};
+
 struct RenderScene25D {
     umbra::math::Vec2 camera_pos{0.0f, 0.0f};
     float viewport_world_height = 10.0f;
@@ -107,6 +165,7 @@ struct RenderScene25D {
     BiomeKind biome = BiomeKind::GothicCastle;
     std::array<const umbra::art::FlipbookAtlas*, 6> parallax_layers{};
     umbra::math::Vec3 fog_tint{0.08f, 0.10f, 0.15f};
+    RenderEffectsConfig effects{};
     DirectionalLight25D sun{};
     std::vector<PointLight25D> lights{};
     std::vector<PlatformDrawCmd> platforms{};
