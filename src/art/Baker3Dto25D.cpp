@@ -572,4 +572,171 @@ bool Baker3Dto25D::export_sheet_channels_ppm(
     return ok_albedo && ok_normal && ok_drmo && ok_emissive && json_out.good();
 }
 
+MultiLayerSprite25D Baker3Dto25D::bake_procedural_mesh(
+    const ProceduralMesh25D& mesh,
+    const PbrTextureSet& pbr,
+    const HdriSkyMap& hdri,
+    uint32_t out_width,
+    uint32_t out_height,
+    float yaw_degrees,
+    float pitch_degrees) {
+    const uint32_t w = std::clamp(out_width, 16u, 1024u);
+    const uint32_t h = std::clamp(out_height, 16u, 1024u);
+    MultiLayerSprite25D sprite{};
+    sprite.width = w;
+    sprite.height = h;
+    const std::size_t n = static_cast<std::size_t>(w) * h;
+    sprite.albedo_rgba.assign(n, Vec4{0.0f, 0.0f, 0.0f, 0.0f});
+    sprite.normal_xyz.assign(n, Vec3{0.0f, 0.0f, 1.0f});
+    sprite.drmo.assign(n, Vec4{0.5f, 0.5f, 0.0f, 1.0f});
+    sprite.emissive_rgb.assign(n, Vec3{0.0f, 0.0f, 0.0f});
+
+    if (!mesh.valid() || !pbr.valid()) {
+        return sprite;
+    }
+
+    // Compute rotated mesh bounds for automatic orthographic framing
+    const Mat4 rot = Mat4::multiply(
+        Mat4::rotation_x(pitch_degrees * kDegToRad),
+        Mat4::rotation_y(yaw_degrees * kDegToRad));
+
+    Vec3 bmin{1e9f, 1e9f, 1e9f};
+    Vec3 bmax{-1e9f, -1e9f, -1e9f};
+    std::vector<Vec3> xform_pos(mesh.vertices.size());
+    std::vector<Vec3> xform_nrm(mesh.vertices.size());
+    for (std::size_t i = 0u; i < mesh.vertices.size(); ++i) {
+        const Vec3 p = rot.transform_point(mesh.vertices[i].pos);
+        const Vec3 nr = normalize(rot.transform_dir(mesh.vertices[i].normal));
+        xform_pos[i] = p;
+        xform_nrm[i] = nr;
+        bmin = {std::min(bmin.x, p.x), std::min(bmin.y, p.y), std::min(bmin.z, p.z)};
+        bmax = {std::max(bmax.x, p.x), std::max(bmax.y, p.y), std::max(bmax.z, p.z)};
+    }
+
+    const Vec3 center{(bmin.x + bmax.x) * 0.5f, (bmin.y + bmax.y) * 0.5f, (bmin.z + bmax.z) * 0.5f};
+    const float span_x = std::max(0.1f, bmax.x - bmin.x);
+    const float span_y = std::max(0.1f, bmax.y - bmin.y);
+    const float span_z = std::max(0.1f, bmax.z - bmin.z);
+    const float half_scale = std::max(span_x, span_y) * 0.58f;
+    const float aspect = static_cast<float>(w) / static_cast<float>(h);
+    const float half_h = half_scale;
+    const float half_w = half_h * aspect;
+
+    std::vector<float> zbuf(n, -std::numeric_limits<float>::infinity());
+
+    auto sample_pbr_idx = [&](float u, float v) noexcept -> std::size_t {
+        float fu = std::fmod(u, 1.0f);
+        float fv = std::fmod(v, 1.0f);
+        if (fu < 0.0f) fu += 1.0f;
+        if (fv < 0.0f) fv += 1.0f;
+        const auto tx = std::min(pbr.width - 1u, static_cast<uint32_t>(fu * static_cast<float>(pbr.width)));
+        const auto ty = std::min(pbr.height - 1u, static_cast<uint32_t>(fv * static_cast<float>(pbr.height)));
+        return static_cast<std::size_t>(ty) * pbr.width + tx;
+    };
+
+    const Vec3 view_dir{0.0f, 0.0f, 1.0f};
+    const Vec3 moon_dir = normalize(Vec3{0.42f, 0.74f, 0.52f});
+
+    for (std::size_t i = 0u; i + 2u < mesh.indices.size(); i += 3u) {
+        const uint32_t i0 = mesh.indices[i + 0u];
+        const uint32_t i1 = mesh.indices[i + 1u];
+        const uint32_t i2 = mesh.indices[i + 2u];
+
+        auto to_screen = [&](const Vec3& p) noexcept -> Vec2 {
+            const float sx = ((p.x - center.x) / (2.0f * half_w) + 0.5f) * static_cast<float>(w - 1u);
+            const float sy = (0.5f - (p.y - center.y) / (2.0f * half_h)) * static_cast<float>(h - 1u);
+            return {sx, sy};
+        };
+
+        const Vec2 s0 = to_screen(xform_pos[i0]);
+        const Vec2 s1 = to_screen(xform_pos[i1]);
+        const Vec2 s2 = to_screen(xform_pos[i2]);
+        const float area = edge_fn(s0, s1, s2);
+        if (std::fabs(area) < 1e-5f) continue;
+
+        const int min_x = std::clamp(static_cast<int>(std::floor(std::min({s0.x, s1.x, s2.x}))), 0, static_cast<int>(w) - 1);
+        const int max_x = std::clamp(static_cast<int>(std::ceil(std::max({s0.x, s1.x, s2.x}))), 0, static_cast<int>(w) - 1);
+        const int min_y = std::clamp(static_cast<int>(std::floor(std::min({s0.y, s1.y, s2.y}))), 0, static_cast<int>(h) - 1);
+        const int max_y = std::clamp(static_cast<int>(std::ceil(std::max({s0.y, s1.y, s2.y}))), 0, static_cast<int>(h) - 1);
+
+        const float inv_area = 1.0f / area;
+        for (int py = min_y; py <= max_y; ++py) {
+            for (int px = min_x; px <= max_x; ++px) {
+                const Vec2 p{static_cast<float>(px) + 0.5f, static_cast<float>(py) + 0.5f};
+                const float w0 = edge_fn(s1, s2, p) * inv_area;
+                const float w1 = edge_fn(s2, s0, p) * inv_area;
+                const float w2 = 1.0f - w0 - w1;
+                if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f) continue;
+
+                const float z = w0 * xform_pos[i0].z + w1 * xform_pos[i1].z + w2 * xform_pos[i2].z;
+                const std::size_t pidx = static_cast<std::size_t>(py) * w + static_cast<std::size_t>(px);
+                if (z <= zbuf[pidx]) continue;
+                zbuf[pidx] = z;
+
+                const auto& v0 = mesh.vertices[i0];
+                const auto& v1 = mesh.vertices[i1];
+                const auto& v2 = mesh.vertices[i2];
+                const float uv_u = w0 * v0.uv.x + w1 * v1.uv.x + w2 * v2.uv.x;
+                const float uv_v = w0 * v0.uv.y + w1 * v1.uv.y + w2 * v2.uv.y;
+                const float vert_ao = saturate(w0 * v0.ao + w1 * v1.ao + w2 * v2.ao);
+
+                Vec3 n_geom = normalize({
+                    w0 * xform_nrm[i0].x + w1 * xform_nrm[i1].x + w2 * xform_nrm[i2].x,
+                    w0 * xform_nrm[i0].y + w1 * xform_nrm[i1].y + w2 * xform_nrm[i2].y,
+                    w0 * xform_nrm[i0].z + w1 * xform_nrm[i1].z + w2 * xform_nrm[i2].z
+                });
+                if (n_geom.z < 0.0f) n_geom = {-n_geom.x, -n_geom.y, -n_geom.z}; // double-sided bake
+
+                const std::size_t tidx = sample_pbr_idx(uv_u, uv_v);
+                const Vec3 pbr_alb{
+                    static_cast<float>(pbr.albedo_rgba8[tidx * 4u + 0u]) / 255.0f,
+                    static_cast<float>(pbr.albedo_rgba8[tidx * 4u + 1u]) / 255.0f,
+                    static_cast<float>(pbr.albedo_rgba8[tidx * 4u + 2u]) / 255.0f
+                };
+                const Vec3 tnorm{
+                    static_cast<float>(pbr.normal_rgba8[tidx * 4u + 0u]) / 127.5f - 1.0f,
+                    static_cast<float>(pbr.normal_rgba8[tidx * 4u + 1u]) / 127.5f - 1.0f,
+                    static_cast<float>(pbr.normal_rgba8[tidx * 4u + 2u]) / 127.5f - 1.0f
+                };
+                const Vec3 n_final = normalize({
+                    n_geom.x + tnorm.x * 0.45f,
+                    n_geom.y + tnorm.y * 0.45f,
+                    n_geom.z + tnorm.z * 0.45f
+                });
+
+                const float rough = static_cast<float>(pbr.roughness_r8[tidx]) / 255.0f;
+                const float metal = static_cast<float>(pbr.metallic_r8[tidx]) / 255.0f;
+                const float ao = saturate(vert_ao * (static_cast<float>(pbr.ao_r8[tidx]) / 255.0f));
+                const float depth_norm = saturate((z - bmin.z) / span_z);
+
+                // Pre-baked ambient HDRI IBL contribution stored cleanly into albedo + subtle rim emissive
+                const Vec3 ibl = hdri.valid() ? hdri.sample_irradiance(n_final) : Vec3{0.25f, 0.30f, 0.42f};
+                const Vec3 refl_dir{
+                    2.0f * (n_final.x * view_dir.x + n_final.y * view_dir.y + n_final.z * view_dir.z) * n_final.x - view_dir.x,
+                    2.0f * (n_final.x * view_dir.x + n_final.y * view_dir.y + n_final.z * view_dir.z) * n_final.y - view_dir.y,
+                    2.0f * (n_final.x * view_dir.x + n_final.y * view_dir.y + n_final.z * view_dir.z) * n_final.z - view_dir.z
+                };
+                const Vec3 spec_ibl = hdri.valid() ? hdri.sample_specular(refl_dir, rough) : Vec3{0.0f, 0.0f, 0.0f};
+                const float ndotl = std::max(0.0f, n_final.x * moon_dir.x + n_final.y * moon_dir.y + n_final.z * moon_dir.z);
+                const float fresnel = std::pow(1.0f - saturate(n_final.z), 3.0f);
+
+                sprite.albedo_rgba[pidx] = {
+                    saturate((pbr_alb.x * (0.45f + ibl.x * 1.4f + ndotl * 0.65f) + spec_ibl.x * metal * 0.55f) * (0.45f + 0.55f * ao)),
+                    saturate((pbr_alb.y * (0.45f + ibl.y * 1.4f + ndotl * 0.68f) + spec_ibl.y * metal * 0.55f) * (0.45f + 0.55f * ao)),
+                    saturate((pbr_alb.z * (0.45f + ibl.z * 1.4f + ndotl * 0.78f) + spec_ibl.z * metal * 0.55f) * (0.45f + 0.55f * ao)),
+                    1.0f
+                };
+                sprite.normal_xyz[pidx] = n_final;
+                sprite.drmo[pidx] = {depth_norm, rough, metal, ao};
+                sprite.emissive_rgb[pidx] = {
+                    ibl.x * fresnel * 0.25f,
+                    ibl.y * fresnel * 0.28f,
+                    ibl.z * fresnel * 0.35f
+                };
+            }
+        }
+    }
+    return sprite;
+}
+
 } // namespace umbra::art

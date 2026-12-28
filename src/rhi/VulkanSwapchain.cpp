@@ -1,5 +1,6 @@
 #include "umbra/rhi/VulkanSwapchain.hpp"
 #include "umbra/platform/Window.hpp"
+#include "umbra/vfx/AmbientGpuParticles.hpp"
 
 #include <algorithm>
 #include <array>
@@ -548,6 +549,8 @@ struct VulkanWindowRenderer::Impl {
     std::array<CachedAtlasSlot, kMaxCachedFlipbookAtlases> atlas_cache{};
     uint64_t frame_counter = 0U;
     uint32_t legacy_texel_verts_frame = 0U;
+    umbra::vfx::AmbientGpuParticles ambient_particles{96u};
+    std::vector<SparkDrawCmd> ambient_sparks_tmp{};
 
     std::vector<MeshVertex25D> mesh_verts_cpu{};
     std::vector<VfxVertex25D> shadow_verts_cpu{};
@@ -2225,6 +2228,7 @@ struct VulkanWindowRenderer::Impl {
                 cmd_pool = VK_NULL_HANDLE;
             }
 
+            ambient_particles.shutdown();
             vkDestroyDevice(device, nullptr);
             device = VK_NULL_HANDLE;
         }
@@ -3278,6 +3282,28 @@ struct VulkanWindowRenderer::Impl {
                 {tail.x + perp.x, tail.y + perp.y, 0.9f}, {0.0f,  1.0f},
                 {sp.hdr_color.x, sp.hdr_color.y, sp.hdr_color.z, alpha},
                 2.0f);
+        }
+
+        // #5 Shared-device GPU compute particles (curl noise) & #15 ambient HDR particles
+        ambient_particles.step_and_build(
+            scene,
+            std::max(swapchain_extent.width, 1u),
+            std::max(swapchain_extent.height, 1u),
+            frame_counter,
+            reinterpret_cast<void*>(phys_device),
+            reinterpret_cast<void*>(device),
+            reinterpret_cast<void*>(graphics_queue),
+            graphics_family,
+            ambient_sparks_tmp);
+        for (const SparkDrawCmd& p : ambient_sparks_tmp) {
+            const float r = p.radius;
+            push_vfx_quad(
+                {p.world_pos.x - r, p.world_pos.y - r, 0.85f}, {-1.0f, -1.0f},
+                {p.world_pos.x + r, p.world_pos.y - r, 0.85f}, { 1.0f, -1.0f},
+                {p.world_pos.x + r, p.world_pos.y + r, 0.85f}, { 1.0f,  1.0f},
+                {p.world_pos.x - r, p.world_pos.y + r, 0.85f}, {-1.0f,  1.0f},
+                {p.hdr_color.x, p.hdr_color.y, p.hdr_color.z, p.alpha},
+                0.0f);
         }
     }
 

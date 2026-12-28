@@ -1,4 +1,5 @@
 #include "umbra/art/Animation2D.hpp"
+#include "umbra/art/Baker3Dto25D.hpp"
 #include "umbra/art/ProceduralAssets.hpp"
 #include "umbra/assets/AssetPipeline.hpp"
 #include "umbra/audio/AudioDevice.hpp"
@@ -12,6 +13,7 @@
 #include "umbra/rhi/Rhi.hpp"
 #include "umbra/scripting/ScriptVm.hpp"
 #include "umbra/scripting/umbra_script_c_api.h"
+#include "umbra/vfx/AmbientGpuParticles.hpp"
 #include "umbra/vfx/GpuParticleSimulator.hpp"
 #include "umbra/vfx/VfxSystem.hpp"
 
@@ -904,6 +906,85 @@ void test_18_rendering_features() {
         }
     }
 #endif
+
+    // Limitation fix #1: Native SDL3 GPU shader pipeline + GPU-to-CPU readback
+    {
+        auto sdl = create_sdl_gpu_backend(640u, 360u);
+        check(sdl != nullptr, "limfix: create_sdl_gpu_backend returns non-null");
+        if (sdl) {
+            RenderScene25D sc_castle{};
+            sc_castle.biome = BiomeKind::GothicCastle;
+            sc_castle.time_sec = 0.75f;
+            sc_castle.effects.planar_reflection_strength = 0.45f;
+            sc_castle.effects.volumetric_light_intensity = 1.15f;
+            sdl->render_frame(sc_castle);
+            const std::vector<uint8_t> castle_rgb(sdl->framebuffer_rgb8().begin(), sdl->framebuffer_rgb8().end());
+            (void)sdl->save_ppm("/tmp/umbra_sdl_native.ppm");
+
+            RenderScene25D sc_forest = sc_castle;
+            sc_forest.biome = BiomeKind::ForestSwamp;
+            sc_forest.fog_tint = {0.06f, 0.16f, 0.09f};
+            sdl->render_frame(sc_forest);
+            const auto forest_rgb = sdl->framebuffer_rgb8();
+
+            const bool is_native = sdl->backend_name().find("Native Pipeline") != std::string_view::npos;
+            uint64_t diff = 0u;
+            uint64_t non_black = 0u;
+            for (std::size_t i = 0u; i < std::min(castle_rgb.size(), forest_rgb.size()); i += 3u) {
+                const uint32_t sum = static_cast<uint32_t>(castle_rgb[i]) +
+                                     static_cast<uint32_t>(castle_rgb[i + 1u]) +
+                                     static_cast<uint32_t>(castle_rgb[i + 2u]);
+                if (sum > 10u) ++non_black;
+                diff += static_cast<uint64_t>(std::abs(static_cast<int>(castle_rgb[i + 1u]) - static_cast<int>(forest_rgb[i + 1u])));
+            }
+            const double mean_g_diff = static_cast<double>(diff) / std::max<double>(static_cast<double>(forest_rgb.size() / 3u), 1.0);
+            auto region_luma = [&](const std::vector<uint8_t>& rgb, uint32_t w, uint32_t h,
+                                   double x0, double y0, double x1, double y1) {
+                double sum = 0.0;
+                uint64_t count = 0u;
+                for (uint32_t y = static_cast<uint32_t>(y0 * h); y < static_cast<uint32_t>(y1 * h); ++y) {
+                    for (uint32_t x = static_cast<uint32_t>(x0 * w); x < static_cast<uint32_t>(x1 * w); ++x) {
+                        const std::size_t idx = (static_cast<std::size_t>(y) * w + x) * 3u;
+                        sum += 0.2126 * rgb[idx] + 0.7152 * rgb[idx + 1u] + 0.0722 * rgb[idx + 2u];
+                        ++count;
+                    }
+                }
+                return count > 0u ? (sum / static_cast<double>(count)) : 0.0;
+            };
+            const double moon_top_luma = region_luma(castle_rgb, 640u, 360u, 0.76, 0.16, 0.81, 0.24);
+            const double mirror_bot_luma = region_luma(castle_rgb, 640u, 360u, 0.76, 0.76, 0.81, 0.84);
+            check(is_native && non_black > 100000u && mean_g_diff > 1.0,
+                  "limfix: native SDL3 GPU shaders render non-blank Castle vs ForestSwamp diff");
+            check(moon_top_luma > mirror_bot_luma + 80.0,
+                  "limfix: native SDL3 GPU output is vertically upright (moon at top, water at bottom)");
+            std::printf("  [SDL3] backend=\"%.*s\" non_black=%llu mean_g_diff=%.2f moon_top=%.1f mirror_bot=%.1f\n",
+                        static_cast<int>(sdl->backend_name().size()), sdl->backend_name().data(),
+                        static_cast<unsigned long long>(non_black), mean_g_diff, moon_top_luma, mirror_bot_luma);
+        }
+    }
+
+    // Limitation fix #2: Baker3Dto25D::bake_procedural_mesh integrates ProceduralAssets
+    {
+        const auto baked_arch = Baker3Dto25D::bake_procedural_mesh(arch, ashlar, sky, 160u, 160u);
+        uint32_t covered = 0u;
+        for (const auto& px : baked_arch.albedo_rgba) {
+            if (px.w > 0.5f) ++covered;
+        }
+        check(baked_arch.width == 160u && baked_arch.height == 160u && covered > 2500u,
+              "limfix: Baker3Dto25D::bake_procedural_mesh rasterizes arch with PBR + HDRI IBL");
+    }
+
+    // Limitation fix #3: Shared AmbientGpuParticles helper (reused by VulkanBackend & VulkanSwapchain)
+    {
+        umbra::vfx::AmbientGpuParticles amb(96u);
+        RenderScene25D sc{};
+        sc.effects.ambient_particles_enabled = true;
+        sc.effects.gpu_particles_enabled = false;
+        std::vector<SparkDrawCmd> out;
+        amb.step_and_build(sc, 1280u, 720u, 1u, nullptr, nullptr, nullptr, 0u, out);
+        check(out.size() == 96u, "limfix: AmbientGpuParticles emits 96 decorrelated HDR particles");
+        amb.shutdown();
+    }
 }
 
 } // namespace
