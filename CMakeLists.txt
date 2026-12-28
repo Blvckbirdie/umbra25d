@@ -16,6 +16,8 @@ option(UMBRA_BUILD_SANDBOX "Build Umbra25D sandbox application" ON)
 option(UMBRA_BUILD_BAKER "Build Umbra25D 3D-to-2.5D baker CLI" ON)
 option(UMBRA_BUILD_GAME "Build Umbra25D playable game executable" ON)
 option(UMBRA_WITH_EDITOR "Build isolated umbra_editor library and CLI" ON)
+option(UMBRA_TARGET_ANDROID "Enable Android NDK bridge (ANativeWindow + Vulkan 1.3 + AAudio + touch)" OFF)
+option(UMBRA_TARGET_IOS "Enable iOS bridge (MoltenVK/CAMetalLayer + CoreAudio + UIKit touch)" OFF)
 
 include(CompilerOptions)
 include(Sanitizers)
@@ -101,6 +103,20 @@ target_link_libraries(umbra_engine
 
 if(UNIX AND CMAKE_DL_LIBS)
   target_link_libraries(umbra_engine PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+if(UMBRA_TARGET_ANDROID OR ANDROID)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/platform/android/AndroidBridge.cpp")
+    target_sources(umbra_engine PRIVATE platform/android/AndroidBridge.cpp)
+    target_compile_definitions(umbra_engine PUBLIC UMBRA_PLATFORM_ANDROID=1)
+  endif()
+endif()
+
+if(UMBRA_TARGET_IOS OR IOS)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/platform/ios/IosBridge.mm")
+    target_sources(umbra_engine PRIVATE platform/ios/IosBridge.mm)
+    target_compile_definitions(umbra_engine PUBLIC UMBRA_PLATFORM_IOS=1)
+  endif()
 endif()
 
 # Offline Flipbook 2D Converter (PNG sheet / preview GIF -> atlas + sidecar; never linked into game runtime)
@@ -260,6 +276,7 @@ endif()
 if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/blood_song/src/CanonicalData.cpp")
   add_library(blood_song_core STATIC
     games/blood_song/src/CanonicalData.cpp
+    games/blood_song/src/RpgSystems.cpp
     games/blood_song/src/GameWorld.cpp
     games/blood_song/src/AudioEngine.cpp
     games/blood_song/src/Renderer.cpp

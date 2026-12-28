@@ -35,6 +35,19 @@ constexpr float kGroundFloorY = 0.0f;
 GameWorld::GameWorld(CanonicalCatalog catalog)
     : catalog_(std::move(catalog)) {}
 
+void GameWorld::set_selected_hero_id(std::uint8_t hero_id) noexcept {
+    selected_hero_id_ = (hero_id < 5u) ? hero_id : 0u;
+    // Reset active attack/cooldowns cleanly on hero switch
+    player_.attack_timer = 0.0f;
+    player_.attack_hits_done = 0u;
+    player_.slot_cd.fill(0.0f);
+    const auto& spec = catalog_.hero(selected_hero_id_);
+    const auto totals = rpg_.compute_totals();
+    player_.max_hp = spec.hp_max + totals.hp_bonus;
+    player_.hp = std::min(player_.hp, player_.max_hp);
+    ++alaric_action_nonce_;
+}
+
 std::uint32_t GameWorld::next_rng() noexcept {
     rng_state_ = rng_state_ * 1664525u + 1013904223u;
     return rng_state_;
@@ -308,10 +321,17 @@ void GameWorld::resolve_player_attack_hits() {
             continue;
         }
         const bool is_crit = (next_rng() % 100u) < ((atk.kind == AttackKind::Neutro3 || atk.kind >= AttackKind::Slot1CorteGiratorio) ? 35u : 18u);
-        const float dmg = per_hit_damage * (is_crit ? 1.65f : 1.0f);
+        const RpgStatTotals totals = rpg_.compute_totals();
+        const float dmg = (per_hit_damage + totals.attack_bonus * 0.25f) * totals.attack_mult * (is_crit ? 1.65f : 1.0f);
         e.hp -= dmg;
         e.hurt_timer = 0.20f;
         e.telegraph_timer = 0.0f;
+
+        if (e.is_boss && e.max_hp > 0.0f) {
+            const float hp_ratio = e.hp / e.max_hp;
+            if (hp_ratio <= catalog_.boss_stage10().phase_b_threshold) e.wound_65_visible = true;
+            if (hp_ratio <= catalog_.boss_stage10().phase_c_threshold) e.wound_35_visible = true;
+        }
 
         // Air juggle & SotN knockback physics with gravity scaling (prevents infinite lock)
         const float kb_dir = (dx >= 0.0f) ? 1.0f : -1.0f;
@@ -344,6 +364,12 @@ void GameWorld::resolve_player_attack_hits() {
             e.alive = false;
             kills_total_++;
             player_.aura = std::min(player_.max_aura, player_.aura + e.aura_reward);
+            const std::uint64_t gold_gain = static_cast<std::uint64_t>((e.is_boss ? 250.0f : 18.0f) * totals.drop_mult);
+            rpg_.add_gold(gold_gain);
+            // 0.30x slow-mo finisher on boss kill or heavy combo kill (restores 1.0x after timer)
+            if (e.is_boss || atk.kind == AttackKind::Slot4Ultimate) {
+                slow_mo_timer_ = 0.55f;
+            }
         }
     }
 
@@ -386,8 +412,12 @@ void GameWorld::update_enemies(float dt) {
         // Boss phase transitions (Guardião da Floresta: 65% / 35%, summons galho_vivo max 2 sim / 4 total in phase B)
         if (e.is_boss) {
             const float ratio = (e.max_hp > 0.0f) ? (e.hp / e.max_hp) : 0.0f;
+            if (ratio <= catalog_.boss_stage10().phase_b_threshold) {
+                e.wound_65_visible = true;
+            }
             if (ratio < catalog_.boss_stage10().phase_c_threshold) {
                 e.boss_phase = 3u;
+                e.wound_35_visible = true;
             } else if (ratio < catalog_.boss_stage10().phase_b_threshold) {
                 e.boss_phase = 2u;
                 e.summon_cd -= dt;
@@ -602,10 +632,19 @@ void GameWorld::update_vfx(float dt) {
 
 void GameWorld::advance_to_next_room() {
     if (room_.room_index < room_.room_total) {
+        const float preserved_vx = player_.vx;
+        const float preserved_vy = player_.vy;
+        const float preserved_combo_t = player_.combo_timer;
         room_.room_index++;
         room_.room_cleared = false;
         room_.go_visible = false;
+        room_.adjacent_preloaded = true;
+        // Seal previous room behind player (no backtrack into cleared room), keep continuous momentum & combo_timer!
+        room_.room_min_x = 0.0f;
         player_.x = 2.0f;
+        player_.vx = preserved_vx;
+        player_.vy = preserved_vy;
+        player_.combo_timer = preserved_combo_t;
         camera_x_ = 6.5f;
         spawn_room_wave(room_.room_index);
     } else {
@@ -632,6 +671,12 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
         return;
     }
     ++sim_tick_count_;
+
+    // 0.30x slow-mo finisher decay (restores 1.0x cleanly once timer reaches 0)
+    if (slow_mo_timer_ > 0.0f) {
+        slow_mo_timer_ = std::max(0.0f, slow_mo_timer_ - dt_sec);
+        dt_sec *= kSlowMoFinisherScale;
+    }
 
     // Preserve jump_pressed & jump_released even during hit-stop!
     if (input.jump_pressed) {

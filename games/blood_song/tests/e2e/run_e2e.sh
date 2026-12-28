@@ -8,8 +8,15 @@ RELEASE_DIR="${REPO_ROOT}/build/release"
 
 mkdir -p "${E2E_BUILD_DIR}"
 
+export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+
 EXTRA_DEFS=()
 EXTRA_LIBS=()
+if pkg-config --exists sdl3; then
+    EXTRA_DEFS+=(-DUMBRA_HAS_SDL_GPU=1)
+    read -r -a SDL3_FLAGS <<< "$(pkg-config --libs sdl3)"
+    EXTRA_LIBS+=("${SDL3_FLAGS[@]}")
+fi
 if pkg-config --exists lua5.4; then
     EXTRA_DEFS+=(-DUMBRA_HAS_LUA=1)
     read -r -a LUA_FLAGS <<< "$(pkg-config --libs lua5.4)"

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "blood_song/GameWorld.hpp"
+#include "umbra/art/Art25D.hpp"
+#include "umbra/gameplay/SparkParticles.hpp"
 #include "umbra/input/SemanticInput.hpp"
 #include "umbra/rhi/Rhi.hpp"
 #include "umbra/ui/BitmapFont.hpp"
@@ -8,6 +10,7 @@
 #include "umbra/ui/Presentation25D.hpp"
 #include "umbra/ui/UiSystem.hpp"
 
+#include <array>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -16,6 +19,8 @@ namespace blood_song {
 
 class BloodSongRenderer {
 public:
+    static constexpr std::uint32_t kMaxSparksPerHit = 40u;
+
     BloodSongRenderer() = default;
 
     [[nodiscard]] bool init(const std::string& repo_root);
@@ -31,10 +36,12 @@ public:
     [[nodiscard]] bool ready() const noexcept { return initialized_; }
     [[nodiscard]] bool has_enemy_atlas() const noexcept { return enemies_atlas_.valid(); }
     [[nodiscard]] const umbra::art::FlipbookAtlas& enemies_atlas() const noexcept { return enemies_atlas_; }
+    [[nodiscard]] const umbra::art::FlipbookAtlas& heroes_party_atlas() const noexcept { return heroes_party_atlas_; }
     [[nodiscard]] const umbra::art::FlipbookAtlas& alaric_locomotion_atlas() const noexcept { return alaric_locomotion_atlas_; }
     [[nodiscard]] const umbra::art::FlipbookAtlas& alaric_combat_atlas() const noexcept { return alaric_combat_atlas_; }
     [[nodiscard]] const umbra::art::FlipbookClip* alaric_clip(std::string_view movement) const noexcept;
     [[nodiscard]] const umbra::art::FlipbookPlayer& alaric_player() const noexcept { return alaric_player_; }
+    [[nodiscard]] bool has_forest_swamp_parallax() const noexcept { return forest_swamp_layers_[0].valid(); }
 
 private:
     bool initialized_ = false;
@@ -47,6 +54,16 @@ private:
     umbra::art::UvRect uv_galho_{};
     umbra::art::UvRect uv_sapo_{};
     umbra::art::UvRect uv_guardiao_{};
+    umbra::art::UvRect uv_nevoa_{};
+    umbra::art::UvRect uv_raiz_{};
+    umbra::art::UvRect uv_inseto_{};
+    umbra::art::UvRect uv_espirito_{};
+    umbra::art::UvRect uv_cascudo_{};
+    umbra::art::FlipbookAtlas heroes_party_atlas_{};
+    std::array<umbra::art::UvRect, 4> uv_party_heroes_{}; // roderick, borin, morgana (no hat), calenor
+    std::array<umbra::art::FlipbookAtlas, 6> forest_swamp_layers_{};
+    umbra::art::SlashRibbonTrail slash_ribbon_{};
+    umbra::gameplay::SparkParticlePool spark_pool_{256u};
     umbra::art::FlipbookAtlas alaric_locomotion_atlas_{};
     umbra::art::FlipbookAtlas alaric_combat_atlas_{};
     std::unordered_map<std::string, umbra::art::FlipbookClip> alaric_clips_{};
@@ -54,6 +71,7 @@ private:
     std::string active_alaric_clip_name_{};
     std::uint64_t last_alaric_nonce_ = 0u;
     std::uint64_t last_alaric_sim_tick_ = 0u;
+    std::uint32_t last_hits_seen_ = 0u;
     umbra::art::FlipbookAtlas menu_bg_{};
     umbra::ui::LocalizationTable loc_{};
     umbra::ui::UiContext ui_{};

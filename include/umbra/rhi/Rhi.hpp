@@ -5,6 +5,7 @@
 #include "umbra/assets/GltfModel.hpp"
 #include "umbra/math/Math.hpp"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -75,10 +76,37 @@ struct SkinnedMeshDrawCmd {
     bool flip_x = false;
 };
 
+enum class BiomeKind : uint8_t {
+    GothicCastle = 0,
+    ForestSwamp = 1
+};
+
+inline constexpr uint32_t kMaxGpuPointLights = 8U;
+
+struct alignas(16) GpuPointLight {
+    float pos_radius[4]{0.0f, 0.0f, 0.0f, 1.0f};
+    float color_intensity[4]{0.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(GpuPointLight) == 32U);
+
+/// Canonical GPU contract matching vk_sprite25d SceneLightingUBO + normal_rgba8 binding (336 bytes).
+struct alignas(16) SceneLightingUBO {
+    float camera_info[4]{0.0f, 0.0f, 10.0f, 16.0f / 9.0f};
+    float sun_dir_int[4]{-0.42f, -0.74f, -0.52f, 1.15f};
+    float sun_color_time[4]{0.62f, 0.76f, 1.0f, 0.0f};
+    float rim_color_power[4]{0.42f, 0.62f, 1.0f, 3.2f};
+    float fog_color_count[4]{0.10f, 0.14f, 0.24f, 0.0f};
+    GpuPointLight lights[kMaxGpuPointLights]{};
+};
+static_assert(sizeof(SceneLightingUBO) == 336U);
+
 struct RenderScene25D {
     umbra::math::Vec2 camera_pos{0.0f, 0.0f};
     float viewport_world_height = 10.0f;
     float time_sec = 0.0f;
+    BiomeKind biome = BiomeKind::GothicCastle;
+    std::array<const umbra::art::FlipbookAtlas*, 6> parallax_layers{};
+    umbra::math::Vec3 fog_tint{0.08f, 0.10f, 0.15f};
     DirectionalLight25D sun{};
     std::vector<PointLight25D> lights{};
     std::vector<PlatformDrawCmd> platforms{};

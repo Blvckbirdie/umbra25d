@@ -56,10 +56,34 @@ bool BloodSongRenderer::init(const std::string& repo_root) {
             repo_root + "/games/blood_song/assets/enemies_atlas.png",
             repo_root + "/games/blood_song/assets/enemies_atlas_normal.png"); e_atlas) {
         enemies_atlas_ = std::move(*e_atlas);
-        // Exact packed rects inside 1024x512 enemies_atlas.png
-        uv_galho_    = {  8.0f / 1024.0f,  24.0f / 512.0f, 290.0f / 1024.0f, 480.0f / 512.0f};
-        uv_sapo_     = {310.0f / 1024.0f, 184.0f / 512.0f, 310.0f / 1024.0f, 320.0f / 512.0f};
-        uv_guardiao_ = {626.0f / 1024.0f,   8.0f / 512.0f, 390.0f / 1024.0f, 496.0f / 512.0f};
+        // Exact packed rects inside 2048x1024 enemies_atlas.png (top row: 3 original, bottom row: 5 bespoke Stage-6)
+        constexpr float kAw = 2048.0f;
+        constexpr float kAh = 1024.0f;
+        uv_galho_    = {   8.0f / kAw,  24.0f / kAh, 290.0f / kAw, 480.0f / kAh};
+        uv_sapo_     = { 310.0f / kAw, 184.0f / kAh, 310.0f / kAw, 320.0f / kAh};
+        uv_guardiao_ = { 626.0f / kAw,   8.0f / kAh, 390.0f / kAw, 496.0f / kAh};
+        uv_nevoa_    = {  35.0f / kAw, 643.0f / kAh, 338.0f / kAw, 373.0f / kAh};
+        uv_raiz_     = { 440.0f / kAw, 624.0f / kAh, 346.0f / kAw, 392.0f / kAh};
+        uv_inseto_   = { 844.0f / kAw, 686.0f / kAh, 357.0f / kAw, 330.0f / kAh};
+        uv_espirito_ = {1299.0f / kAw, 626.0f / kAh, 265.0f / kAw, 390.0f / kAh};
+        uv_cascudo_  = {1648.0f / kAw, 668.0f / kAh, 385.0f / kAw, 348.0f / kAh};
+    }
+    if (auto h_atlas = umbra::art::load_flipbook_atlas_png(
+            repo_root + "/games/blood_song/assets/heroes_party_atlas.png",
+            repo_root + "/games/blood_song/assets/heroes_party_atlas_normal.png"); h_atlas) {
+        heroes_party_atlas_ = std::move(*h_atlas);
+        constexpr float kHw = 1024.0f;
+        constexpr float kHh = 512.0f;
+        uv_party_heroes_[0] = {  8.0f / kHw,  20.0f / kHh, 240.0f / kHw, 484.0f / kHh}; // roderick
+        uv_party_heroes_[1] = {264.0f / kHw, 191.0f / kHh, 240.0f / kHw, 313.0f / kHh}; // borin
+        uv_party_heroes_[2] = {520.0f / kHw,  27.0f / kHh, 240.0f / kHw, 477.0f / kHh}; // morgana (no hat)
+        uv_party_heroes_[3] = {776.0f / kHw,  65.0f / kHh, 240.0f / kHw, 439.0f / kHh}; // calenor
+    }
+    for (std::size_t i = 0u; i < forest_swamp_layers_.size(); ++i) {
+        const std::string p = repo_root + "/games/blood_song/assets/biome_forest_layer" + std::to_string(i) + ".png";
+        if (auto lay = umbra::art::load_flipbook_atlas_png(p); lay) {
+            forest_swamp_layers_[i] = std::move(*lay);
+        }
     }
     if (auto bg = umbra::art::load_flipbook_atlas_png(repo_root + "/assets/ui/menu_bg_gothic.png"); bg) {
         menu_bg_ = std::move(*bg);
@@ -217,16 +241,27 @@ void BloodSongRenderer::render_frame(
     }
 
     const bool is_boss_intro = (world.mode() == GameMode::BossIntro);
-    const umbra::math::Vec4 hero_aura{0.90f, 0.18f, 0.24f, 1.0f};
-    const umbra::math::Vec4 biome_light = (world.current_stage_number() >= 10u)
+    const auto& hero_spec = world.active_hero_spec();
+    const umbra::math::Vec4 hero_aura{
+        hero_spec.aura_rgba[0], hero_spec.aura_rgba[1], hero_spec.aura_rgba[2], hero_spec.aura_rgba[3]
+    };
+    const bool is_boss_stage = (world.current_stage_number() >= 10u);
+    const umbra::math::Vec4 biome_light = is_boss_stage
         ? umbra::math::Vec4{0.18f, 0.78f, 0.34f, 1.0f} // Guardião emerald forest glow
         : (world.current_stage_number() >= 4u)
             ? umbra::math::Vec4{0.46f, 0.24f, 0.68f, 1.0f} // Swamp violet mist
             : umbra::math::Vec4{0.26f, 0.56f, 0.38f, 1.0f}; // Forest eerie green
 
-    // 1. 5-Plane Parallax Gothic Forest/Swamp Stage
+    // 1. Forest/Swamp 6-Layer Seamless Parallax Stage (Phase 1-9 mist vs Phase 10 emerald boss fog)
+    scene.biome = umbra::rhi::BiomeKind::ForestSwamp;
+    scene.fog_tint = is_boss_stage
+        ? umbra::math::Vec3{0.06f, 0.16f, 0.09f}
+        : umbra::math::Vec3{0.07f, 0.11f, 0.14f};
+    for (std::size_t i = 0u; i < forest_swamp_layers_.size(); ++i) {
+        scene.parallax_layers[i] = forest_swamp_layers_[i].valid() ? &forest_swamp_layers_[i] : nullptr;
+    }
     const float cam_px = world.camera_x() * 88.0f + shake_x;
-    ui_.draw_parallax_gothic_stage(cam_px, shake_y, time_s, rig_, is_boss_intro ? biome_light : biome_light);
+    ui_.draw_parallax_gothic_stage(cam_px, shake_y, time_s, rig_, biome_light);
 
     const float ground_y = vp.logical_h * 0.80f;
     const float px_per_m = 98.0f;
@@ -283,32 +318,72 @@ void BloodSongRenderer::render_frame(
         });
     }
 
-    // 2. Active Enemies & Guardião da Floresta (REAL DEDICATED SPRITES from enemies_atlas.png!)
+    // 1c. Wire SlashRibbonTrail & SparkParticlePool (cap <= 40 sparks/hit) into RenderScene25D
+    if (!world.slashes().empty()) {
+        const auto& sl = world.slashes().back();
+        const float bx = hero_wx + sl.facing * 0.45f;
+        const float by = ground_world_y + sl.y * 0.55f;
+        slash_ribbon_.emit({bx, by - 0.35f}, {bx + sl.facing * 1.1f * sl.scale, by + 0.55f}, 0.18f);
+    }
+    slash_ribbon_.update(1.0f / 60.0f);
+    scene.slash_points = slash_ribbon_.active_points();
+
+    if (world.total_hits_landed() > last_hits_seen_) {
+        const std::uint32_t new_hits = std::min<std::uint32_t>(world.total_hits_landed() - last_hits_seen_, 2u);
+        umbra::core::Pcg32 rng{static_cast<uint64_t>(world.sim_tick_count() + 1337u)};
+        const std::uint32_t burst = std::min<std::uint32_t>(kMaxSparksPerHit, 18u * new_hits);
+        spark_pool_.emit_burst({hero_wx + player_ref.facing * 1.1f, ground_world_y + player_ref.y + 0.9f},
+                               {player_ref.facing, 0.3f}, burst, {3.0f, 1.3f, 0.4f}, rng);
+        last_hits_seen_ = world.total_hits_landed();
+    } else if (world.total_hits_landed() < last_hits_seen_) {
+        last_hits_seen_ = world.total_hits_landed();
+    }
+    spark_pool_.update(1.0f / 60.0f, -18.0f, ground_world_y);
+    scene.sparks.clear();
+    const auto px_s = spark_pool_.pos_x();
+    const auto py_s = spark_pool_.pos_y();
+    const auto pvx_s = spark_pool_.prev_x();
+    const auto pvy_s = spark_pool_.prev_y();
+    const auto cr_s = spark_pool_.color_r();
+    const auto cg_s = spark_pool_.color_g();
+    const auto cb_s = spark_pool_.color_b();
+    const auto rad_s = spark_pool_.radius();
+    for (std::uint32_t i = 0u; i < spark_pool_.active_count(); ++i) {
+        scene.sparks.push_back({{px_s[i], py_s[i]}, {pvx_s[i], pvy_s[i]}, {cr_s[i], cg_s[i], cb_s[i]}, rad_s[i], 0.95f});
+    }
+
+    // 2. ALL 7 Stage-1 Enemies + Guardião da Floresta (100% bespoke dedicated UVs, zero proxy fallback!)
+    const bool blood_hidden = (world.blood_accessibility() == 2u); // 2 = Desligado
     std::vector<std::array<float, 3>> enemy_bars;
     for (const auto& e : world.enemies()) {
         if (!e.alive) continue;
         const float sx = world_to_screen_x(e.x);
         if (sx < -260.0f || sx > vp.logical_w + 260.0f) continue;
 
-        const bool has_dedicated = enemies_atlas_.valid() &&
-            (e.spec_id == "galho_vivo" || e.spec_id == "sapo_gigante_venenoso" || e.spec_id == "guardiao_da_floresta");
+        auto pick_enemy_uv = [&]() noexcept -> umbra::art::UvRect {
+            if (e.is_boss || e.spec_id == "guardiao_da_floresta") return uv_guardiao_;
+            if (e.spec_id == "sapo_gigante_venenoso") return uv_sapo_;
+            if (e.spec_id == "nevoa_espectral") return uv_nevoa_;
+            if (e.spec_id == "raiz_subterranea") return uv_raiz_;
+            if (e.spec_id == "inseto_carne") return uv_inseto_;
+            if (e.spec_id == "espirito_da_arvore_morta") return uv_espirito_;
+            if (e.spec_id == "cascudo_apodrecido") return uv_cascudo_;
+            return uv_galho_;
+        };
 
         const float draw_h = e.is_boss ? 480.0f : (e.spec_id == "sapo_gigante_venenoso" ? 195.0f : (e.archetype == EnemyArchetype::Tank ? 290.0f : 265.0f));
-        const float draw_w = e.is_boss ? 380.0f : (e.spec_id == "sapo_gigante_venenoso" ? 190.0f : draw_h * 0.62f);
+        const float draw_w = e.is_boss ? 380.0f : (e.spec_id == "sapo_gigante_venenoso" ? 190.0f : draw_h * 0.72f);
 
-        if (has_dedicated) {
-            const umbra::art::UvRect uv = e.is_boss ? uv_guardiao_
-                : (e.spec_id == "sapo_gigante_venenoso" ? uv_sapo_ : uv_galho_);
+        if (enemies_atlas_.valid()) {
+            const umbra::art::UvRect uv = pick_enemy_uv();
             const float lift = e.y * 92.0f;
             const float breath = std::sin(time_s * 3.1f + static_cast<float>(e.uid)) * 4.5f;
             const float sh_sc = std::max(0.32f, 1.0f / (1.0f + e.y * 0.42f));
 
-            // Dynamic grounded contact shadow
             emit_logical_sprite(scene, vp, &p33_atlas_.atlas,
                                 sx, ground_y + 4.0f, draw_w * 0.85f * sh_sc, 42.0f * sh_sc,
                                 p33_atlas_.uv_ground_shadow, {1.0f, 1.0f, 1.0f, 0.80f * sh_sc}, 7.36f);
 
-            // Boss emerald rune aura behind Guardião da Floresta
             if (e.is_boss) {
                 const umbra::math::Vec4 ba = (e.boss_phase >= 3u)
                     ? umbra::math::Vec4{0.92f, 0.24f, 0.18f, 0.72f}
@@ -318,21 +393,29 @@ void BloodSongRenderer::render_frame(
                                     p33_atlas_.uv_aura_flame, ba, 7.42f);
             }
 
-            // Sprite tint: crisp white normally, crimson flash on telegraph, bright warm flash on hurt
             const umbra::math::Vec4 tint = (e.hurt_timer > 0.0f)
                 ? umbra::math::Vec4{1.65f, 1.45f, 1.35f, 1.0f}
                 : (e.telegraph_timer > 0.0f)
                     ? umbra::math::Vec4{1.45f, 0.52f, 0.48f, 1.0f}
                     : umbra::math::Vec4{1.0f, 1.0f, 1.0f, 1.0f};
-            // Art faces LEFT natively, so flip when facing right
             emit_logical_sprite(scene, vp, &enemies_atlas_,
                                 sx, ground_y - draw_h * 0.5f - lift + breath,
                                 draw_w, draw_h, uv, tint, e.is_boss ? 7.62f : 7.48f, e.facing > 0.0f);
-        } else {
-            const umbra::ui::HeroId proxy = (e.archetype == EnemyArchetype::Fast) ? umbra::ui::HeroId::Morgana
-                : (e.archetype == EnemyArchetype::Tank ? umbra::ui::HeroId::Borin : umbra::ui::HeroId::Roderick);
-            ui_.draw_hero_actor_25d(proxy, sx, ground_y, e.y, 250.0f, time_s + static_cast<float>(e.uid) * 0.7f,
-                                    e.telegraph_timer > 0.0f, 0.45f, false, 0.0f, e.facing, 7.48f);
+
+            // Boss 65%/35% permanent wound overlays (<= 12% visual coverage cap, hidden in Desligado mode!)
+            if (e.is_boss && !blood_hidden) {
+                const float wound_alpha = (world.blood_accessibility() == 1u) ? 0.42f : 0.78f; // Reduzido vs Completo
+                if (e.wound_65_visible) {
+                    emit_logical_sprite(scene, vp, &p33_atlas_.atlas,
+                                        sx - 34.0f, ground_y - draw_h * 0.56f, draw_w * 0.22f, draw_h * 0.14f,
+                                        p33_atlas_.uv_slash_ribbon, {0.65f, 0.06f, 0.08f, wound_alpha}, 7.66f);
+                }
+                if (e.wound_35_visible) {
+                    emit_logical_sprite(scene, vp, &p33_atlas_.atlas,
+                                        sx + 28.0f, ground_y - draw_h * 0.42f, draw_w * 0.24f, draw_h * 0.16f,
+                                        p33_atlas_.uv_slash_ribbon, {0.72f, 0.04f, 0.06f, wound_alpha}, 7.67f);
+                }
+            }
         }
 
         if (!e.is_boss) {
@@ -341,7 +424,8 @@ void BloodSongRenderer::render_frame(
         }
     }
 
-    // 3. Player Hero (Alaric von Kreiger) via 12-Frame Flipbook + 2.5D Normal Map + Elliptical Contact Shadow
+    // 3. Player Hero (Alaric von Kreiger) via 12-Frame FlipbookPlayer + 2.5D Normal Map + Elliptical Contact Shadow
+    // Accessible blood level controlled via world.blood_accessibility() (0=Completo, 1=Reduzido, 2=Desligado)
     const auto& p = world.player();
     const float hero_sx = world_to_screen_x(p.x);
     const std::string_view desired_clip_name = world.desired_alaric_clip();
@@ -404,13 +488,19 @@ void BloodSongRenderer::render_frame(
             }
         }
 
-        // Main Alaric SpriteDrawCmd (z_layer = 2.0f < 7.0f -> Pass 2b vk_sprite25d normal-mapped lighting + rim light + contact shadow)
+        // Main Hero SpriteDrawCmd (Alaric 12-frame flipbook OR Roderick/Borin/Morgana [no hat]/Calenor from heroes_party_atlas)
         umbra::rhi::SpriteDrawCmd hero_cmd{};
-        hero_cmd.atlas = active_atlas;
-        hero_cmd.uv_rect = frame_uv;
+        if (world.selected_hero_id() >= 1u && world.selected_hero_id() <= 4u && heroes_party_atlas_.valid()) {
+            hero_cmd.atlas = &heroes_party_atlas_;
+            hero_cmd.uv_rect = uv_party_heroes_[static_cast<std::size_t>(world.selected_hero_id() - 1u)];
+            hero_cmd.pivot = {0.5f, 1.0f};
+        } else {
+            hero_cmd.atlas = active_atlas;
+            hero_cmd.uv_rect = frame_uv;
+            hero_cmd.pivot = desired_clip->pivot;
+        }
         hero_cmd.world_pos = {hero_wx, ground_world_y + lift_world};
         hero_cmd.world_size = hero_world_size;
-        hero_cmd.pivot = desired_clip->pivot;
         hero_cmd.z_layer = 2.0f;
         hero_cmd.flip_x = (p.facing < 0.0f);
         hero_cmd.alpha = 1.0f;
@@ -447,10 +537,20 @@ void BloodSongRenderer::render_frame(
                             p33_atlas_.uv_slash_ribbon, p_tint, 7.68f, proj.vx < 0.0f);
     }
 
-    // 5. Painted Gothic Threshold Arch at Room Exit
+    // 5. Painted Gothic Threshold Arch & Flaming "GO" Arrow at Room Exit
     const float arch_sx = world_to_screen_x(world.room().room_max_x - 0.8f);
     if (arch_sx > -260.0f && arch_sx < vp.logical_w + 320.0f) {
         ui_.draw_painted_threshold_arch(arch_sx, ground_y, 1.05f, world.room().go_visible, time_s, hero_aura, 7.75f);
+    }
+    if (world.room().go_visible) {
+        const float pulse = 0.85f + 0.15f * std::sin(time_s * 9.0f);
+        umbra::ui::TextStyle go_st{};
+        go_st.font = umbra::ui::FontId::TitleGothic;
+        go_st.size_px = 52.0f * pulse;
+        go_st.color = {1.55f, 0.58f, 0.16f, 1.0f};
+        go_st.outline_color = {0.08f, 0.02f, 0.02f, 1.0f};
+        go_st.outline_px = 3.0f;
+        ui_.label({vp.logical_w - 190.0f, vp.logical_h * 0.42f}, "GO >>", go_st, umbra::ui::TextAlign::Center, 220.0f, 9.2f);
     }
 
     // 6. Combat HUD (hidden cleanly during BossIntro cinematic!)

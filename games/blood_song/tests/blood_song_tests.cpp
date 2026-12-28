@@ -752,6 +752,114 @@ void test_stage5_alaric_state_machine_and_renderer_wiring() {
     BS_CHECK(observed_clips.size() == 19u);
 }
 
+void test_stage6_to_9_vertical_slice_and_rpg() {
+    const std::string repo_root = "/home/antigravity/umbra25d";
+    const auto cat = blood_song::CanonicalCatalog::load_from_data_dir(repo_root + "/games/blood_song/data");
+    namespace fs = std::filesystem;
+
+    // Stage 6: 8 enemy regions in enemies_atlas.json (no overlaps, <= 2048x1024)
+    {
+        const std::string meta_path = repo_root + "/games/blood_song/assets/enemies_atlas.json";
+        std::ifstream ifs(meta_path);
+        const std::string meta((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        static constexpr std::array<const char*, 8> kEnemies{{
+            "galho_vivo", "sapo_gigante_venenoso", "guardiao_da_floresta",
+            "nevoa_espectral", "raiz_subterranea", "inseto_carne",
+            "espirito_da_arvore_morta", "cascudo_apodrecido"
+        }};
+        for (const char* id : kEnemies) {
+            BS_CHECK(meta.find(id) != std::string::npos);
+        }
+    }
+
+    // Stage 7: 6 Forest/Swamp parallax layers + BiomeKind + distinct Phase 1 vs Phase 10 fog
+    {
+        for (int i = 0; i < 6; ++i) {
+            BS_CHECK(fs::exists(repo_root + "/games/blood_song/assets/biome_forest_layer" + std::to_string(i) + ".png"));
+        }
+        blood_song::BloodSongRenderer renderer{};
+        BS_CHECK(renderer.init(repo_root));
+        blood_song::GameWorld w(cat);
+        w.start_stage(1u);
+        umbra::rhi::RenderScene25D sc1{};
+        renderer.render_frame(w, sc1, 1280u, 720u, false);
+        BS_CHECK(sc1.biome == umbra::rhi::BiomeKind::ForestSwamp);
+        for (int i = 0; i < 6; ++i) {
+            BS_CHECK(sc1.parallax_layers[static_cast<std::size_t>(i)] != nullptr);
+        }
+        w.start_stage(10u);
+        umbra::rhi::RenderScene25D sc10{};
+        renderer.render_frame(w, sc10, 1280u, 720u, false);
+        BS_CHECK(std::fabs(sc1.fog_tint.y - sc10.fog_tint.y) > 0.01f);
+    }
+
+    // Stage 8: blood_accessibility toggle (0/1/2) & slow-mo finisher invariant
+    {
+        blood_song::GameWorld w(cat);
+        BS_CHECK(std::fabs(blood_song::GameWorld::kSlowMoFinisherScale - 0.30f) < 1e-4f);
+        BS_CHECK(std::fabs(w.time_scale() - 1.0f) < 1e-4f);
+        w.set_blood_accessibility(2u);
+        BS_CHECK(w.blood_accessibility() == 2u);
+        w.set_blood_accessibility(99u); // invalid clamps back to 0
+        BS_CHECK(w.blood_accessibility() == 0u);
+    }
+
+    // Stage 9: 5 playable heroes + Morgana NO HAT + aura weakness matrix + RPG 6 slots/+10/runes/economy + Save v2
+    {
+        BS_CHECK(cat.all_heroes[static_cast<std::size_t>(blood_song::HeroKind::Morgana)].no_hat);
+        BS_CHECK(std::fabs(blood_song::CanonicalCatalog::aura_weakness_multiplier(
+                     static_cast<std::uint8_t>(blood_song::HeroKind::Alaric),
+                     static_cast<std::uint8_t>(blood_song::HeroKind::Alaric)) - 1.0f) < 1e-4f);
+        const std::string morgana_json_path = repo_root + "/games/blood_song/assets/morgana_no_hat.json";
+        BS_CHECK(fs::exists(repo_root + "/games/blood_song/assets/morgana_no_hat.png"));
+        std::ifstream mfs(morgana_json_path);
+        const std::string mtxt((std::istreambuf_iterator<char>(mfs)), std::istreambuf_iterator<char>());
+        BS_CHECK(mtxt.find("\"no_hat\": true") != std::string::npos);
+
+        blood_song::GameWorld w(cat);
+        w.set_selected_hero_id(3u); // Morgana
+        BS_CHECK(w.selected_hero_id() == 3u && w.active_hero_spec().no_hat);
+        w.set_selected_hero_id(99u); // Invalid -> fallback Alaric (0)
+        BS_CHECK(w.selected_hero_id() == 0u);
+
+        static_assert(blood_song::RpgLoadout::kAntiP2WZeroPremiumCurrency);
+        blood_song::RpgLoadout& rpg = w.rpg();
+        blood_song::EquipItem blade{"blade_blood", "Lamina de Sangue", blood_song::EquipSlot::Weapon, 0u, 15.0f, 0.0f, 0.0f, false};
+        BS_CHECK(!rpg.buy_and_equip(blade, 100u)); // insufficient gold rejected
+        rpg.add_gold(500u);
+        BS_CHECK(rpg.buy_and_equip(blade, 100u));
+        BS_CHECK(rpg.gold() == 400u);
+        BS_CHECK(rpg.compute_totals().attack_bonus > 14.0f);
+        rpg.add_gold(5000u);
+        for (int i = 0; i < 10; ++i) {
+            BS_CHECK(rpg.upgrade_slot(blood_song::EquipSlot::Weapon));
+        }
+        BS_CHECK(!rpg.upgrade_slot(blood_song::EquipSlot::Weapon));
+        BS_CHECK(rpg.slot_item(blood_song::EquipSlot::Weapon).level == blood_song::RpgLoadout::kMaxEquipLevel);
+        BS_CHECK(!rpg.set_rune_focus(99u, 1u));
+        BS_CHECK(rpg.set_rune_focus(static_cast<std::uint8_t>(blood_song::RuneFocus::Drop), 2u));
+        BS_CHECK(rpg.compute_totals().drop_mult > 1.0f);
+
+        // Save v2 round-trip persists RPG loadout, gold, and rune focus
+        const fs::path save_path = fs::temp_directory_path() / "bs_rpg_roundtrip.usave";
+        fs::remove(save_path);
+        blood_song::DesktopSession s_save(w, save_path.string());
+        BS_CHECK(s_save.save_now());
+
+        blood_song::GameWorld w2(cat);
+        blood_song::DesktopSession s_load(w2, save_path.string());
+        BS_CHECK(s_load.load_save());
+        BS_CHECK(w2.rpg().gold() == rpg.gold());
+        BS_CHECK(w2.rpg().active_rune_focus() == blood_song::RuneFocus::Drop);
+        BS_CHECK(w2.rpg().slot_item(blood_song::EquipSlot::Weapon).id == "blade_blood");
+        BS_CHECK(w2.rpg().slot_item(blood_song::EquipSlot::Weapon).level == blood_song::RpgLoadout::kMaxEquipLevel);
+
+        BS_CHECK(w2.rpg().unequip(blood_song::EquipSlot::Weapon));
+        BS_CHECK(w2.rpg().compute_totals().attack_bonus < 1e-3f);
+        fs::remove(save_path);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -766,6 +874,7 @@ int main() {
     test_stage4_desktop_state_transitions_and_audio_pause();
     test_stage5_alaric_flipbook_sheets_and_sidecars();
     test_stage5_alaric_state_machine_and_renderer_wiring();
+    test_stage6_to_9_vertical_slice_and_rpg();
 
     if (g_failures == 0) {
         std::cout << "[PASS] Blood Song test suite passed (" << g_checks << " checks, 0 failures)\n";

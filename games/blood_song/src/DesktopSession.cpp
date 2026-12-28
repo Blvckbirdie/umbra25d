@@ -78,6 +78,7 @@ void DesktopSession::reset_defaults() noexcept {
     world_.set_blood_accessibility(0u);
     world_.set_perfect_dodges(0u);
     world_.set_boss_defeated(false);
+    world_.rpg() = RpgLoadout{};
 }
 
 bool DesktopSession::load_save() {
@@ -105,6 +106,11 @@ bool DesktopSession::load_save() {
     world_.set_blood_accessibility(sd.blood_accessibility);
     world_.set_perfect_dodges(sd.perfect_dodges);
     world_.set_boss_defeated(sd.boss_defeated);
+    world_.rpg() = RpgLoadout{};
+    if (!sd.equipped_loadout.empty()) {
+        world_.rpg().deserialize_kv(sd.equipped_loadout);
+    }
+    (void)world_.rpg().set_rune_focus(sd.rune_focus, world_.rpg().rune_rank());
 
     locale_ = sd.locale.empty() ? std::string("pt-BR") : sd.locale;
     checkpoint_x_ = sd.checkpoint_pos.x;
@@ -132,6 +138,8 @@ bool DesktopSession::save_now() const {
     sd.blood_accessibility = world_.blood_accessibility();
     sd.selected_hero_id = world_.selected_hero_id();
     sd.profile_portrait_id = world_.selected_hero_id();
+    sd.rune_focus = static_cast<std::uint8_t>(world_.rpg().active_rune_focus());
+    sd.equipped_loadout = world_.rpg().serialize_kv();
 
     return umbra::game::save_game_file(save_path_, sd).has_value();
 }

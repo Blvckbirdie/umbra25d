@@ -40,6 +40,7 @@ namespace {
 }
 
 struct VkComputeState {
+    bool owns_device = true;
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice phys = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
@@ -78,10 +79,12 @@ struct VkComputeState {
             if (ssbo_mem != VK_NULL_HANDLE) vkFreeMemory(device, ssbo_mem, nullptr);
             if (fence != VK_NULL_HANDLE) vkDestroyFence(device, fence, nullptr);
             if (cmd_pool != VK_NULL_HANDLE) vkDestroyCommandPool(device, cmd_pool, nullptr);
-            vkDestroyDevice(device, nullptr);
+            if (owns_device) {
+                vkDestroyDevice(device, nullptr);
+            }
             device = VK_NULL_HANDLE;
         }
-        if (instance != VK_NULL_HANDLE) {
+        if (owns_device && instance != VK_NULL_HANDLE) {
             vkDestroyInstance(instance, nullptr);
             instance = VK_NULL_HANDLE;
         }
@@ -345,6 +348,108 @@ std::expected<void, std::string> GpuParticleSimulator::initialize(const std::str
     return {};
 #else
     (void)spv_path;
+    return std::unexpected(std::string{"Vulkan backend disabled (UMBRA_HAS_VULKAN=0)"});
+#endif
+}
+
+std::expected<void, std::string> GpuParticleSimulator::initialize_shared(
+    void* vk_physical_device,
+    void* vk_device,
+    void* vk_compute_queue,
+    uint32_t queue_family_index,
+    const std::string& spv_path) {
+    shutdown();
+#if defined(UMBRA_HAS_VULKAN) && UMBRA_HAS_VULKAN
+    if (vk_physical_device == nullptr || vk_device == nullptr || vk_compute_queue == nullptr) {
+        return std::unexpected(std::string{"invalid shared Vulkan handles"});
+    }
+    const std::string resolved = resolve_particles_spv(spv_path);
+    std::vector<uint8_t> spv_bytes;
+    if (!read_binary(resolved, spv_bytes)) {
+        return std::unexpected("vk_particles.comp.spv not found or invalid: " + resolved);
+    }
+    auto* st = new VkComputeState();
+    st->owns_device = false;
+    st->phys = reinterpret_cast<VkPhysicalDevice>(vk_physical_device);
+    st->device = reinterpret_cast<VkDevice>(vk_device);
+    st->queue = reinterpret_cast<VkQueue>(vk_compute_queue);
+    st->queue_family = queue_family_index;
+
+    VkPhysicalDeviceProperties dp{};
+    vkGetPhysicalDeviceProperties(st->phys, &dp);
+    device_name_ = std::string(dp.deviceName) + " (shared)";
+
+    st->buffer_bytes = static_cast<VkDeviceSize>(capacity_) * sizeof(GpuParticleLayout);
+    VkBufferCreateInfo bci{};
+    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size = st->buffer_bytes;
+    bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(st->device, &bci, nullptr, &st->ssbo) != VK_SUCCESS) {
+        st->destroy(); delete st; return std::unexpected(std::string{"vkCreateBuffer failed (shared)"});
+    }
+    VkMemoryRequirements mem_req{};
+    vkGetBufferMemoryRequirements(st->device, st->ssbo, &mem_req);
+    uint32_t mem_idx = 0u;
+    if (!find_mem_type(st->phys, mem_req.memoryTypeBits,
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, mem_idx)) {
+        st->destroy(); delete st; return std::unexpected(std::string{"no coherent memory (shared)"});
+    }
+    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mem_req.size, mem_idx};
+    if (vkAllocateMemory(st->device, &mai, nullptr, &st->ssbo_mem) != VK_SUCCESS ||
+        vkBindBufferMemory(st->device, st->ssbo, st->ssbo_mem, 0u) != VK_SUCCESS ||
+        vkMapMemory(st->device, st->ssbo_mem, 0u, st->buffer_bytes, 0u, &st->mapped) != VK_SUCCESS) {
+        st->destroy(); delete st; return std::unexpected(std::string{"SSBO map failed (shared)"});
+    }
+
+    VkDescriptorSetLayoutBinding bind{0u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1u, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo dsl_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0u, 1u, &bind};
+    VkDescriptorPoolSize dps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1u};
+    VkDescriptorPoolCreateInfo dp_ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0u, 1u, 1u, &dps};
+    if (vkCreateDescriptorSetLayout(st->device, &dsl_ci, nullptr, &st->dsl) != VK_SUCCESS ||
+        vkCreateDescriptorPool(st->device, &dp_ci, nullptr, &st->dp) != VK_SUCCESS) {
+        st->destroy(); delete st; return std::unexpected(std::string{"descriptor setup failed (shared)"});
+    }
+    VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, st->dp, 1u, &st->dsl};
+    if (vkAllocateDescriptorSets(st->device, &dsai, &st->ds) != VK_SUCCESS) {
+        st->destroy(); delete st; return std::unexpected(std::string{"descriptor alloc failed (shared)"});
+    }
+    VkDescriptorBufferInfo dbi{st->ssbo, 0u, st->buffer_bytes};
+    VkWriteDescriptorSet wds{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, st->ds, 0u, 0u, 1u,
+                             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &dbi, nullptr};
+    vkUpdateDescriptorSets(st->device, 1u, &wds, 0u, nullptr);
+
+    VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(GpuSimPushConstants)};
+    VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0u, 1u, &st->dsl, 1u, &pcr};
+    VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0u,
+                                  spv_bytes.size(), reinterpret_cast<const uint32_t*>(spv_bytes.data())};
+    if (vkCreatePipelineLayout(st->device, &plci, nullptr, &st->pipe_layout) != VK_SUCCESS ||
+        vkCreateShaderModule(st->device, &smci, nullptr, &st->shader) != VK_SUCCESS) {
+        st->destroy(); delete st; return std::unexpected(std::string{"pipeline layout/shader failed (shared)"});
+    }
+    VkComputePipelineCreateInfo cpci{};
+    cpci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    cpci.layout = st->pipe_layout;
+    cpci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0u,
+                  VK_SHADER_STAGE_COMPUTE_BIT, st->shader, "main", nullptr};
+    VkCommandPoolCreateInfo cp_ci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr,
+                                  VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, st->queue_family};
+    VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0u};
+    if (vkCreateComputePipelines(st->device, VK_NULL_HANDLE, 1u, &cpci, nullptr, &st->pipeline) != VK_SUCCESS ||
+        vkCreateCommandPool(st->device, &cp_ci, nullptr, &st->cmd_pool) != VK_SUCCESS ||
+        vkCreateFence(st->device, &fci, nullptr, &st->fence) != VK_SUCCESS) {
+        st->destroy(); delete st; return std::unexpected(std::string{"compute pipeline/pool failed (shared)"});
+    }
+    VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr,
+                                     st->cmd_pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1u};
+    if (vkAllocateCommandBuffers(st->device, &cbai, &st->cmd_buf) != VK_SUCCESS) {
+        st->destroy(); delete st; return std::unexpected(std::string{"cmd buffer alloc failed (shared)"});
+    }
+    state_ = st;
+    ready_ = true;
+    return {};
+#else
+    (void)vk_physical_device; (void)vk_device; (void)vk_compute_queue; (void)queue_family_index; (void)spv_path;
     return std::unexpected(std::string{"Vulkan backend disabled (UMBRA_HAS_VULKAN=0)"});
 #endif
 }

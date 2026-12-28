@@ -2,6 +2,7 @@
 
 #include "blood_song/AudioEngine.hpp"
 #include "blood_song/CanonicalData.hpp"
+#include "blood_song/RpgSystems.hpp"
 #include "umbra/ui/Presentation25D.hpp"
 
 #include <array>
@@ -136,6 +137,8 @@ struct EnemyEntity {
     std::uint8_t boss_attack_step = 0u; // cycles 4 canonical boss attacks
     std::uint32_t summons_total = 0u;
     float summon_cd = 3.5f;
+    bool wound_65_visible = false; // permanent boss wound overlay <= 12% coverage
+    bool wound_35_visible = false;
 };
 
 struct BloodProjectile {
@@ -164,11 +167,14 @@ struct RoomState {
     float room_max_x = 18.0f;
     bool room_cleared = false;
     bool go_visible = false;
+    bool adjacent_preloaded = false; // continuous transition without fade/loading screen
 };
 
 /// Deterministic 120 Hz Blood Song game simulation with Shadow Hunter: Lost World combat feel.
 class GameWorld {
 public:
+    static constexpr float kSlowMoFinisherScale = 0.30f;
+
     explicit GameWorld(CanonicalCatalog catalog);
 
     void start_stage(std::uint32_t stage_number);
@@ -193,6 +199,7 @@ public:
     [[nodiscard]] float camera_x() const noexcept { return camera_x_; }
     [[nodiscard]] float screen_shake() const noexcept { return screen_shake_; }
     [[nodiscard]] float hitstop_remaining() const noexcept { return hitstop_timer_; }
+    [[nodiscard]] float time_scale() const noexcept { return (slow_mo_timer_ > 0.0f) ? kSlowMoFinisherScale : 1.0f; }
     [[nodiscard]] float stage_banner_timer() const noexcept { return stage_banner_timer_; }
     [[nodiscard]] std::uint32_t kills_total() const noexcept { return kills_total_; }
     [[nodiscard]] std::uint32_t total_hits_landed() const noexcept { return hits_landed_; }
@@ -207,8 +214,12 @@ public:
     [[nodiscard]] std::uint32_t stage_select_cursor() const noexcept { return stage_select_cursor_; }
     void set_unlocked_stages_mask(std::uint32_t mask) noexcept { unlocked_stages_mask_ = (mask | 1u); }
     [[nodiscard]] std::uint32_t unlocked_stages_mask() const noexcept { return unlocked_stages_mask_; }
-    void set_selected_hero_id(std::uint8_t hero_id) noexcept { selected_hero_id_ = (hero_id <= 4u) ? hero_id : 0u; }
+    /// Switches playable hero (Alaric/Roderick/Borin/Morgana [no hat]/Calenor), resetting attack/cooldown state cleanly.
+    void set_selected_hero_id(std::uint8_t hero_id) noexcept;
     [[nodiscard]] std::uint8_t selected_hero_id() const noexcept { return selected_hero_id_; }
+    [[nodiscard]] const HeroSpec& active_hero_spec() const noexcept { return catalog_.hero(selected_hero_id_); }
+    [[nodiscard]] RpgLoadout& rpg() noexcept { return rpg_; }
+    [[nodiscard]] const RpgLoadout& rpg() const noexcept { return rpg_; }
     void set_blood_accessibility(std::uint8_t mode) noexcept { blood_accessibility_ = (mode <= 2u) ? mode : 0u; }
     [[nodiscard]] std::uint8_t blood_accessibility() const noexcept { return blood_accessibility_; }
     [[nodiscard]] const EnemyEntity* active_boss() const noexcept;
@@ -234,6 +245,7 @@ private:
     CanonicalCatalog catalog_{};
     SotNPhysicsConfig phys_{};
     AudioEvents audio_events_{};
+    RpgLoadout rpg_{};
     GameMode mode_ = GameMode::TitleMenu;
     std::uint32_t stage_number_ = 1u;
     std::uint32_t next_uid_ = 1u;
@@ -250,6 +262,7 @@ private:
     float elapsed_s_ = 0.0f;
     float camera_x_ = 5.0f;
     float hitstop_timer_ = 0.0f;
+    float slow_mo_timer_ = 0.0f;
     float screen_shake_ = 0.0f;
     float stage_banner_timer_ = 0.0f;
     float boss_intro_timer_ = 0.0f;
@@ -260,7 +273,7 @@ private:
     std::uint32_t stage_select_cursor_ = 1u;
     std::uint32_t unlocked_stages_mask_ = 1u;
     std::uint8_t selected_hero_id_ = 0u;
-    std::uint8_t blood_accessibility_ = 0u;
+    std::uint8_t blood_accessibility_ = 0u; // 0=Completo, 1=Reduzido, 2=Desligado
     std::uint64_t alaric_action_nonce_ = 0u;
     std::uint64_t sim_tick_count_ = 0u;
 };

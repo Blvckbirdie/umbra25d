@@ -433,9 +433,10 @@ def collect_python_tests() -> list[dict[str, str]]:
     # -------------------------------------------------------------------------
     has_non_add = ("vVfxMode" in vfx_frag) and bool(re.search(r"vVfxMode\s*[<>]=?\s*3\.5|//\s*Mode\s*4\b", vfx_frag))
     has_ribbon_pool = ("SlashRibbonTrail" in art25d_hpp or "SlashRibbonPoint" in rhi_hpp)
-    spark_idx = art25d_hpp.find("SparkParticlePool")
-    has_spark_40_cap = (spark_idx != -1) and bool(re.search(r"\b40\b", art25d_hpp[spark_idx:spark_idx + 800]))
-    has_spark_cap = ("SparkParticlePool" in art25d_hpp or "SparkDrawCmd" in rhi_hpp)
+    spark_hpp = read_text(INCLUDE_DIR / "umbra" / "gameplay" / "SparkParticles.hpp")
+    spark_idx = spark_hpp.find("SparkParticlePool")
+    has_spark_40_cap = (spark_idx != -1) and bool(re.search(r"\b40u?\b", spark_hpp[spark_idx:spark_idx + 800]))
+    has_spark_cap = ("SparkParticlePool" in spark_hpp or "SparkDrawCmd" in rhi_hpp)
     gameworld_cpp = read_text(GAME_SRC_DIR / "GameWorld.cpp")
     canonical_cpp = read_text(GAME_SRC_DIR / "CanonicalData.cpp")
     has_slowmo = ("0.30" in gameworld_cpp or "slow_mo" in gameworld_hpp.lower())

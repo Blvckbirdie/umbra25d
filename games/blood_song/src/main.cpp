@@ -233,9 +233,10 @@ int main(int argc, char** argv) {
         const auto now = std::chrono::steady_clock::now();
         const double real_dt = std::chrono::duration<double>(now - prev_time).count();
         prev_time = now;
+        const double clamped_dt = std::clamp(real_dt, 0.0, 0.05);
 
         bool consumed_edges = false;
-        (void)clock.advance(real_dt, [&](double fixed_dt) {
+        (void)clock.advance(clamped_dt, [&](double fixed_dt) {
             blood_song::FrameInput step_in = frame_in;
             if (consumed_edges) {
                 step_in.jump_pressed = false;

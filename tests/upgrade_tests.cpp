@@ -5,8 +5,10 @@
 #include "umbra/audio/BgmStreamer.hpp"
 #include "umbra/math/Math.hpp"
 #include "umbra/physics/LevelMechanics.hpp"
+#include "umbra/platform/MobileTouchBridge.hpp"
 #include "umbra/platform/PlatformTarget.hpp"
 #include "umbra/profiler/DebugTools.hpp"
+#include "umbra/rhi/Rhi.hpp"
 #include "umbra/scripting/ScriptVm.hpp"
 #include "umbra/scripting/umbra_script_c_api.h"
 #include "umbra/vfx/GpuParticleSimulator.hpp"
@@ -528,7 +530,11 @@ void test_limitations_fixed() {
         unsigned char* tex_pixels = nullptr;
         int tex_w = 0, tex_h = 0;
         io.Fonts->GetTexDataAsRGBA32(&tex_pixels, &tex_w, &tex_h);
+#if defined(IMGUI_VERSION_NUM) && IMGUI_VERSION_NUM >= 19190
+        io.Fonts->SetTexID(static_cast<ImTextureID>(1u));
+#else
         io.Fonts->SetTexID(reinterpret_cast<ImTextureID>(static_cast<uintptr_t>(1u)));
+#endif
 
         auto doc = umbra::editor::EditorDocument::make_gothic_cathedral_sample();
         umbra::editor::EditorOverlayConfig cfg{};
@@ -709,6 +715,58 @@ void test_limitations_fixed() {
         dev.attach_mixer_graph(nullptr);
         dev.attach_bgm(nullptr);
     }
+
+    // 5. SDL3 GPU backend (renders or falls back cleanly in headless VM)
+    {
+        auto sdl_backend = umbra::rhi::create_sdl_gpu_backend(320u, 180u);
+        check(sdl_backend != nullptr && sdl_backend->width() == 320u && sdl_backend->height() == 180u,
+              "fix: create_sdl_gpu_backend returns valid backend");
+        if (sdl_backend) {
+            umbra::rhi::RenderScene25D empty_scene{};
+            sdl_backend->render_frame(empty_scene);
+            check(sdl_backend->framebuffer_rgb8().size() == 320u * 180u * 3u,
+                  "fix: SdlGpuBackend render_frame produces RGB8 framebuffer");
+        }
+    }
+
+    // 6. Zero-allocation multitouch pointer bridge
+    {
+        umbra::platform::MobileTouchBridge touch{};
+        for (int32_t i = 0; i < 12; ++i) {
+            touch.on_touch(i, static_cast<float>(i) * 10.0f, 50.0f, umbra::platform::TouchEventPhase::Began);
+        }
+        check(touch.active_count() == umbra::platform::MobileTouchBridge::kMaxPointers,
+              "fix: MobileTouchBridge caps active pointers at kMaxPointers (10)");
+        touch.on_touch(0, 120.0f, 80.0f, umbra::platform::TouchEventPhase::Moved);
+        check(touch.slots()[0].x == 120.0f && touch.slots()[0].y == 80.0f,
+              "fix: MobileTouchBridge updates existing pointer position");
+        touch.on_touch(0, 120.0f, 80.0f, umbra::platform::TouchEventPhase::Ended);
+        check(touch.active_count() == 9u, "fix: MobileTouchBridge releases ended pointer");
+        touch.reset();
+        check(touch.active_count() == 0u, "fix: MobileTouchBridge reset clears all slots");
+    }
+
+    // 7. GpuParticleSimulator::initialize_shared rejects null handles cleanly
+    {
+        umbra::vfx::GpuParticleSimulator shared_sim(64u);
+        const auto res = shared_sim.initialize_shared(nullptr, nullptr, nullptr, 0u);
+        check(!res.has_value() && !shared_sim.is_ready(),
+              "fix: GpuParticleSimulator::initialize_shared rejects null handles");
+    }
+
+#if defined(UMBRA_HAS_IMGUI) && UMBRA_HAS_IMGUI && defined(IMGUI_HAS_DOCK)
+    // 8. Verify Dear ImGui Docking branch compiled cleanly
+    {
+        IMGUI_CHECKVERSION();
+        ImGuiContext* ctx = ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+        check((io.ConfigFlags & ImGuiConfigFlags_DockingEnable) != 0,
+              "fix: Dear ImGui Docking flag enabled (IMGUI_HAS_DOCK)");
+        ImGui::DestroyContext(ctx);
+    }
+#endif
 }
 
 } // namespace

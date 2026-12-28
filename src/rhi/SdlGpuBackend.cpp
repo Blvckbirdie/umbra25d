@@ -62,6 +62,7 @@ public:
     SdlGpuBackend& operator=(const SdlGpuBackend&) = delete;
 
     [[nodiscard]] bool valid() const noexcept { return device_ != nullptr; }
+    [[nodiscard]] const char* driver() const noexcept { return driver_name_; }
 
     [[nodiscard]] std::string_view backend_name() const noexcept override {
         return "SdlGpuBackend (SDL3_GPU SPIR-V/MSL/DXIL + Headless Readback)";

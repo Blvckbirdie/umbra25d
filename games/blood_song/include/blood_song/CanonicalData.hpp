@@ -36,9 +36,21 @@ enum class EnemyArchetype : std::uint8_t {
     Tank = 6u
 };
 
+enum class HeroKind : std::uint8_t {
+    Alaric = 0u,
+    Roderick = 1u,
+    Borin = 2u,
+    Morgana = 3u,
+    Calenor = 4u,
+    Count = 5u
+};
+
 struct HeroSpec {
+    HeroKind kind = HeroKind::Alaric;
     std::string id = "alaric";
     std::string display_name = "Alaric von Kreiger";
+    std::string aura_color = "vermelha";
+    bool no_hat = false; // Explicitly true for Morgana Salem
     float hp_max = 100.0f;
     float aura_max = 100.0f;
     float aura_on_basic_hit = 3.0f;
@@ -55,6 +67,7 @@ struct HeroSpec {
     float potion_minor_hp = 35.0f;
     float potion_minor_pct = 0.35f;
     float potion_major_pct = 0.70f;
+    std::array<float, 4> aura_rgba{0.90f, 0.18f, 0.24f, 1.0f};
 };
 
 struct AttackSpec {
@@ -117,6 +130,7 @@ struct BossSpec {
 
 struct CanonicalCatalog {
     HeroSpec alaric{};
+    std::array<HeroSpec, 5> all_heroes{};
     std::array<AttackSpec, 10> alaric_attacks{};
     std::vector<EnemySpec> stage1_enemies;
     std::vector<StageSpec> slice_stages;
@@ -126,6 +140,10 @@ struct CanonicalCatalog {
     [[nodiscard]] static CanonicalCatalog load_from_data_dir(const std::string& data_dir);
 
     [[nodiscard]] const EnemySpec* find_enemy(const std::string& id) const noexcept;
+    [[nodiscard]] const HeroSpec& hero(std::uint8_t hero_id) const noexcept {
+        return all_heroes[(hero_id < all_heroes.size()) ? hero_id : 0u];
+    }
+    [[nodiscard]] static float aura_weakness_multiplier(std::uint8_t attacker_hero_id, std::uint8_t defender_hero_id) noexcept;
     [[nodiscard]] const AttackSpec& attack(AttackKind kind) const noexcept;
     [[nodiscard]] const StageSpec& stage(std::uint32_t number) const noexcept;
     [[nodiscard]] const BossSpec& boss_stage10() const noexcept { return all_bosses[0]; }

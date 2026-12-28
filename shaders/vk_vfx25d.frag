@@ -57,6 +57,18 @@ void main() {
         return;
     }
 
-    // Mode 3: Spectral Afterimage / Flat additive quad
-    outHdrColor = vec4(hdr, alpha);
+    if (vVfxMode < 3.5) {
+        // Mode 3: Spectral Afterimage / Flat additive quad
+        outHdrColor = vec4(hdr, alpha);
+        return;
+    }
+
+    // Mode 4: Non-additive alpha-blended dark blood droplet / stone dust (vUv in [-1, 1])
+    float d = length(vUv);
+    if (d >= 1.0) {
+        discard;
+    }
+    float soft = 1.0 - smoothstep(0.25, 1.0, d);
+    float edge_dark = mix(0.65, 1.0, 1.0 - d);
+    outHdrColor = vec4(hdr * edge_dark, alpha * soft);
 }

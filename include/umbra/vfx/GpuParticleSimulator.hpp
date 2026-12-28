@@ -22,6 +22,13 @@ public:
     GpuParticleSimulator& operator=(const GpuParticleSimulator&) = delete;
 
     [[nodiscard]] std::expected<void, std::string> initialize(const std::string& spv_path = {});
+    /// Attaches compute shader pipeline to an existing Vulkan 1.3 device/queue (no duplicate VkInstance/VkDevice).
+    [[nodiscard]] std::expected<void, std::string> initialize_shared(
+        void* vk_physical_device,
+        void* vk_device,
+        void* vk_compute_queue,
+        uint32_t queue_family_index,
+        const std::string& spv_path = {});
     [[nodiscard]] bool is_ready() const noexcept { return ready_; }
     [[nodiscard]] uint32_t capacity() const noexcept { return capacity_; }
     [[nodiscard]] const std::string& device_name() const noexcept { return device_name_; }
@@ -39,7 +46,7 @@ private:
     bool ready_ = false;
     uint64_t dispatch_count_ = 0u;
     std::string device_name_{"unavailable"};
-    void* state_ = nullptr; // opaque Vulkan compute state
+    [[maybe_unused]] void* state_ = nullptr; // opaque Vulkan compute state
 };
 
 } // namespace umbra::vfx

@@ -58,6 +58,32 @@ CanonicalCatalog CanonicalCatalog::load_from_data_dir(const std::string& data_di
         read_json_float(hj, "pocao_cura_menor_pct", c.alaric.potion_minor_pct);
         read_json_float(hj, "pocao_cura_maior_pct", c.alaric.potion_major_pct);
     }
+    c.all_heroes[0] = c.alaric;
+
+    HeroSpec roderick = c.alaric;
+    roderick.kind = HeroKind::Roderick; roderick.id = "roderick";
+    roderick.display_name = "Roderick Arthurion"; roderick.aura_color = "azul";
+    roderick.hp_max = 115.0f; roderick.run_speed_ms = 5.0f; roderick.aura_rgba = {0.22f, 0.56f, 0.96f, 1.0f};
+    c.all_heroes[1] = roderick;
+
+    HeroSpec borin = c.alaric;
+    borin.kind = HeroKind::Borin; borin.id = "borin";
+    borin.display_name = "Borin Stonefist"; borin.aura_color = "amarela";
+    borin.hp_max = 135.0f; borin.run_speed_ms = 4.6f; borin.aura_rgba = {0.96f, 0.78f, 0.22f, 1.0f};
+    c.all_heroes[2] = borin;
+
+    HeroSpec morgana = c.alaric;
+    morgana.kind = HeroKind::Morgana; morgana.id = "morgana";
+    morgana.display_name = "Morgana Salem"; morgana.aura_color = "roxa";
+    morgana.no_hat = true; // Strictly NO hat per user/canon rule
+    morgana.hp_max = 90.0f; morgana.run_speed_ms = 5.4f; morgana.aura_rgba = {0.68f, 0.28f, 0.96f, 1.0f};
+    c.all_heroes[3] = morgana;
+
+    HeroSpec calenor = c.alaric;
+    calenor.kind = HeroKind::Calenor; calenor.id = "calenor";
+    calenor.display_name = "Calenor Silvanthir"; calenor.aura_color = "verde";
+    calenor.hp_max = 95.0f; calenor.run_speed_ms = 5.8f; calenor.aura_rgba = {0.22f, 0.86f, 0.42f, 1.0f};
+    c.all_heroes[4] = calenor;
 
     // 2. Alaric 10 canonical attacks (ataques.json)
     c.alaric_attacks = {{
@@ -180,6 +206,23 @@ const AttackSpec& CanonicalCatalog::attack(AttackKind kind) const noexcept {
 const StageSpec& CanonicalCatalog::stage(std::uint32_t number) const noexcept {
     const auto idx = (number >= 1u && number <= slice_stages.size()) ? (number - 1u) : 0u;
     return slice_stages[idx];
+}
+
+float CanonicalCatalog::aura_weakness_multiplier(
+    std::uint8_t attacker_hero_id,
+    std::uint8_t defender_hero_id) noexcept {
+    if (attacker_hero_id >= 5u || defender_hero_id >= 5u || attacker_hero_id == defender_hero_id) {
+        return 1.0f;
+    }
+    // Cyclic elemental advantage (Alaric -> Calenor -> Borin -> Roderick -> Morgana -> Alaric)
+    static constexpr std::array<std::array<float, 5>, 5> kMatrix{{
+        {{1.0f, 0.85f, 1.0f,  1.0f,  1.25f}}, // Alaric (vermelha)
+        {{1.25f, 1.0f, 0.85f, 1.0f,  1.0f}},  // Roderick (azul)
+        {{1.0f, 1.25f, 1.0f,  0.85f, 1.0f}},  // Borin (amarela)
+        {{0.85f, 1.0f, 1.25f, 1.0f,  1.0f}},  // Morgana (roxa)
+        {{1.0f, 1.0f,  1.0f,  1.25f, 0.85f}}, // Calenor (verde)
+    }};
+    return kMatrix[attacker_hero_id][defender_hero_id];
 }
 
 } // namespace blood_song

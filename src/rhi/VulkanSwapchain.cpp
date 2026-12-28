@@ -90,7 +90,7 @@ using umbra::math::lerp;
 using umbra::math::normalize;
 using umbra::math::saturate;
 
-constexpr uint32_t kMaxGpuPointLights = 8U;
+// kMaxGpuPointLights defined in umbra::rhi (Rhi.hpp)
 constexpr uint32_t kMaxCachedFlipbookAtlases = 8U;
 constexpr uint32_t kLegacyTexelMaxVerticesPerSprite = 12000U; // 2,000 quads
 constexpr uint32_t kLegacyTexelMaxVerticesPerFrame = 60000U;  // 10,000 quads
@@ -118,21 +118,7 @@ struct alignas(16) TonemapPushConstants {
 };
 static_assert(sizeof(TonemapPushConstants) == 16U);
 
-struct alignas(16) GpuPointLight {
-    float pos_radius[4]{0.0f, 0.0f, 0.0f, 1.0f};
-    float color_intensity[4]{0.0f, 0.0f, 0.0f, 0.0f};
-};
-static_assert(sizeof(GpuPointLight) == 32U);
-
-struct alignas(16) SceneLightingUBO {
-    float camera_info[4]{0.0f, 0.0f, 10.0f, 16.0f / 9.0f};
-    float sun_dir_int[4]{-0.42f, -0.74f, -0.52f, 1.15f};
-    float sun_color_time[4]{0.62f, 0.76f, 1.0f, 0.0f};
-    float rim_color_power[4]{0.42f, 0.62f, 1.0f, 3.2f};
-    float fog_color_count[4]{0.10f, 0.14f, 0.24f, 0.0f};
-    GpuPointLight lights[kMaxGpuPointLights]{};
-};
-static_assert(sizeof(SceneLightingUBO) == 336U);
+// Uses canonical umbra::rhi::GpuPointLight (32B) and umbra::rhi::SceneLightingUBO (336B) from Rhi.hpp.
 
 struct MeshVertex25D {
     float pos[3]{0.0f, 0.0f, 0.0f};
