@@ -193,6 +193,7 @@ struct FrameSyncData {
     VkImageResource hdr_img{};
     VkImageResource depth_img{};
     VkImageResource hud_img{};
+    bool timestamps_written = false;
 };
 
 void warn_legacy_texel_cap_once(
@@ -551,6 +552,9 @@ struct VulkanWindowRenderer::Impl {
     uint32_t legacy_texel_verts_frame = 0U;
     umbra::vfx::AmbientGpuParticles ambient_particles{96u};
     std::vector<SparkDrawCmd> ambient_sparks_tmp{};
+    static constexpr uint32_t kTimestampsPerFrame = 4U;
+    VkQueryPool timestamp_pool = VK_NULL_HANDLE;
+    GpuFrameTimings last_gpu_timings{};
 
     std::vector<MeshVertex25D> mesh_verts_cpu{};
     std::vector<VfxVertex25D> shadow_verts_cpu{};
@@ -1852,6 +1856,33 @@ struct VulkanWindowRenderer::Impl {
             return false;
         }
 
+        // 7b. Optional GPU Timestamp Query Pool (4 markers/frame: start, after backdrop, after scene, end)
+        {
+            VkPhysicalDeviceProperties dev_props{};
+            vkGetPhysicalDeviceProperties(phys_device, &dev_props);
+            uint32_t qf_count = 0U;
+            vkGetPhysicalDeviceQueueFamilyProperties(phys_device, &qf_count, nullptr);
+            std::vector<VkQueueFamilyProperties> qfs(qf_count);
+            if (qf_count > 0U) {
+                vkGetPhysicalDeviceQueueFamilyProperties(phys_device, &qf_count, qfs.data());
+            }
+            const bool ts_ok = (dev_props.limits.timestampPeriod > 0.0f) &&
+                               (graphics_family < qfs.size()) &&
+                               (qfs[graphics_family].timestampValidBits > 0U) &&
+                               !frames.empty();
+            last_gpu_timings = {};
+            last_gpu_timings.timestamp_period_ns = static_cast<double>(dev_props.limits.timestampPeriod);
+            if (ts_ok) {
+                VkQueryPoolCreateInfo qpci{};
+                qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+                qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+                qpci.queryCount = kTimestampsPerFrame * static_cast<uint32_t>(frames.size());
+                if (vkCreateQueryPool(device, &qpci, nullptr, &timestamp_pool) == VK_SUCCESS) {
+                    last_gpu_timings.supported = true;
+                }
+            }
+        }
+
         // 8. Swapchain, HDR/Depth Targets, and 4 SPIR-V Graphics Pipelines
         const uint32_t fb_w = win.framebuffer_width() > 0U ? win.framebuffer_width() : config.width;
         const uint32_t fb_h = win.framebuffer_height() > 0U ? win.framebuffer_height() : config.height;
@@ -2228,6 +2259,10 @@ struct VulkanWindowRenderer::Impl {
                 cmd_pool = VK_NULL_HANDLE;
             }
 
+            if (timestamp_pool != VK_NULL_HANDLE) {
+                vkDestroyQueryPool(device, timestamp_pool, nullptr);
+                timestamp_pool = VK_NULL_HANDLE;
+            }
             ambient_particles.shutdown();
             vkDestroyDevice(device, nullptr);
             device = VK_NULL_HANDLE;
@@ -3347,6 +3382,22 @@ struct VulkanWindowRenderer::Impl {
             last_error_str = "vkWaitForFences failed";
             return false;
         }
+        if (timestamp_pool != VK_NULL_HANDLE && frame.timestamps_written) {
+            uint64_t ts[kTimestampsPerFrame]{};
+            const uint32_t base_q = current_frame * kTimestampsPerFrame;
+            const VkResult qres = vkGetQueryPoolResults(
+                device, timestamp_pool, base_q, kTimestampsPerFrame,
+                sizeof(ts), ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+            if (qres == VK_SUCCESS && ts[3] >= ts[0]) {
+                const double to_ms = last_gpu_timings.timestamp_period_ns * 1e-6;
+                last_gpu_timings.valid = true;
+                last_gpu_timings.total_gpu_ms = static_cast<double>(ts[3] - ts[0]) * to_ms;
+                last_gpu_timings.backdrop_ms = ts[1] >= ts[0] ? static_cast<double>(ts[1] - ts[0]) * to_ms : 0.0;
+                last_gpu_timings.scene_ms = ts[2] >= ts[1] ? static_cast<double>(ts[2] - ts[1]) * to_ms : 0.0;
+                last_gpu_timings.tonemap_hud_ms = ts[3] >= ts[2] ? static_cast<double>(ts[3] - ts[2]) * to_ms : 0.0;
+            }
+            frame.timestamps_written = false;
+        }
 
         // Upload per-frame UBO & dynamic vertex buffers (before acquiring swapchain image
         // and before resetting frame.in_flight so allocation errors never leak sync state)
@@ -3554,6 +3605,11 @@ struct VulkanWindowRenderer::Impl {
             last_error_str = "vkBeginCommandBuffer failed";
             return false;
         }
+        const uint32_t ts_base = current_frame * kTimestampsPerFrame;
+        if (timestamp_pool != VK_NULL_HANDLE) {
+            vkCmdResetQueryPool(frame.cmd_buf, timestamp_pool, ts_base, kTimestampsPerFrame);
+            vkCmdWriteTimestamp(frame.cmd_buf, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestamp_pool, ts_base + 0U);
+        }
 
         const VkViewport viewport{
             0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f
@@ -3672,6 +3728,9 @@ struct VulkanWindowRenderer::Impl {
             vkCmdPipelineBarrier2(frame.cmd_buf, &dep);
         }
 
+        if (timestamp_pool != VK_NULL_HANDLE) {
+            vkCmdWriteTimestamp(frame.cmd_buf, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestamp_pool, ts_base + 1U);
+        }
         // Pass 2: Unified 2.5D + 3D Skinned Geometry -> per-frame HDR + D32_SFLOAT
         {
             VkRenderingAttachmentInfo color_att{};
@@ -4127,6 +4186,9 @@ struct VulkanWindowRenderer::Impl {
             vkCmdPipelineBarrier2(frame.cmd_buf, &dep);
         }
 
+        if (timestamp_pool != VK_NULL_HANDLE) {
+            vkCmdWriteTimestamp(frame.cmd_buf, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestamp_pool, ts_base + 2U);
+        }
         // Pass 4: Bloom + ACES Tonemap -> DIRECTLY into Swapchain Image
         {
             VkRenderingAttachmentInfo color_att{};
@@ -4310,6 +4372,10 @@ struct VulkanWindowRenderer::Impl {
             vkCmdPipelineBarrier2(frame.cmd_buf, &dep);
         }
 
+        if (timestamp_pool != VK_NULL_HANDLE) {
+            vkCmdWriteTimestamp(frame.cmd_buf, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestamp_pool, ts_base + 3U);
+            frame.timestamps_written = true;
+        }
         if (vkEndCommandBuffer(frame.cmd_buf) != VK_SUCCESS) {
             last_error_str = "vkEndCommandBuffer failed";
             return false;
@@ -4488,6 +4554,15 @@ std::string_view VulkanWindowRenderer::last_error() const noexcept {
 const RenderStats& VulkanWindowRenderer::stats() const noexcept {
     static const RenderStats kEmptyStats{};
     return impl_ != nullptr ? impl_->last_stats : kEmptyStats;
+}
+
+const GpuFrameTimings& VulkanWindowRenderer::gpu_timings() const noexcept {
+    static const GpuFrameTimings kEmptyTimings{};
+#if defined(UMBRA_HAS_VULKAN) && UMBRA_HAS_VULKAN
+    return impl_ != nullptr ? impl_->last_gpu_timings : kEmptyTimings;
+#else
+    return kEmptyTimings;
+#endif
 }
 
 } // namespace umbra::rhi

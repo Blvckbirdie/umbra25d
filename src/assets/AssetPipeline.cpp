@@ -1,13 +1,171 @@
 #include "umbra/assets/AssetPipeline.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <vector>
 
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#include <sys/inotify.h>
+#include <unistd.h>
+#define UMBRA_USE_INOTIFY 1
+#else
+#define UMBRA_USE_INOTIFY 0
+#endif
+
 namespace umbra::assets {
+
+namespace {
+
+[[nodiscard]] std::string normalized_parent_dir(const std::string& path) {
+    const std::filesystem::path p(path);
+    const std::filesystem::path parent = p.parent_path();
+    return parent.empty() ? std::string(".") : parent.lexically_normal().string();
+}
+
+#if UMBRA_USE_INOTIFY
+inline void rm_watch_safe(int fd, int wd) noexcept {
+#if defined(__ANDROID__)
+    (void)::inotify_rm_watch(fd, static_cast<uint32_t>(wd));
+#else
+    (void)::inotify_rm_watch(fd, wd);
+#endif
+}
+#endif
+
+} // namespace
+
+HotReloadManager::HotReloadManager() noexcept {
+#if UMBRA_USE_INOTIFY
+    inotify_fd_ = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+#endif
+}
+
+HotReloadManager::~HotReloadManager() {
+    close_inotify();
+}
+
+HotReloadManager::HotReloadManager(HotReloadManager&& other) noexcept
+    : entries_(std::move(other.entries_)),
+      dir_watches_(std::move(other.dir_watches_)),
+      inotify_fd_(other.inotify_fd_),
+      total_reloads_(other.total_reloads_) {
+    other.inotify_fd_ = -1;
+    other.total_reloads_ = 0u;
+}
+
+HotReloadManager& HotReloadManager::operator=(HotReloadManager&& other) noexcept {
+    if (this != &other) {
+        close_inotify();
+        entries_ = std::move(other.entries_);
+        dir_watches_ = std::move(other.dir_watches_);
+        inotify_fd_ = other.inotify_fd_;
+        total_reloads_ = other.total_reloads_;
+        other.inotify_fd_ = -1;
+        other.total_reloads_ = 0u;
+    }
+    return *this;
+}
+
+void HotReloadManager::close_inotify() noexcept {
+#if UMBRA_USE_INOTIFY
+    if (inotify_fd_ >= 0) {
+        for (auto& dw : dir_watches_) {
+            if (dw.wd >= 0) {
+                rm_watch_safe(inotify_fd_, dw.wd);
+            }
+        }
+        (void)::close(inotify_fd_);
+        inotify_fd_ = -1;
+    }
+#endif
+    dir_watches_.clear();
+}
+
+void HotReloadManager::ensure_dir_watch(const std::string& dir_path) {
+#if UMBRA_USE_INOTIFY
+    if (inotify_fd_ < 0) return;
+    for (auto& dw : dir_watches_) {
+        if (dw.dir_path == dir_path) {
+            ++dw.ref_count;
+            return;
+        }
+    }
+    constexpr uint32_t kMask = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_MODIFY | IN_ATTRIB;
+    const int wd = ::inotify_add_watch(inotify_fd_, dir_path.c_str(), kMask);
+    if (wd >= 0) {
+        dir_watches_.push_back(DirWatch{dir_path, wd, 1u});
+    }
+#else
+    (void)dir_path;
+#endif
+}
+
+void HotReloadManager::release_dir_watch(const std::string& dir_path) {
+#if UMBRA_USE_INOTIFY
+    if (inotify_fd_ < 0) return;
+    for (auto it = dir_watches_.begin(); it != dir_watches_.end(); ++it) {
+        if (it->dir_path == dir_path) {
+            if (it->ref_count > 1u) {
+                --it->ref_count;
+            } else {
+                if (it->wd >= 0) {
+                    rm_watch_safe(inotify_fd_, it->wd);
+                }
+                dir_watches_.erase(it);
+            }
+            return;
+        }
+    }
+#else
+    (void)dir_path;
+#endif
+}
+
+void HotReloadManager::drain_inotify_events() {
+#if UMBRA_USE_INOTIFY
+    if (inotify_fd_ < 0) return;
+    alignas(struct inotify_event) char buf[4096];
+    for (;;) {
+        const ssize_t n = ::read(inotify_fd_, buf, sizeof(buf));
+        if (n <= 0) {
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                break;
+            }
+            break;
+        }
+        std::size_t off = 0u;
+        const std::size_t total = static_cast<std::size_t>(n);
+        while (off + sizeof(struct inotify_event) <= total) {
+            struct inotify_event ev{};
+            std::memcpy(&ev, buf + off, sizeof(ev));
+            const std::size_t step = sizeof(struct inotify_event) + static_cast<std::size_t>(ev.len);
+            if (off + step > total) break;
+            if ((ev.mask & IN_Q_OVERFLOW) != 0u) {
+                for (auto& e : entries_) e.dirty = true;
+            } else if (ev.len > 0u) {
+                const char* name_ptr = buf + off + sizeof(struct inotify_event);
+                const std::string_view ev_name{name_ptr};
+                for (const auto& dw : dir_watches_) {
+                    if (dw.wd == ev.wd) {
+                        for (auto& e : entries_) {
+                            if (e.dir_key == dw.dir_path && e.filename == ev_name) {
+                                e.dirty = true;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            off += step;
+        }
+    }
+#endif
+}
 
 uint64_t HotReloadManager::fnv1a_64(std::span<const uint8_t> bytes) noexcept {
     uint64_t h = 14695981039346656037ULL;
@@ -39,6 +197,8 @@ void HotReloadManager::watch(const std::string& path, AssetKind kind, ReloadCall
     }
     Entry e{};
     e.path = path;
+    e.dir_key = normalized_parent_dir(path);
+    e.filename = std::filesystem::path(path).filename().string();
     e.kind = kind;
     e.cb = std::move(cb);
     std::error_code ec;
@@ -49,25 +209,60 @@ void HotReloadManager::watch(const std::string& path, AssetKind kind, ReloadCall
             e.initialized = true;
         }
     }
+    ensure_dir_watch(e.dir_key);
     entries_.push_back(std::move(e));
 }
 
 void HotReloadManager::unwatch(const std::string& path) {
-    std::erase_if(entries_, [&](const Entry& e) { return e.path == path; });
+    for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+        if (it->path == path) {
+            const std::string dir_key = it->dir_key;
+            entries_.erase(it);
+            release_dir_watch(dir_key);
+            return;
+        }
+    }
 }
 
 void HotReloadManager::clear() {
+#if UMBRA_USE_INOTIFY
+    if (inotify_fd_ >= 0) {
+        for (auto& dw : dir_watches_) {
+            if (dw.wd >= 0) {
+                rm_watch_safe(inotify_fd_, dw.wd);
+            }
+        }
+    }
+#endif
+    dir_watches_.clear();
     entries_.clear();
 }
 
 uint32_t HotReloadManager::poll() {
+    drain_inotify_events();
     uint32_t reloaded = 0u;
     for (auto& e : entries_) {
+        const bool was_dirty = e.dirty;
+        e.dirty = false;
+        // When inotify is active and watching this entry's directory, skip untouched initialized files.
+        bool has_dir_wd = false;
+        if (inotify_fd_ >= 0) {
+            for (const auto& dw : dir_watches_) {
+                if (dw.dir_path == e.dir_key) {
+                    has_dir_wd = true;
+                    break;
+                }
+            }
+        }
+        if (has_dir_wd && e.initialized && !was_dirty) {
+            continue;
+        }
+
         std::error_code ec;
         if (!std::filesystem::exists(e.path, ec)) continue;
         const auto mtime = std::filesystem::last_write_time(e.path, ec);
         if (ec) continue;
-        if (e.initialized && mtime == e.last_mtime) continue;
+        if (!was_dirty && e.initialized && mtime == e.last_mtime) continue;
 
         auto h = hash_file(e.path);
         if (!h.has_value()) continue;

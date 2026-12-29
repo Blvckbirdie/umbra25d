@@ -5,13 +5,18 @@
 #include "umbra/audio/AudioDevice.hpp"
 #include "umbra/audio/AudioMixerGraph.hpp"
 #include "umbra/audio/BgmStreamer.hpp"
+#include "umbra/core/EventChannel.hpp"
+#include "umbra/input/SemanticInput.hpp"
 #include "umbra/math/Math.hpp"
+#include "umbra/navigation/GridPathfinder2D.hpp"
 #include "umbra/physics/LevelMechanics.hpp"
 #include "umbra/platform/MobileTouchBridge.hpp"
 #include "umbra/platform/PlatformContractHarness.hpp"
 #include "umbra/platform/PlatformTarget.hpp"
 #include "umbra/profiler/DebugTools.hpp"
 #include "umbra/rhi/Rhi.hpp"
+#include "umbra/rhi/VulkanSwapchain.hpp"
+#include "umbra/scene/BakedScenePackage.hpp"
 #include "umbra/scripting/ScriptVm.hpp"
 #include "umbra/scripting/umbra_script_c_api.h"
 #include "umbra/vfx/AmbientGpuParticles.hpp"
@@ -1027,6 +1032,204 @@ void test_platform_contract_harness() {
     }
 }
 
+void test_removable_limits_resolved() {
+    // 1. Native Linux inotify watcher in HotReloadManager
+    {
+        umbra::assets::HotReloadManager mgr{};
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+        check(mgr.uses_native_watcher(), "limits: HotReloadManager uses native Linux inotify watcher");
+#endif
+        const auto tmp = std::filesystem::temp_directory_path() / "umbra_inotify_test.json";
+        const auto tmp_new = std::filesystem::temp_directory_path() / "umbra_inotify_test.json.new";
+        {
+            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+            out << "{\"v\":1}";
+        }
+        uint32_t fired = 0u;
+        mgr.watch(tmp.string(), umbra::assets::AssetKind::JsonData,
+                  [&](const umbra::assets::WatchedAssetEvent&) { ++fired; });
+        check(mgr.poll() == 0u && fired == 0u, "limits: inotify initial poll does not false-trigger");
+        {
+            std::ofstream out(tmp_new, std::ios::binary | std::ios::trunc);
+            out << "{\"v\":2}";
+        }
+        std::filesystem::rename(tmp_new, tmp);
+        check(mgr.poll() == 1u && fired == 1u, "limits: inotify detects atomic rename reload");
+        mgr.unwatch(tmp.string());
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
+    }
+
+    // 2. VulkanWindowRenderer::gpu_timings() API contract
+    {
+        umbra::rhi::VulkanWindowRenderer wr{};
+        const auto& ts = wr.gpu_timings();
+        check(!ts.valid && ts.total_gpu_ms == 0.0, "limits: VulkanWindowRenderer::gpu_timings() defaults cleanly");
+    }
+
+    // 3. EditorToolPanelsState sync/apply + ImGui Timeline & Audio Mixer panels
+#if UMBRA_HAS_EDITOR
+    {
+        umbra::audio::AudioMixerGraph mixer{};
+        umbra::editor::EditorToolPanelsState panels{};
+        panels.bus_gain[static_cast<std::size_t>(umbra::audio::AudioBusId::Music)] = 0.42f;
+        panels.reverb_preset_idx = static_cast<int32_t>(umbra::audio::ReverbPreset::Cave);
+        panels.reverb_params = umbra::audio::ReverbParams::from_preset(umbra::audio::ReverbPreset::Cave);
+        panels.apply_to_mixer(mixer);
+        check(std::fabs(mixer.bus_state(umbra::audio::AudioBusId::Music).gain - 0.42f) < 1e-4f,
+              "limits: EditorToolPanelsState applies bus gain to AudioMixerGraph");
+        check(std::fabs(mixer.reverb_params().room_size - panels.reverb_params.room_size) < 1e-4f,
+              "limits: EditorToolPanelsState applies reverb params to AudioMixerGraph");
+#if defined(UMBRA_HAS_IMGUI) && UMBRA_HAS_IMGUI
+        ImGuiContext* ctx = ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(1280.0f, 720.0f);
+        io.DeltaTime = 1.0f / 60.0f;
+#ifdef IMGUI_HAS_DOCK
+        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+#endif
+        unsigned char* px = nullptr;
+        int tw = 0, th = 0;
+        io.Fonts->GetTexDataAsRGBA32(&px, &tw, &th);
+#if defined(IMGUI_VERSION_NUM) && IMGUI_VERSION_NUM >= 19190
+        io.Fonts->SetTexID(static_cast<ImTextureID>(1u));
+#else
+        io.Fonts->SetTexID(reinterpret_cast<ImTextureID>(uintptr_t{1}));
+#endif
+        auto doc = umbra::editor::EditorDocument::make_gothic_cathedral_sample();
+        umbra::editor::EditorOverlayConfig cfg{};
+        for (int f = 0; f < 2; ++f) {
+            ImGui::NewFrame();
+            umbra::editor::EditorOverlay::draw_imgui_panels(doc, cfg, &panels);
+            ImGui::Render();
+        }
+        const int vtx = ImGui::GetDrawData()->TotalVtxCount;
+        check(vtx > 200, "limits: ImGui draw_imgui_panels emits Timeline + Audio Mixer/Reverb geometry");
+        ImGui::DestroyContext(ctx);
+#endif
+    }
+#endif
+}
+
+void test_course_driven_upgrades() {
+    // 1. Typed EventChannel with RAII ScopedSubscription & re-entrancy-safe unsubscribe
+    {
+        umbra::core::EventChannel<int> ch;
+        int sum = 0;
+        umbra::core::EventChannel<int>::Token self_tok = 0u;
+        self_tok = ch.subscribe([&](int v) {
+            sum += v;
+            ch.unsubscribe(self_tok);
+        });
+        {
+            auto scoped = ch.subscribe_scoped([&](int v) { sum += v * 10; });
+            ch.emit(2); // self_tok (+2, unsubscribes), scoped (+20)
+            check(sum == 22, "course: EventChannel dispatches both handlers and handles self-unsubscribe");
+        }
+        ch.emit(5); // scoped destroyed cleanly, self_tok already removed
+        check(sum == 22 && ch.subscriber_count() == 0u,
+              "course: EventChannel RAII ScopedSubscription prevents dangling callbacks");
+
+        umbra::platform::PlatformRuntime rt{};
+        int life_hits = 0;
+        {
+            auto ls = rt.subscribe_lifecycle_scoped([&](umbra::platform::AppLifecycleEvent) { ++life_hits; });
+            rt.dispatch_lifecycle(umbra::platform::AppLifecycleEvent::Paused);
+        }
+        rt.dispatch_lifecycle(umbra::platform::AppLifecycleEvent::Resumed);
+        check(life_hits == 1 && rt.lifecycle_listener_count() == 0u,
+              "course: PlatformRuntime lifecycle subscription auto-unsubscribes cleanly");
+    }
+
+    // 2. InputBindings conflict detection, swap rebinding & single-line KV persistence
+    {
+        auto b = umbra::input::InputBindings::defaults();
+        umbra::input::SemanticAction conflict = umbra::input::SemanticAction::Count;
+        check(b.find_keyboard_conflict(umbra::input::SemanticAction::Jump, umbra::input::kKeyJ, conflict) &&
+                  conflict == umbra::input::SemanticAction::Attack,
+              "course: InputBindings detects keyboard binding conflict");
+        const bool swapped = b.rebind_keyboard_swap(umbra::input::SemanticAction::Jump, umbra::input::kKeyJ);
+        check(swapped &&
+                  b.get(umbra::input::SemanticAction::Jump).keyboard_code == umbra::input::kKeyJ &&
+                  b.get(umbra::input::SemanticAction::Attack).keyboard_code == umbra::input::kKeySpace,
+              "course: InputBindings rebind_keyboard_swap resolves conflict by swapping");
+        const std::string kv = b.serialize_kv();
+        umbra::input::InputBindings loaded{};
+        check(loaded.deserialize_kv(kv) &&
+                  loaded.get(umbra::input::SemanticAction::Jump).keyboard_code == umbra::input::kKeyJ &&
+                  loaded.get(umbra::input::SemanticAction::Attack).keyboard_code == umbra::input::kKeySpace,
+              "course: InputBindings KV round-trip preserves rebound keys");
+        loaded.reset_to_defaults();
+        check(loaded.get(umbra::input::SemanticAction::Jump).keyboard_code == umbra::input::kKeySpace,
+              "course: InputBindings reset_to_defaults restores default bindings");
+    }
+
+    // 3. GridPathfinder2D A* (obstacle detour, corner-cutting block, weighted terrain)
+    {
+        umbra::navigation::GridPathfinder2D nav(8, 6, 1u);
+        // Vertical wall at x=3 from y=0..4 leaving gap at y=5
+        for (int y = 0; y <= 4; ++y) nav.set_blocked(3, y, true);
+        const auto res = nav.find_path({1, 1}, {6, 1});
+        check(res.found && !res.path.empty() && res.path.front() == umbra::navigation::GridCoord{1, 1} &&
+                  res.path.back() == umbra::navigation::GridCoord{6, 1},
+              "course: GridPathfinder2D routes around blocking wall");
+        bool hits_wall = false;
+        for (const auto& c : res.path) {
+            if (c.x == 3 && c.y <= 4) hits_wall = true;
+        }
+        check(!hits_wall, "course: GridPathfinder2D never traverses blocked cells");
+
+        // Diagonal corner-cutting prevention
+        umbra::navigation::GridPathfinder2D cc(3, 3, 1u);
+        cc.set_blocked(1, 0, true);
+        cc.set_blocked(0, 1, true);
+        const auto blocked = cc.find_path({0, 0}, {1, 1}, {true, true, 128u});
+        check(!blocked.found, "course: GridPathfinder2D forbids diagonal corner cutting");
+
+        // Weighted swamp tile detour
+        umbra::navigation::GridPathfinder2D wgrid(5, 3, 1u);
+        wgrid.set_cost(2, 1, 50u);
+        const auto wres = wgrid.find_path({0, 1}, {4, 1}, {false, true, 128u});
+        check(wres.found && wres.total_cost < 10.0f,
+              "course: GridPathfinder2D routes around high-cost cells");
+    }
+
+    // 4. SceneBaker (Authoring SceneDescriptor -> Runtime UMBS v1 binary + CRC32)
+    {
+        umbra::scene::SceneDescriptor sc{};
+        sc.name = "crypt_gate";
+        sc.player_spawn = {-2.5f, 1.0f};
+        sc.platforms.push_back({-8.0f, -2.0f, 8.0f, -1.0f, false});
+        sc.platforms.push_back({1.0f, 1.5f, 5.0f, 1.8f, true});
+        sc.lights.push_back({{0.0f, 2.0f, 1.5f}, {1.0f, 0.7f, 0.3f}, 3.0f, 7.0f});
+        sc.slopes.push_back({{2.0f, -1.0f}, {5.0f, 0.5f}});
+        sc.pillars.push_back({-3.0f, -0.4f});
+        sc.enemies.push_back({"shadow_stalker", {4.0f, -1.0f}, 2.5f});
+
+        auto blob = umbra::scene::SceneBaker::bake_to_bytes(sc);
+        check(blob.has_value() && blob->size() > sizeof(umbra::scene::SceneBaker::Header),
+              "course: SceneBaker encodes valid UMBS v1 binary package");
+        if (blob.has_value()) {
+            auto loaded = umbra::scene::SceneBaker::load_from_bytes(*blob);
+            check(loaded.has_value() && loaded->name == "crypt_gate" &&
+                      loaded->platforms.size() == 2u && loaded->platforms[1].one_way &&
+                      loaded->enemies.size() == 1u && loaded->enemies[0].archetype == "shadow_stalker",
+                  "course: SceneBaker round-trips SceneDescriptor losslessly");
+
+            // Flip 1 payload byte -> CRC32 must reject corruption
+            auto corrupt = *blob;
+            corrupt.back() ^= 0xFFu;
+            const auto bad = umbra::scene::SceneBaker::load_from_bytes(corrupt);
+            check(!bad.has_value(), "course: SceneBaker rejects corrupted payload via CRC32");
+        }
+
+        // Degenerate platform must fail validation
+        sc.platforms.push_back({5.0f, 0.0f, 5.0f, 1.0f, false});
+        check(!umbra::scene::SceneBaker::bake_to_bytes(sc).has_value(),
+              "course: SceneBaker rejects degenerate platform bounds");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1042,6 +1245,8 @@ int main() {
     test_gap8_audio_mixer();
     test_gap9_scripting();
     test_platform_contract_harness();
+    test_removable_limits_resolved();
+    test_course_driven_upgrades();
     test_limitations_fixed();
     test_18_rendering_features();
     std::printf("umbra_upgrade_tests: %d checks, %d failures\n", g_checks, g_failures);

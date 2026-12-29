@@ -959,13 +959,40 @@ bool EditorOverlay::handle_shortcut(EditorDocument& doc, char key_ascii) {
     }
 }
 
+void EditorToolPanelsState::sync_from_mixer(const audio::AudioMixerGraph& mixer) noexcept {
+    for (std::size_t i = 0u; i < 6u; ++i) {
+        const auto& b = mixer.bus_state(static_cast<audio::AudioBusId>(i));
+        bus_gain[i] = b.gain;
+        bus_reverb_send[i] = b.reverb_send;
+        bus_mute[i] = b.mute;
+        bus_solo[i] = b.solo;
+        bus_peak[i] = std::max(b.last_peak_l, b.last_peak_r);
+    }
+    reverb_preset_idx = static_cast<int32_t>(mixer.reverb_preset());
+    reverb_params = mixer.reverb_params();
+}
+
+void EditorToolPanelsState::apply_to_mixer(audio::AudioMixerGraph& mixer) const noexcept {
+    for (std::size_t i = 0u; i < 6u; ++i) {
+        const auto id = static_cast<audio::AudioBusId>(i);
+        mixer.set_bus_gain(id, bus_gain[i]);
+        mixer.set_bus_reverb_send(id, bus_reverb_send[i]);
+        mixer.set_bus_mute(id, bus_mute[i]);
+        mixer.set_bus_solo(id, bus_solo[i]);
+    }
+    mixer.set_reverb_params(reverb_params);
+}
+
 // ============================================================================
 // Optional Dear ImGui Docking Hook (compiled only when UMBRA_HAS_IMGUI=1)
 // ============================================================================
 
 #if defined(UMBRA_HAS_IMGUI) && UMBRA_HAS_IMGUI
-void EditorOverlay::draw_imgui_panels(EditorDocument& doc, EditorOverlayConfig& cfg) {
-    // DockSpace root + Hierarchy + Inspector + LookDev Orbit + Validation panels.
+void EditorOverlay::draw_imgui_panels(
+    EditorDocument& doc,
+    EditorOverlayConfig& cfg,
+    EditorToolPanelsState* panels) {
+    // DockSpace root + Hierarchy + Inspector + LookDev Orbit + Animation Timeline + Audio Mixer.
     // Isolated inside umbra_editor so final game runtime builds stay ImGui-free.
 #ifdef IMGUI_HAS_DOCK
     ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
@@ -1111,6 +1138,108 @@ void EditorOverlay::draw_imgui_panels(EditorDocument& doc, EditorOverlayConfig& 
         for (const auto& w : val.warnings) { ImGui::TextColored({1.0f, 0.85f, 0.4f, 1.0f}, "* %s", w.c_str()); }
     }
     ImGui::End();
+
+    if (panels != nullptr) {
+        // --- Animation Timeline Panel ---
+        if (ImGui::Begin("Animation Timeline")) {
+            ImGui::Text("Clip: %s", panels->clip_name.c_str());
+            ImGui::SameLine();
+            if (ImGui::Button(panels->anim_playing ? "Pause" : "Play")) {
+                panels->anim_playing = !panels->anim_playing;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Step +1f")) {
+                const float dt = 1.0f / std::max(panels->anim_fps, 1.0f);
+                panels->anim_playhead_sec += dt;
+                if (panels->anim_loop && panels->anim_duration_sec > 0.0f &&
+                    panels->anim_playhead_sec > panels->anim_duration_sec) {
+                    panels->anim_playhead_sec = 0.0f;
+                }
+            }
+            ImGui::SameLine();
+            ImGui::Checkbox("Loop", &panels->anim_loop);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(90.0f);
+            ImGui::SliderFloat("FPS", &panels->anim_fps, 12.0f, 120.0f, "%.0f");
+            ImGui::SliderFloat("Playhead (s)", &panels->anim_playhead_sec, 0.0f,
+                               std::max(panels->anim_duration_sec, 0.1f));
+            if (ImGui::Button("+ Keyframe")) {
+                panels->keyframe_times.push_back(panels->anim_playhead_sec);
+                std::sort(panels->keyframe_times.begin(), panels->keyframe_times.end());
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("- Keyframe") && !panels->keyframe_times.empty()) {
+                const std::size_t idx = static_cast<std::size_t>(
+                    std::clamp(panels->selected_keyframe, 0,
+                               static_cast<int32_t>(panels->keyframe_times.size()) - 1));
+                panels->keyframe_times.erase(panels->keyframe_times.begin() + static_cast<std::ptrdiff_t>(idx));
+                panels->selected_keyframe = std::max(0, panels->selected_keyframe - 1);
+            }
+
+            // Visual scrubber bar with keyframe diamonds
+            const ImVec2 bar_pos = ImGui::GetCursorScreenPos();
+            const float bar_w = std::max(120.0f, ImGui::GetContentRegionAvail().x);
+            const float bar_h = 28.0f;
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(bar_pos, ImVec2(bar_pos.x + bar_w, bar_pos.y + bar_h), IM_COL32(28, 32, 42, 255), 3.0f);
+            dl->AddRect(bar_pos, ImVec2(bar_pos.x + bar_w, bar_pos.y + bar_h), IM_COL32(90, 102, 128, 255), 3.0f);
+            const float dur = std::max(panels->anim_duration_sec, 0.001f);
+            for (std::size_t i = 0u; i < panels->keyframe_times.size(); ++i) {
+                const float t = std::clamp(panels->keyframe_times[i] / dur, 0.0f, 1.0f);
+                const float kx = bar_pos.x + t * bar_w;
+                const float ky = bar_pos.y + bar_h * 0.5f;
+                const ImU32 kcol = (static_cast<int32_t>(i) == panels->selected_keyframe)
+                                       ? IM_COL32(255, 210, 72, 255)
+                                       : IM_COL32(120, 195, 255, 255);
+                dl->AddQuadFilled(ImVec2(kx, ky - 7.0f), ImVec2(kx + 6.0f, ky),
+                                  ImVec2(kx, ky + 7.0f), ImVec2(kx - 6.0f, ky), kcol);
+            }
+            const float ph_t = std::clamp(panels->anim_playhead_sec / dur, 0.0f, 1.0f);
+            const float ph_x = bar_pos.x + ph_t * bar_w;
+            dl->AddLine(ImVec2(ph_x, bar_pos.y), ImVec2(ph_x, bar_pos.y + bar_h), IM_COL32(255, 92, 92, 255), 2.0f);
+            ImGui::Dummy(ImVec2(bar_w, bar_h + 4.0f));
+        }
+        ImGui::End();
+
+        // --- Audio Mixer & Reverb Panel ---
+        if (ImGui::Begin("Audio Mixer & Reverb")) {
+            static constexpr const char* kBusNames[6] = {
+                "Master", "Music", "SFX", "Ambience", "UI", "Voice"
+            };
+            static constexpr const char* kPresetNames[5] = {
+                "Dry", "Forest", "Cathedral", "Cave", "Crypt"
+            };
+
+            if (ImGui::Combo("Reverb Preset", &panels->reverb_preset_idx, kPresetNames, 5)) {
+                panels->reverb_params = audio::ReverbParams::from_preset(
+                    static_cast<audio::ReverbPreset>(std::clamp(panels->reverb_preset_idx, 0, 4)));
+            }
+            ImGui::SliderFloat("Room Size", &panels->reverb_params.room_size, 0.0f, 0.99f);
+            ImGui::SliderFloat("Damping", &panels->reverb_params.damping, 0.0f, 1.0f);
+            ImGui::SliderFloat("Wet", &panels->reverb_params.wet, 0.0f, 1.0f);
+            ImGui::SliderFloat("Dry", &panels->reverb_params.dry, 0.0f, 1.0f);
+            ImGui::Separator();
+
+            for (std::size_t i = 0u; i < 6u; ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::Text("%-8s", kBusNames[i]);
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(100.0f);
+                ImGui::SliderFloat("##gain", &panels->bus_gain[i], 0.0f, 1.5f, "%.2f");
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(70.0f);
+                ImGui::SliderFloat("##rev", &panels->bus_reverb_send[i], 0.0f, 1.0f, "R %.2f");
+                ImGui::SameLine();
+                ImGui::Checkbox("M", &panels->bus_mute[i]);
+                ImGui::SameLine();
+                ImGui::Checkbox("S", &panels->bus_solo[i]);
+                ImGui::SameLine();
+                ImGui::ProgressBar(std::clamp(panels->bus_peak[i], 0.0f, 1.0f), ImVec2(60.0f, 0.0f), "");
+                ImGui::PopID();
+            }
+        }
+        ImGui::End();
+    }
 }
 #endif
 

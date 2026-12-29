@@ -92,7 +92,17 @@ public:
     void set_bus_solo(AudioBusId bus, bool solo) noexcept;
     void set_bus_reverb_send(AudioBusId bus, float send) noexcept;
     void set_bus_occlusion_lowpass(AudioBusId bus, float cutoff_hz) noexcept;
-    void set_reverb_preset(ReverbPreset preset) noexcept { reverb_.set_preset(preset); }
+    void set_reverb_preset(ReverbPreset preset) noexcept {
+        reverb_params_ = ReverbParams::from_preset(preset);
+        reverb_preset_ = preset;
+        reverb_.set_params(reverb_params_);
+    }
+    void set_reverb_params(const ReverbParams& params) noexcept {
+        reverb_params_ = params;
+        reverb_.set_params(params);
+    }
+    [[nodiscard]] ReverbPreset reverb_preset() const noexcept { return reverb_preset_; }
+    [[nodiscard]] const ReverbParams& reverb_params() const noexcept { return reverb_params_; }
 
     /// Ativa ducking automático no barramento Music (ex.: gain_mult = 0.45f por 0.6s).
     void trigger_music_duck(float target_gain_mult, float hold_sec) noexcept;
@@ -111,6 +121,8 @@ private:
     std::array<float, static_cast<std::size_t>(AudioBusId::Count)> lp_r_{};
     std::vector<float> reverb_bus_lr_{};
     StereoReverb reverb_{};
+    ReverbPreset reverb_preset_ = ReverbPreset::Dry;
+    ReverbParams reverb_params_{};
 
     float duck_target_ = 1.0f;
     float duck_current_ = 1.0f;

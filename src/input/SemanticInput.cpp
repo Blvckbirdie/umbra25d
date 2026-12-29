@@ -78,6 +78,115 @@ ActionBinding InputBindings::get(SemanticAction action) const noexcept {
     return idx < kSemanticActionCount ? actions[idx] : ActionBinding{};
 }
 
+bool InputBindings::find_keyboard_conflict(
+    SemanticAction action,
+    std::uint32_t key_code,
+    SemanticAction& out_conflict) const noexcept {
+    if (key_code == kKeyNone) return false;
+    const std::size_t self_idx = action_index(action);
+    for (std::size_t i = 0u; i < kSemanticActionCount; ++i) {
+        if (i != self_idx && actions[i].keyboard_code == key_code) {
+            out_conflict = static_cast<SemanticAction>(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool InputBindings::find_gamepad_conflict(
+    SemanticAction action,
+    std::uint32_t pad_code,
+    SemanticAction& out_conflict) const noexcept {
+    if (pad_code == 0u) return false;
+    const std::size_t self_idx = action_index(action);
+    for (std::size_t i = 0u; i < kSemanticActionCount; ++i) {
+        if (i != self_idx && actions[i].gamepad_code == pad_code) {
+            out_conflict = static_cast<SemanticAction>(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool InputBindings::rebind_keyboard_swap(SemanticAction action, std::uint32_t new_key_code) noexcept {
+    const std::size_t idx = action_index(action);
+    if (idx >= kSemanticActionCount) return false;
+    SemanticAction conflict = SemanticAction::Count;
+    const bool swapped = find_keyboard_conflict(action, new_key_code, conflict);
+    const std::uint32_t prev = actions[idx].keyboard_code;
+    actions[idx].keyboard_code = new_key_code;
+    if (swapped) {
+        actions[action_index(conflict)].keyboard_code = prev;
+    }
+    return swapped;
+}
+
+bool InputBindings::rebind_gamepad_swap(SemanticAction action, std::uint32_t new_pad_code) noexcept {
+    const std::size_t idx = action_index(action);
+    if (idx >= kSemanticActionCount) return false;
+    SemanticAction conflict = SemanticAction::Count;
+    const bool swapped = find_gamepad_conflict(action, new_pad_code, conflict);
+    const std::uint32_t prev = actions[idx].gamepad_code;
+    actions[idx].gamepad_code = new_pad_code;
+    if (swapped) {
+        actions[action_index(conflict)].gamepad_code = prev;
+    }
+    return swapped;
+}
+
+std::string InputBindings::serialize_kv() const {
+    std::string out;
+    out.reserve(256u);
+    for (std::size_t i = 0u; i < kSemanticActionCount; ++i) {
+        if (i > 0u) out.push_back(';');
+        out += std::to_string(i);
+        out.push_back('=');
+        out += std::to_string(actions[i].keyboard_code);
+        out.push_back(',');
+        out += std::to_string(actions[i].gamepad_code);
+    }
+    return out;
+}
+
+bool InputBindings::deserialize_kv(std::string_view encoded) noexcept {
+    if (encoded.empty()) return false;
+    std::size_t parsed = 0u;
+    std::size_t pos = 0u;
+    auto parse_u32 = [](std::string_view s, std::uint32_t& dst) noexcept -> bool {
+        if (s.empty()) return false;
+        std::uint64_t val = 0u;
+        for (char c : s) {
+            if (c < '0' || c > '9') return false;
+            val = val * 10u + static_cast<std::uint64_t>(c - '0');
+            if (val > 0xFFFFFFFFull) return false;
+        }
+        dst = static_cast<std::uint32_t>(val);
+        return true;
+    };
+
+    while (pos < encoded.size()) {
+        const std::size_t sep = encoded.find(';', pos);
+        const std::string_view tok = (sep == std::string_view::npos)
+                                         ? encoded.substr(pos)
+                                         : encoded.substr(pos, sep - pos);
+        const std::size_t eq = tok.find('=');
+        const std::size_t comma = tok.find(',');
+        if (eq != std::string_view::npos && comma != std::string_view::npos && eq < comma) {
+            std::uint32_t idx = 0u, kb = 0u, pad = 0u;
+            if (parse_u32(tok.substr(0u, eq), idx) &&
+                parse_u32(tok.substr(eq + 1u, comma - eq - 1u), kb) &&
+                parse_u32(tok.substr(comma + 1u), pad) &&
+                idx < kSemanticActionCount) {
+                actions[idx] = {kb, pad};
+                ++parsed;
+            }
+        }
+        if (sep == std::string_view::npos) break;
+        pos = sep + 1u;
+    }
+    return parsed > 0u;
+}
+
 physics::CharacterInput SemanticInputState::to_character_input() const noexcept {
     physics::CharacterInput out{};
 

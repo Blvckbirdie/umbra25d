@@ -49,6 +49,16 @@ struct SurfaceFormatChoice {
     uint32_t min_images,
     uint32_t max_images) noexcept;
 
+struct GpuFrameTimings {
+    bool supported = false;
+    bool valid = false;
+    double total_gpu_ms = 0.0;
+    double backdrop_ms = 0.0;
+    double scene_ms = 0.0;
+    double tonemap_hud_ms = 0.0;
+    double timestamp_period_ns = 0.0;
+};
+
 class VulkanWindowRenderer {
 public:
     VulkanWindowRenderer();
@@ -75,6 +85,7 @@ public:
     [[nodiscard]] std::string_view present_mode_name() const noexcept;
     [[nodiscard]] std::string_view last_error() const noexcept;
     [[nodiscard]] const RenderStats& stats() const noexcept;
+    [[nodiscard]] const GpuFrameTimings& gpu_timings() const noexcept;
 
 private:
     struct Impl;

@@ -51,7 +51,9 @@ add_library(umbra_engine STATIC
   src/assets/PngCodec.cpp
   src/assets/AssetPipeline.cpp
   src/scene/SceneSerializer.cpp
+  src/scene/BakedScenePackage.cpp
   src/scene/TiledLoader.cpp
+  src/navigation/GridPathfinder2D.cpp
   src/combat/Combat2D.cpp
   src/gameplay/EnemyAI.cpp
   src/gameplay/Camera25D.cpp

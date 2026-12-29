@@ -89,9 +89,29 @@ struct InputBindings {
     std::array<ActionBinding, kSemanticActionCount> actions{};
 
     [[nodiscard]] static InputBindings defaults() noexcept;
+    void reset_to_defaults() noexcept { *this = defaults(); }
     void bind_keyboard(SemanticAction action, std::uint32_t key_code) noexcept;
     void bind_gamepad(SemanticAction action, std::uint32_t pad_code) noexcept;
     [[nodiscard]] ActionBinding get(SemanticAction action) const noexcept;
+
+    /// Returns true if another action already uses key_code/pad_code, writing it to out_conflict.
+    [[nodiscard]] bool find_keyboard_conflict(
+        SemanticAction action,
+        std::uint32_t key_code,
+        SemanticAction& out_conflict) const noexcept;
+    [[nodiscard]] bool find_gamepad_conflict(
+        SemanticAction action,
+        std::uint32_t pad_code,
+        SemanticAction& out_conflict) const noexcept;
+
+    /// Rebinds key/gamepad button cleanly; if another action already owns that code, swaps them.
+    /// Returns true if a swap occurred.
+    bool rebind_keyboard_swap(SemanticAction action, std::uint32_t new_key_code) noexcept;
+    bool rebind_gamepad_swap(SemanticAction action, std::uint32_t new_pad_code) noexcept;
+
+    /// Deterministic single-line ';' persistence format (matches Save v2 style).
+    [[nodiscard]] std::string serialize_kv() const;
+    bool deserialize_kv(std::string_view encoded) noexcept;
 };
 
 struct SemanticInputState {

@@ -32,14 +32,22 @@ class HotReloadManager {
 public:
     using ReloadCallback = std::function<void(const WatchedAssetEvent&)>;
 
+    HotReloadManager() noexcept;
+    ~HotReloadManager();
+    HotReloadManager(const HotReloadManager&) = delete;
+    HotReloadManager& operator=(const HotReloadManager&) = delete;
+    HotReloadManager(HotReloadManager&& other) noexcept;
+    HotReloadManager& operator=(HotReloadManager&& other) noexcept;
+
     void watch(const std::string& path, AssetKind kind, ReloadCallback cb);
     void unwatch(const std::string& path);
     void clear();
 
-    /// Verifica alterações e dispara callbacks somente quando o hash do conteúdo muda.
-    /// Retorna o número de ativos efetivamente recarregados.
+    /// Verifica alterações (via inotify nativo no Linux quando ativo, ou polling fallback)
+    /// e dispara callbacks somente quando o hash do conteúdo muda.
     uint32_t poll();
 
+    [[nodiscard]] bool uses_native_watcher() const noexcept { return inotify_fd_ >= 0; }
     [[nodiscard]] std::size_t watch_count() const noexcept { return entries_.size(); }
     [[nodiscard]] uint64_t total_reloads() const noexcept { return total_reloads_; }
 
@@ -55,14 +63,30 @@ public:
 private:
     struct Entry {
         std::string path{};
+        std::string dir_key{};
+        std::string filename{};
         AssetKind kind = AssetKind::JsonData;
         ReloadCallback cb{};
         uint64_t last_hash = 0u;
         std::filesystem::file_time_type last_mtime{};
         bool initialized = false;
+        bool dirty = false;
     };
 
+    struct DirWatch {
+        std::string dir_path{};
+        int wd = -1;
+        uint32_t ref_count = 0u;
+    };
+
+    void ensure_dir_watch(const std::string& dir_path);
+    void release_dir_watch(const std::string& dir_path);
+    void drain_inotify_events();
+    void close_inotify() noexcept;
+
     std::vector<Entry> entries_{};
+    std::vector<DirWatch> dir_watches_{};
+    int inotify_fd_ = -1;
     uint64_t total_reloads_ = 0u;
 };
 

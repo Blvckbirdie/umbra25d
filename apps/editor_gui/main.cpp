@@ -2,6 +2,10 @@
 #include "umbra/platform/Window.hpp"
 #include "umbra/rhi/Rhi.hpp"
 
+#if defined(UMBRA_HAS_IMGUI) && UMBRA_HAS_IMGUI
+#include <imgui.h>
+#endif
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -26,6 +30,7 @@ int main(int argc, char** argv) {
     std::string scene_path = "assets/scenes/gothic_cathedral.uscene";
     std::string out_path;
     bool headless = false;
+    bool imgui_panels = false;
     uint32_t width = 1280u;
     uint32_t height = 720u;
     int frames = 1;
@@ -39,6 +44,8 @@ int main(int argc, char** argv) {
             out_path = std::string{arg.substr(6)};
         } else if (arg == "--headless") {
             headless = true;
+        } else if (arg == "--imgui-panels") {
+            imgui_panels = true;
         } else if (arg.starts_with("--frames=")) {
             frames = std::max(1, std::stoi(std::string{arg.substr(9)}));
         } else if (arg == "--backend=headless") {
@@ -46,7 +53,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--backend=vulkan") {
             backend_kind = umbra::rhi::BackendKind::Vulkan;
         } else if (arg == "--help" || arg == "-h") {
-            std::puts("umbra_editor_gui [--scene=PATH] [--headless] [--frames=N] [--out=FILE.ppm] [--backend=vulkan|headless]");
+            std::puts("umbra_editor_gui [--scene=PATH] [--headless] [--imgui-panels] [--frames=N] [--out=FILE.ppm] [--backend=vulkan|headless]");
             return 0;
         }
     }
@@ -63,6 +70,39 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> fb(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3u, 0u);
 
     if (headless || !umbra::platform::has_desktop_display()) {
+        int imgui_vtx = 0;
+#if defined(UMBRA_HAS_IMGUI) && UMBRA_HAS_IMGUI
+        if (imgui_panels) {
+            ImGuiContext* ctx = ImGui::CreateContext();
+            ImGuiIO& io = ImGui::GetIO();
+            io.DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
+            io.DeltaTime = 1.0f / 60.0f;
+#ifdef IMGUI_HAS_DOCK
+            io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+#endif
+            unsigned char* tex_px = nullptr;
+            int tw = 0, th = 0;
+            io.Fonts->GetTexDataAsRGBA32(&tex_px, &tw, &th);
+#if defined(IMGUI_VERSION_NUM) && IMGUI_VERSION_NUM >= 19190
+            io.Fonts->SetTexID(static_cast<ImTextureID>(1u));
+#else
+            io.Fonts->SetTexID(reinterpret_cast<ImTextureID>(uintptr_t{1}));
+#endif
+            umbra::editor::EditorToolPanelsState panels{};
+            umbra::audio::AudioMixerGraph mixer{};
+            panels.sync_from_mixer(mixer);
+            for (int f = 0; f < std::max(frames, 2); ++f) {
+                ImGui::NewFrame();
+                umbra::editor::EditorOverlay::draw_imgui_panels(app.document(), app.overlay_config(), &panels);
+                ImGui::Render();
+            }
+            panels.apply_to_mixer(mixer);
+            imgui_vtx = ImGui::GetDrawData()->TotalVtxCount;
+            ImGui::DestroyContext(ctx);
+        }
+#else
+        (void)imgui_panels;
+#endif
         for (int f = 0; f < frames; ++f) {
             app.render_to_rgb8(*backend, fb, width, height, static_cast<float>(f) / 60.0f);
         }
@@ -72,10 +112,10 @@ int main(int argc, char** argv) {
                 return 1;
             }
         }
-        std::printf("umbra_editor_gui headless OK (%ux%u, backend=%.*s, frames=%d)\n",
+        std::printf("umbra_editor_gui headless OK (%ux%u, backend=%.*s, frames=%d, imgui_vtx=%d)\n",
                     width, height,
                     static_cast<int>(backend->backend_name().size()), backend->backend_name().data(),
-                    frames);
+                    frames, imgui_vtx);
         return 0;
     }
 

@@ -1,9 +1,10 @@
 #pragma once
 
+#include "umbra/core/EventChannel.hpp"
+
 #include <cstdint>
 #include <functional>
 #include <string_view>
-#include <vector>
 
 namespace umbra::platform {
 
@@ -75,6 +76,8 @@ struct PlatformCapabilities {
 class PlatformRuntime {
 public:
     using LifecycleCallback = std::function<void(AppLifecycleEvent)>;
+    using LifecycleChannel = umbra::core::EventChannel<AppLifecycleEvent>;
+    using ListenerToken = LifecycleChannel::Token;
 
     [[nodiscard]] static constexpr TargetOS current_os() noexcept {
 #if defined(__EMSCRIPTEN__)
@@ -105,6 +108,12 @@ public:
     [[nodiscard]] SafeAreaInsets safe_area() const noexcept { return safe_area_; }
 
     void add_lifecycle_listener(LifecycleCallback cb);
+    ListenerToken subscribe_lifecycle(LifecycleCallback cb);
+    [[nodiscard]] LifecycleChannel::ScopedSubscription subscribe_lifecycle_scoped(LifecycleCallback cb);
+    bool remove_lifecycle_listener(ListenerToken token) noexcept;
+    void clear_lifecycle_listeners() noexcept;
+    [[nodiscard]] std::size_t lifecycle_listener_count() const noexcept { return listeners_.subscriber_count(); }
+
     void dispatch_lifecycle(AppLifecycleEvent ev);
     [[nodiscard]] AppLifecycleEvent last_lifecycle_event() const noexcept { return last_ev_; }
     [[nodiscard]] bool is_suspended() const noexcept { return suspended_; }
@@ -113,7 +122,7 @@ private:
     SafeAreaInsets safe_area_{};
     AppLifecycleEvent last_ev_ = AppLifecycleEvent::Started;
     bool suspended_ = false;
-    std::vector<LifecycleCallback> listeners_{};
+    LifecycleChannel listeners_{};
 };
 
 } // namespace umbra::platform

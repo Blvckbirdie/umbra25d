@@ -93,7 +93,23 @@ std::string_view PlatformRuntime::gfx_name(GraphicsApiHint gfx) noexcept {
 }
 
 void PlatformRuntime::add_lifecycle_listener(LifecycleCallback cb) {
-    if (cb) listeners_.push_back(std::move(cb));
+    (void)listeners_.subscribe(std::move(cb));
+}
+
+PlatformRuntime::ListenerToken PlatformRuntime::subscribe_lifecycle(LifecycleCallback cb) {
+    return listeners_.subscribe(std::move(cb));
+}
+
+PlatformRuntime::LifecycleChannel::ScopedSubscription PlatformRuntime::subscribe_lifecycle_scoped(LifecycleCallback cb) {
+    return listeners_.subscribe_scoped(std::move(cb));
+}
+
+bool PlatformRuntime::remove_lifecycle_listener(ListenerToken token) noexcept {
+    return listeners_.unsubscribe(token);
+}
+
+void PlatformRuntime::clear_lifecycle_listeners() noexcept {
+    listeners_.clear();
 }
 
 void PlatformRuntime::dispatch_lifecycle(AppLifecycleEvent ev) {
@@ -103,9 +119,7 @@ void PlatformRuntime::dispatch_lifecycle(AppLifecycleEvent ev) {
     } else if (ev == AppLifecycleEvent::Resumed || ev == AppLifecycleEvent::SurfaceRecreated) {
         suspended_ = false;
     }
-    for (const auto& cb : listeners_) {
-        cb(ev);
-    }
+    listeners_.emit(ev);
 }
 
 } // namespace umbra::platform
