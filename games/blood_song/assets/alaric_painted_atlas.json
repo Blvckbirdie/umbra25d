@@ -1,0 +1,50 @@
+{
+  "atlas": "alaric_painted_atlas.png",
+  "normal_atlas": "alaric_painted_atlas_normal.png",
+  "width": 2048,
+  "height": 512,
+  "origin": "generate_image",
+  "status": "candidata_para_revisao",
+  "regions": {
+    "idle": {
+      "x": 49,
+      "y": 18,
+      "w": 413,
+      "h": 488,
+      "cell_x": 0,
+      "cell_y": 0,
+      "cell_w": 512,
+      "cell_h": 512
+    },
+    "run": {
+      "x": 553,
+      "y": 18,
+      "w": 430,
+      "h": 488,
+      "cell_x": 512,
+      "cell_y": 0,
+      "cell_w": 512,
+      "cell_h": 512
+    },
+    "attack": {
+      "x": 1036,
+      "y": 129,
+      "w": 488,
+      "h": 377,
+      "cell_x": 1024,
+      "cell_y": 0,
+      "cell_w": 512,
+      "cell_h": 512
+    },
+    "jump": {
+      "x": 1594,
+      "y": 18,
+      "w": 396,
+      "h": 488,
+      "cell_x": 1536,
+      "cell_y": 0,
+      "cell_w": 512,
+      "cell_h": 512
+    }
+  }
+}

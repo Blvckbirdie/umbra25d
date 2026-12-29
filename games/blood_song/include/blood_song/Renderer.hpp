@@ -45,6 +45,8 @@ public:
     [[nodiscard]] bool has_title_keyart() const noexcept { return title_keyart_.valid(); }
     [[nodiscard]] bool has_crypt_arena() const noexcept { return crypt_arena_.valid(); }
     [[nodiscard]] bool has_vfx_sheet() const noexcept { return vfx_sheet_.valid(); }
+    [[nodiscard]] bool has_alaric_painted_atlas() const noexcept { return alaric_painted_atlas_.valid(); }
+    [[nodiscard]] const umbra::art::FlipbookAtlas& alaric_painted_atlas() const noexcept { return alaric_painted_atlas_; }
 
 private:
     bool initialized_ = false;
@@ -64,6 +66,11 @@ private:
     umbra::art::UvRect uv_cascudo_{};
     umbra::art::FlipbookAtlas heroes_party_atlas_{};
     std::array<umbra::art::UvRect, 4> uv_party_heroes_{}; // roderick, borin, morgana (no hat), calenor
+    umbra::art::FlipbookAtlas alaric_painted_atlas_{};
+    umbra::art::UvRect uv_alaric_idle_{};
+    umbra::art::UvRect uv_alaric_run_{};
+    umbra::art::UvRect uv_alaric_attack_{};
+    umbra::art::UvRect uv_alaric_jump_{};
     std::array<umbra::art::FlipbookAtlas, 6> forest_swamp_layers_{};
     umbra::art::FlipbookAtlas title_keyart_{};
     umbra::art::FlipbookAtlas crypt_arena_{};

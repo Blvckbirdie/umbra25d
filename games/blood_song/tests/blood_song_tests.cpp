@@ -581,7 +581,9 @@ void test_stage5_alaric_state_machine_and_renderer_wiring() {
             ? &renderer.alaric_combat_atlas()
             : &renderer.alaric_locomotion_atlas();
         for (const auto& cmd : scene.sprites) {
-            if (cmd.atlas == expected_atlas && !cmd.is_ghost) {
+            const bool is_alaric_atlas = (cmd.atlas == expected_atlas) ||
+                (renderer.has_alaric_painted_atlas() && cmd.atlas == &renderer.alaric_painted_atlas());
+            if (is_alaric_atlas && !cmd.is_ghost) {
                 found_alaric_cmd = true;
                 BS_CHECK(cmd.z_layer < 7.0f);
                 BS_CHECK(!cmd.atlas->normal_rgba8.empty());
