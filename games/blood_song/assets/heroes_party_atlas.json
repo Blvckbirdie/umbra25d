@@ -1,0 +1,35 @@
+{
+  "atlas": "heroes_party_atlas.png",
+  "normal_atlas": "heroes_party_atlas_normal.png",
+  "width": 1024,
+  "height": 512,
+  "morgana_no_hat": true,
+  "sprites": {
+    "roderick": {
+      "x": 8,
+      "y": 20,
+      "w": 240,
+      "h": 484
+    },
+    "borin": {
+      "x": 264,
+      "y": 191,
+      "w": 240,
+      "h": 313
+    },
+    "morgana": {
+      "x": 520,
+      "y": 27,
+      "w": 240,
+      "h": 477,
+      "no_hat": true,
+      "silhouette_note": "no_hat_enforced"
+    },
+    "calenor": {
+      "x": 776,
+      "y": 65,
+      "w": 240,
+      "h": 439
+    }
+  }
+}

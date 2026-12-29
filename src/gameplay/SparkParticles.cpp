@@ -39,6 +39,7 @@ void SparkParticlePool::emit_burst(
     if (count == 0u || active_count_ >= capacity_) {
         return;
     }
+    count = std::min(count, kMaxSparksPerBurst);
 
     const bool has_normal = umbra::math::dot(normal_dir, normal_dir) > 1e-6f;
     const float base_angle = has_normal ? std::atan2(normal_dir.y, normal_dir.x) : 0.0f;

@@ -305,6 +305,193 @@ void sample_looping_stereo(
     return stereo;
 }
 
+[[nodiscard]] std::vector<float> synthesize_misty_forest_loop(uint32_t sample_rate) {
+    const uint32_t sr = sanitize_bgm_sr(sample_rate);
+    // 4 atmospheric bars at 96 BPM (2.5 s/bar -> 10.0 s seamless loop in E minor)
+    constexpr float kLoopSec = 10.0f;
+    const std::size_t total_frames = static_cast<std::size_t>(std::lround(static_cast<float>(sr) * kLoopSec));
+    const float inv_sr = 1.0f / static_cast<float>(sr);
+
+    struct Bar {
+        float drone_hz;
+        std::array<float, 3> pad_hz;
+        std::array<float, 4> bell_hz;
+    };
+    constexpr std::array<Bar, 4> kBars = {{
+        {82.41f, {164.81f, 196.00f, 246.94f}, {329.63f, 392.00f, 493.88f, 392.00f}}, // Em
+        {65.41f, {130.81f, 164.81f, 196.00f}, {261.63f, 329.63f, 392.00f, 493.88f}}, // Cmaj7
+        {73.42f, {146.83f, 174.61f, 220.00f}, {293.66f, 349.23f, 440.00f, 329.63f}}, // Dm (modal shadow)
+        {61.74f, {123.47f, 146.83f, 185.00f}, {246.94f, 329.63f, 369.99f, 293.66f}}  // Bm -> Em
+    }};
+
+    std::vector<float> dry_l(total_frames, 0.0f);
+    std::vector<float> dry_r(total_frames, 0.0f);
+    constexpr float kBarSec = 2.5f;
+    constexpr float kBellStep = 0.625f;
+    uint32_t rng = 0xF02E5701u;
+    float wind_lp = 0.0f;
+
+    for (std::size_t i = 0; i < total_frames; ++i) {
+        const float t = static_cast<float>(i) * inv_sr;
+        const std::size_t bar_idx = std::min<std::size_t>(static_cast<std::size_t>(t / kBarSec), 3u);
+        const float bar_t = t - static_cast<float>(bar_idx) * kBarSec;
+        const Bar& bar = kBars[bar_idx];
+
+        const float env_bar = umbra::math::saturate(bar_t / 0.14f) * umbra::math::saturate((kBarSec - bar_t) / 0.14f);
+        const float swell = 0.72f + 0.28f * std::sin(umbra::math::kTwoPi * 0.2f * t);
+
+        const float drone =
+            (0.65f * std::sin(umbra::math::kTwoPi * bar.drone_hz * t) +
+             0.25f * std::sin(umbra::math::kTwoPi * (bar.drone_hz * 1.5f) * t)) * env_bar;
+
+        float pad_l = 0.0f;
+        float pad_r = 0.0f;
+        for (std::size_t v = 0u; v < bar.pad_hz.size(); ++v) {
+            const float f = bar.pad_hz[v];
+            const float det = (v & 1u) ? -0.45f : 0.45f;
+            pad_l += std::sin(umbra::math::kTwoPi * (f + det) * t) * 0.28f;
+            pad_r += std::sin(umbra::math::kTwoPi * (f - det) * t) * 0.28f;
+        }
+        pad_l *= env_bar * swell;
+        pad_r *= env_bar * swell;
+
+        const std::size_t bstep = std::min<std::size_t>(static_cast<std::size_t>(bar_t / kBellStep), 3u);
+        const float bt = bar_t - static_cast<float>(bstep) * kBellStep;
+        const float bf = bar.bell_hz[bstep];
+        const float bell_env = umbra::math::saturate(bt / 0.006f) * std::exp(-bt * 4.5f);
+        const float bell = (0.70f * std::sin(umbra::math::kTwoPi * bf * bt) +
+                            0.30f * std::sin(umbra::math::kTwoPi * (bf * 2.0f) * bt) * std::exp(-bt * 8.0f)) * bell_env;
+        const float bpan = (bstep & 1u) ? 0.35f : -0.35f;
+        const float bang = (bpan + 1.0f) * (umbra::math::kPi * 0.25f);
+
+        rng = rng * 1664525u + 1013904223u;
+        const float wn = (static_cast<float>(rng >> 8) / 8388608.0f) - 1.0f;
+        wind_lp += 0.015f * (wn - wind_lp);
+        const float wind = wind_lp * (0.35f + 0.25f * std::sin(umbra::math::kTwoPi * 0.1f * t));
+
+        dry_l[i] = drone * 0.26f + pad_l * 0.36f + bell * std::cos(bang) * 0.34f + wind * 0.18f;
+        dry_r[i] = drone * 0.26f + pad_r * 0.36f + bell * std::sin(bang) * 0.34f - wind * 0.14f;
+    }
+
+    std::vector<float> stereo(total_frames * 2u, 0.0f);
+    constexpr std::array<float, 3> kTapL = {0.061f, 0.113f, 0.197f};
+    constexpr std::array<float, 3> kTapR = {0.073f, 0.131f, 0.211f};
+    constexpr std::array<float, 3> kGain = {0.28f, 0.20f, 0.14f};
+    float max_abs = 0.0f;
+    for (std::size_t i = 0; i < total_frames; ++i) {
+        float wl = 0.0f, wr = 0.0f;
+        for (std::size_t k = 0; k < 3u; ++k) {
+            const std::size_t ol = static_cast<std::size_t>(std::lround(static_cast<float>(sr) * kTapL[k])) % total_frames;
+            const std::size_t or_ = static_cast<std::size_t>(std::lround(static_cast<float>(sr) * kTapR[k])) % total_frames;
+            wl += dry_l[(i + total_frames - ol) % total_frames] * kGain[k];
+            wr += dry_r[(i + total_frames - or_) % total_frames] * kGain[k];
+        }
+        stereo[i * 2u] = dry_l[i] * 0.74f + wl * 0.45f;
+        stereo[i * 2u + 1u] = dry_r[i] * 0.74f + wr * 0.45f;
+        max_abs = std::max(max_abs, std::max(std::abs(stereo[i * 2u]), std::abs(stereo[i * 2u + 1u])));
+    }
+    if (max_abs > 1e-6f) {
+        const float norm = 0.80f / max_abs;
+        for (float& s : stereo) s = umbra::math::clamp(s * norm, -1.0f, 1.0f);
+    }
+    return stereo;
+}
+
+[[nodiscard]] std::vector<float> synthesize_boss_battle_loop(uint32_t sample_rate) {
+    const uint32_t sr = sanitize_bgm_sr(sample_rate);
+    // 4 urgent Phrygian/Dm bars at 150 BPM (1.6 s/bar -> 6.4 s seamless loop)
+    constexpr float kLoopSec = 6.4f;
+    const std::size_t total_frames = static_cast<std::size_t>(std::lround(static_cast<float>(sr) * kLoopSec));
+    const float inv_sr = 1.0f / static_cast<float>(sr);
+
+    struct BossBar {
+        float root_hz;
+        std::array<float, 4> brass_hz;
+        std::array<float, 8> riff_hz;
+    };
+    constexpr std::array<BossBar, 4> kBars = {{
+        {73.42f, {146.83f, 220.00f, 293.66f, 349.23f}, {146.83f, 155.56f, 220.00f, 146.83f, 293.66f, 220.00f, 155.56f, 146.83f}}, // Dm/Phrygian
+        {77.78f, {155.56f, 233.08f, 311.13f, 349.23f}, {155.56f, 174.61f, 233.08f, 155.56f, 311.13f, 233.08f, 174.61f, 155.56f}}, // Eb tension
+        {69.30f, {138.59f, 207.65f, 277.18f, 329.63f}, {138.59f, 146.83f, 207.65f, 293.66f, 277.18f, 207.65f, 146.83f, 138.59f}}, // C# tritone push
+        {55.00f, {110.00f, 164.81f, 220.00f, 277.18f}, {110.00f, 164.81f, 220.00f, 277.18f, 329.63f, 277.18f, 233.08f, 220.00f}}  // A7 -> Dm
+    }};
+
+    std::vector<float> dry_l(total_frames, 0.0f);
+    std::vector<float> dry_r(total_frames, 0.0f);
+    constexpr float kBarSec = 1.6f;
+    constexpr float kStepSec = 0.1f; // 16th note at 150 BPM
+    constexpr float kBeatSec = 0.4f;
+    float kick_phase = 0.0f;
+
+    for (std::size_t i = 0; i < total_frames; ++i) {
+        const float t = static_cast<float>(i) * inv_sr;
+        const std::size_t bar_idx = std::min<std::size_t>(static_cast<std::size_t>(t / kBarSec), 3u);
+        const float bar_t = t - static_cast<float>(bar_idx) * kBarSec;
+        const BossBar& bar = kBars[bar_idx];
+
+        // 1. Driving timpani/kick pulse on every quarter beat (+ double-kick turnaround)
+        const float beat_t = std::fmod(bar_t, kBeatSec);
+        const float kick_f = 42.0f + 98.0f * std::exp(-beat_t * 28.0f);
+        kick_phase += kick_f * inv_sr;
+        const float kick = std::sin(umbra::math::kTwoPi * kick_phase) *
+                           umbra::math::saturate(beat_t / 0.003f) * std::exp(-beat_t * 14.0f);
+
+        // 2. Low brass pedal ostinato (detuned saw-harmonic stack)
+        const float b_env = umbra::math::saturate(bar_t / 0.025f) * umbra::math::saturate((kBarSec - bar_t) / 0.025f);
+        float brass_l = 0.0f;
+        float brass_r = 0.0f;
+        for (std::size_t v = 0; v < bar.brass_hz.size(); ++v) {
+            const float f = bar.brass_hz[v];
+            const float det = (v & 1u) ? 0.8f : -0.8f;
+            brass_l += (0.50f * std::sin(umbra::math::kTwoPi * (f + det) * t) +
+                        0.32f * std::sin(umbra::math::kTwoPi * (f + det) * 2.0f * t) +
+                        0.18f * std::sin(umbra::math::kTwoPi * (f + det) * 3.0f * t)) * 0.25f;
+            brass_r += (0.50f * std::sin(umbra::math::kTwoPi * (f - det) * t) +
+                        0.32f * std::sin(umbra::math::kTwoPi * (f - det) * 2.0f * t) +
+                        0.18f * std::sin(umbra::math::kTwoPi * (f - det) * 3.0f * t)) * 0.25f;
+        }
+        brass_l *= b_env;
+        brass_r *= b_env;
+
+        // 3. Relentless 16th-note staccato string/harpsichord riff
+        const std::size_t step = std::min<std::size_t>(static_cast<std::size_t>(bar_t / kStepSec), 15u);
+        const float nt = bar_t - static_cast<float>(step) * kStepSec;
+        const float rf = bar.riff_hz[step % bar.riff_hz.size()] * ((step >= 8u) ? 2.0f : 1.0f);
+        const float renv = umbra::math::saturate(nt / 0.002f) * std::exp(-nt * 16.0f);
+        const float riff = (0.55f * std::sin(umbra::math::kTwoPi * rf * nt) +
+                            0.30f * std::sin(umbra::math::kTwoPi * rf * 2.0f * nt) +
+                            0.15f * std::sin(umbra::math::kTwoPi * rf * 3.0f * nt)) * renv;
+        const float rpan = (step & 1u) ? 0.42f : -0.42f;
+        const float rang = (rpan + 1.0f) * (umbra::math::kPi * 0.25f);
+
+        dry_l[i] = std::tanh((kick * 0.50f + brass_l * 0.40f + riff * std::cos(rang) * 0.46f) * 1.15f);
+        dry_r[i] = std::tanh((kick * 0.50f + brass_r * 0.40f + riff * std::sin(rang) * 0.46f) * 1.15f);
+    }
+
+    std::vector<float> stereo(total_frames * 2u, 0.0f);
+    constexpr std::array<float, 3> kTapL = {0.031f, 0.053f, 0.089f};
+    constexpr std::array<float, 3> kTapR = {0.037f, 0.061f, 0.101f};
+    constexpr std::array<float, 3> kGain = {0.22f, 0.15f, 0.10f};
+    float max_abs = 0.0f;
+    for (std::size_t i = 0; i < total_frames; ++i) {
+        float wl = 0.0f, wr = 0.0f;
+        for (std::size_t k = 0; k < 3u; ++k) {
+            const std::size_t ol = static_cast<std::size_t>(std::lround(static_cast<float>(sr) * kTapL[k])) % total_frames;
+            const std::size_t or_ = static_cast<std::size_t>(std::lround(static_cast<float>(sr) * kTapR[k])) % total_frames;
+            wl += dry_l[(i + total_frames - ol) % total_frames] * kGain[k];
+            wr += dry_r[(i + total_frames - or_) % total_frames] * kGain[k];
+        }
+        stereo[i * 2u] = dry_l[i] * 0.82f + wl * 0.34f;
+        stereo[i * 2u + 1u] = dry_r[i] * 0.82f + wr * 0.34f;
+        max_abs = std::max(max_abs, std::max(std::abs(stereo[i * 2u]), std::abs(stereo[i * 2u + 1u])));
+    }
+    if (max_abs > 1e-6f) {
+        const float norm = 0.86f / max_abs;
+        for (float& s : stereo) s = umbra::math::clamp(s * norm, -1.0f, 1.0f);
+    }
+    return stereo;
+}
+
 #if defined(UMBRA_HAS_OGG) && UMBRA_HAS_OGG
 
 struct VorbisFileGuard {
@@ -679,6 +866,60 @@ void BgmStreamer::crossfade_to_procedural_cathedral(
     float crossfade_sec,
     uint32_t sample_rate) {
     load_procedural_cathedral_bgm(sample_rate, crossfade_sec);
+}
+
+void BgmStreamer::load_procedural_forest_bgm(
+    uint32_t sample_rate,
+    float crossfade_sec) {
+    const uint32_t sr = sanitize_bgm_sr(sample_rate);
+    std::vector<float> stereo = synthesize_misty_forest_loop(sr);
+    if (sr != target_sample_rate_) {
+        stereo = resample_stereo_linear(stereo, sr, target_sample_rate_);
+    }
+
+    const uint8_t slot = acquire_free_slot();
+    if (slot == kInvalidSlot) {
+        return;
+    }
+    publish_slot(
+        slot,
+        std::move(stereo),
+        target_sample_rate_,
+        "Procedural: Misty Forest (Em)",
+        crossfade_sec);
+}
+
+void BgmStreamer::load_procedural_boss_bgm(
+    uint32_t sample_rate,
+    float crossfade_sec) {
+    const uint32_t sr = sanitize_bgm_sr(sample_rate);
+    std::vector<float> stereo = synthesize_boss_battle_loop(sr);
+    if (sr != target_sample_rate_) {
+        stereo = resample_stereo_linear(stereo, sr, target_sample_rate_);
+    }
+
+    const uint8_t slot = acquire_free_slot();
+    if (slot == kInvalidSlot) {
+        return;
+    }
+    publish_slot(
+        slot,
+        std::move(stereo),
+        target_sample_rate_,
+        "Procedural: Boss Vanguard (Dm Phrygian)",
+        crossfade_sec);
+}
+
+void BgmStreamer::crossfade_to_procedural_forest(
+    float crossfade_sec,
+    uint32_t sample_rate) {
+    load_procedural_forest_bgm(sample_rate, crossfade_sec);
+}
+
+void BgmStreamer::crossfade_to_procedural_boss(
+    float crossfade_sec,
+    uint32_t sample_rate) {
+    load_procedural_boss_bgm(sample_rate, crossfade_sec);
 }
 
 void BgmStreamer::set_volume(float volume) noexcept {

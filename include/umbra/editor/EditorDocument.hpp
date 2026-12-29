@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <span>
 #include <string>
 #include <string_view>
@@ -130,6 +131,26 @@ public:
     /// Remove o elemento selecionado (PlayerSpawn não pode ser removido).
     bool delete_selected();
 
+    /// Duplica o elemento selecionado (deslocado por offset) e seleciona a cópia.
+    /// PlayerSpawn não pode ser duplicado. Retorna false se nada foi duplicado.
+    bool duplicate_selected(math::Vec2 offset = {0.5f, 0.0f});
+
+    // --- Transações: agrupam várias edições em UMA entrada de Undo (ex.: arrastar gizmo) ---
+    /// Inicia transação; edições feitas até end_transaction() geram uma única entrada de undo.
+    /// Retorna false se já existe transação ativa (não aninha).
+    bool begin_transaction(std::string_view label);
+    /// Encerra a transação (mantém as alterações).
+    void end_transaction() noexcept;
+    /// Cancela a transação revertendo qualquer alteração feita nela (sem sobrar redo).
+    bool cancel_transaction();
+    [[nodiscard]] bool in_transaction() const noexcept { return txn_active_; }
+
+    // --- Persistência ---
+    /// Salva a cena em .uscene (cria diretórios pai); limpa dirty em caso de sucesso.
+    [[nodiscard]] std::expected<void, std::string> save_to_file(const std::string& path);
+    /// Carrega cena .uscene substituindo a atual (limpa histórico) — só altera o documento em caso de sucesso.
+    [[nodiscard]] std::expected<void, std::string> load_from_file(const std::string& path);
+
     // --- Undo / Redo ---
     bool undo();
     bool redo();
@@ -175,6 +196,9 @@ private:
     bool snap_enabled_ = true;
     bool dirty_ = false;
     LookDevRig lookdev_{};
+    bool txn_active_ = false;
+    bool txn_snapshot_taken_ = false;
+    std::string txn_label_{};
 };
 
 } // namespace umbra::editor

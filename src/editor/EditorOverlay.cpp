@@ -817,8 +817,8 @@ void render_overlay_into(
         }
 
         // Action label & shortcut hints anchored near bottom of Inspector
-        if (canvas.height >= py0 + 180) {
-            const int32_t foot_y = canvas.height - 38;
+        if (canvas.height >= py0 + 200) {
+            const int32_t foot_y = canvas.height - 62;
             canvas.draw_line(px0 + 8, foot_y - 4, canvas.width - 8, foot_y - 4, kDividerCol, 0.90f);
             const std::string_view act = doc.last_action_label().empty() ? "READY" : doc.last_action_label();
             canvas.draw_text(tx, foot_y, truncate_str("ACT: " + std::string{act}, 36U), kLabelCol, 0.95f);
@@ -959,32 +959,287 @@ bool EditorOverlay::handle_shortcut(EditorDocument& doc, char key_ascii) {
     }
 }
 
+void EditorToolPanelsState::sync_from_mixer(const audio::AudioMixerGraph& mixer) noexcept {
+    for (std::size_t i = 0u; i < 6u; ++i) {
+        const auto& b = mixer.bus_state(static_cast<audio::AudioBusId>(i));
+        bus_gain[i] = b.gain;
+        bus_reverb_send[i] = b.reverb_send;
+        bus_mute[i] = b.mute;
+        bus_solo[i] = b.solo;
+        bus_peak[i] = std::max(b.last_peak_l, b.last_peak_r);
+    }
+    reverb_preset_idx = static_cast<int32_t>(mixer.reverb_preset());
+    reverb_params = mixer.reverb_params();
+}
+
+void EditorToolPanelsState::apply_to_mixer(audio::AudioMixerGraph& mixer) const noexcept {
+    for (std::size_t i = 0u; i < 6u; ++i) {
+        const auto id = static_cast<audio::AudioBusId>(i);
+        mixer.set_bus_gain(id, bus_gain[i]);
+        mixer.set_bus_reverb_send(id, bus_reverb_send[i]);
+        mixer.set_bus_mute(id, bus_mute[i]);
+        mixer.set_bus_solo(id, bus_solo[i]);
+    }
+    mixer.set_reverb_params(reverb_params);
+}
+
 // ============================================================================
 // Optional Dear ImGui Docking Hook (compiled only when UMBRA_HAS_IMGUI=1)
 // ============================================================================
 
 #if defined(UMBRA_HAS_IMGUI) && UMBRA_HAS_IMGUI
-void EditorOverlay::draw_imgui_panels(EditorDocument& doc, EditorOverlayConfig& cfg) {
-    // DockSpace root + Inspector + LookDev Orbit + Validation panels.
+void EditorOverlay::draw_imgui_panels(
+    EditorDocument& doc,
+    EditorOverlayConfig& cfg,
+    EditorToolPanelsState* panels) {
+    // DockSpace root + Hierarchy + Inspector + LookDev Orbit + Animation Timeline + Audio Mixer.
     // Isolated inside umbra_editor so final game runtime builds stay ImGui-free.
-    ImGui::Begin("Umbra25D Inspector");
-    ImGui::Checkbox("Grid (1m)", &cfg.show_grid);
-    ImGui::Checkbox("Gizmos", &cfg.show_gizmos);
-    ImGui::Checkbox("Patrol Ranges", &cfg.show_patrol_ranges);
-    ImGui::Checkbox("LookDev Orbit Rig", &doc.lookdev().enabled);
-    if (doc.lookdev().enabled) {
-        ImGui::SliderFloat("Azimuth (deg)", &doc.lookdev().azimuth_deg, 0.0f, 360.0f);
-        ImGui::SliderFloat("Elevation Z", &doc.lookdev().elevation_z, 0.2f, 4.0f);
-        ImGui::SliderFloat("Orbit Radius", &doc.lookdev().orbit_radius, 0.5f, 6.0f);
-    }
-    if (ImGui::Button("Undo") && doc.can_undo()) {
-        (void)doc.undo();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Redo") && doc.can_redo()) {
-        (void)doc.redo();
+#ifdef IMGUI_HAS_DOCK
+    ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
+#endif
+
+    // --- Toolbar ---
+    if (ImGui::Begin("Umbra25D Toolbar")) {
+        if (ImGui::Button("Undo") && doc.can_undo()) { (void)doc.undo(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Redo") && doc.can_redo()) { (void)doc.redo(); }
+        ImGui::SameLine();
+        bool snap = doc.snap_enabled();
+        if (ImGui::Checkbox("Snap", &snap)) { doc.set_snap_enabled(snap); }
+        ImGui::SameLine();
+        if (ImGui::Button("+Platform")) {
+            doc.add_platform({-1.5f, -0.15f, 1.5f, 0.15f, false});
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("+OneWay")) {
+            doc.add_platform({-1.5f, -0.12f, 1.5f, 0.12f, true});
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("+Light")) {
+            doc.add_light({{0.0f, 1.0f, 1.5f}, {1.0f, 0.72f, 0.35f}, 3.2f, 6.5f});
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("+Enemy")) {
+            doc.add_enemy({"shadow_stalker", {0.0f, -1.5f}, 2.0f});
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Duplicate")) { (void)doc.duplicate_selected(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Delete")) { (void)doc.delete_selected(); }
     }
     ImGui::End();
+
+    // --- Hierarchy ---
+    if (ImGui::Begin("Hierarchy")) {
+        const auto& sc = doc.scene();
+        const Selection cur = doc.selection();
+        if (ImGui::Selectable("Player Spawn", cur.kind == SelectionKind::PlayerSpawn)) {
+            doc.select({SelectionKind::PlayerSpawn, 0u});
+        }
+        for (std::size_t i = 0u; i < sc.platforms.size(); ++i) {
+            const std::string lbl = (sc.platforms[i].one_way ? "OneWay #" : "Platform #") + std::to_string(i);
+            if (ImGui::Selectable(lbl.c_str(), cur.kind == SelectionKind::Platform && cur.index == i)) {
+                doc.select({SelectionKind::Platform, i});
+            }
+        }
+        for (std::size_t i = 0u; i < sc.slopes.size(); ++i) {
+            const std::string lbl = "Slope #" + std::to_string(i);
+            if (ImGui::Selectable(lbl.c_str(), cur.kind == SelectionKind::Slope && cur.index == i)) {
+                doc.select({SelectionKind::Slope, i});
+            }
+        }
+        for (std::size_t i = 0u; i < sc.pillars.size(); ++i) {
+            const std::string lbl = "Pillar #" + std::to_string(i);
+            if (ImGui::Selectable(lbl.c_str(), cur.kind == SelectionKind::Pillar && cur.index == i)) {
+                doc.select({SelectionKind::Pillar, i});
+            }
+        }
+        for (std::size_t i = 0u; i < sc.lights.size(); ++i) {
+            const std::string lbl = "Light #" + std::to_string(i);
+            if (ImGui::Selectable(lbl.c_str(), cur.kind == SelectionKind::Light && cur.index == i)) {
+                doc.select({SelectionKind::Light, i});
+            }
+        }
+        for (std::size_t i = 0u; i < sc.enemies.size(); ++i) {
+            const std::string lbl = sc.enemies[i].archetype + " #" + std::to_string(i);
+            if (ImGui::Selectable(lbl.c_str(), cur.kind == SelectionKind::Enemy && cur.index == i)) {
+                doc.select({SelectionKind::Enemy, i});
+            }
+        }
+    }
+    ImGui::End();
+
+    // --- Inspector & LookDev ---
+    if (ImGui::Begin("Umbra25D Inspector")) {
+        ImGui::Checkbox("Grid (1m)", &cfg.show_grid);
+        ImGui::Checkbox("Gizmos", &cfg.show_gizmos);
+        ImGui::Checkbox("Patrol Ranges", &cfg.show_patrol_ranges);
+        ImGui::SliderFloat("Zoom Height (m)", &cfg.viewport_world_height, 3.0f, 30.0f);
+        ImGui::Separator();
+
+        const Selection sel = doc.selection();
+        const auto& sc = doc.scene();
+        if (sel.kind == SelectionKind::PlayerSpawn) {
+            float p[2] = {sc.player_spawn.x, sc.player_spawn.y};
+            if (ImGui::DragFloat2("Spawn Pos", p, 0.1f)) { doc.set_player_spawn({p[0], p[1]}); }
+        } else if (sel.kind == SelectionKind::Platform && sel.index < sc.platforms.size()) {
+            auto p = sc.platforms[sel.index];
+            float rect[4] = {p.min_x, p.min_y, p.max_x, p.max_y};
+            bool changed = ImGui::DragFloat4("Bounds (minX,minY,maxX,maxY)", rect, 0.1f);
+            changed = ImGui::Checkbox("One-Way", &p.one_way) || changed;
+            if (changed) {
+                p.min_x = rect[0]; p.min_y = rect[1]; p.max_x = rect[2]; p.max_y = rect[3];
+                (void)doc.update_platform(sel.index, p);
+            }
+        } else if (sel.kind == SelectionKind::Light && sel.index < sc.lights.size()) {
+            auto l = sc.lights[sel.index];
+            float pos[3] = {l.pos.x, l.pos.y, l.pos.z};
+            float col[3] = {l.color.x, l.color.y, l.color.z};
+            bool changed = ImGui::DragFloat3("Light Pos", pos, 0.1f);
+            changed = ImGui::ColorEdit3("Color", col) || changed;
+            changed = ImGui::SliderFloat("Intensity", &l.intensity, 0.0f, 12.0f) || changed;
+            changed = ImGui::SliderFloat("Radius", &l.radius, 0.5f, 20.0f) || changed;
+            if (changed) {
+                l.pos = {pos[0], pos[1], pos[2]};
+                l.color = {col[0], col[1], col[2]};
+                (void)doc.update_light(sel.index, l);
+            }
+        } else if (sel.kind == SelectionKind::Enemy && sel.index < sc.enemies.size()) {
+            auto e = sc.enemies[sel.index];
+            float pos[2] = {e.pos.x, e.pos.y};
+            bool changed = ImGui::DragFloat2("Enemy Pos", pos, 0.1f);
+            changed = ImGui::SliderFloat("Patrol Radius", &e.patrol_radius, 0.0f, 12.0f) || changed;
+            if (changed) {
+                e.pos = {pos[0], pos[1]};
+                (void)doc.update_enemy(sel.index, e);
+            }
+        } else {
+            auto t = sc.tuning;
+            bool changed = ImGui::DragFloat("Gravity Up", &t.gravity_up, 0.5f, -80.0f, -5.0f);
+            changed = ImGui::DragFloat("Gravity Down", &t.gravity_down, 0.5f, -100.0f, -5.0f) || changed;
+            changed = ImGui::DragFloat("Jump Impulse", &t.jump_impulse, 0.2f, 4.0f, 30.0f) || changed;
+            changed = ImGui::DragFloat("Max Run Speed", &t.max_run_speed, 0.2f, 1.0f, 20.0f) || changed;
+            if (changed) { doc.set_tuning(t); }
+        }
+
+        ImGui::Separator();
+        ImGui::Checkbox("LookDev Orbit Rig", &doc.lookdev().enabled);
+        if (doc.lookdev().enabled) {
+            ImGui::SliderFloat("Azimuth (deg)", &doc.lookdev().azimuth_deg, 0.0f, 360.0f);
+            ImGui::SliderFloat("Elevation Z", &doc.lookdev().elevation_z, 0.2f, 4.0f);
+            ImGui::SliderFloat("Orbit Radius", &doc.lookdev().orbit_radius, 0.5f, 6.0f);
+        }
+
+        ImGui::Separator();
+        const auto val = doc.validate();
+        ImGui::Text("Validation: %s (%zu err, %zu warn)",
+                    val.ok ? "OK" : "FAILED", val.errors.size(), val.warnings.size());
+        for (const auto& e : val.errors) { ImGui::TextColored({1.0f, 0.4f, 0.4f, 1.0f}, "! %s", e.c_str()); }
+        for (const auto& w : val.warnings) { ImGui::TextColored({1.0f, 0.85f, 0.4f, 1.0f}, "* %s", w.c_str()); }
+    }
+    ImGui::End();
+
+    if (panels != nullptr) {
+        // --- Animation Timeline Panel ---
+        if (ImGui::Begin("Animation Timeline")) {
+            ImGui::Text("Clip: %s", panels->clip_name.c_str());
+            ImGui::SameLine();
+            if (ImGui::Button(panels->anim_playing ? "Pause" : "Play")) {
+                panels->anim_playing = !panels->anim_playing;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Step +1f")) {
+                const float dt = 1.0f / std::max(panels->anim_fps, 1.0f);
+                panels->anim_playhead_sec += dt;
+                if (panels->anim_loop && panels->anim_duration_sec > 0.0f &&
+                    panels->anim_playhead_sec > panels->anim_duration_sec) {
+                    panels->anim_playhead_sec = 0.0f;
+                }
+            }
+            ImGui::SameLine();
+            ImGui::Checkbox("Loop", &panels->anim_loop);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(90.0f);
+            ImGui::SliderFloat("FPS", &panels->anim_fps, 12.0f, 120.0f, "%.0f");
+            ImGui::SliderFloat("Playhead (s)", &panels->anim_playhead_sec, 0.0f,
+                               std::max(panels->anim_duration_sec, 0.1f));
+            if (ImGui::Button("+ Keyframe")) {
+                panels->keyframe_times.push_back(panels->anim_playhead_sec);
+                std::sort(panels->keyframe_times.begin(), panels->keyframe_times.end());
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("- Keyframe") && !panels->keyframe_times.empty()) {
+                const std::size_t idx = static_cast<std::size_t>(
+                    std::clamp(panels->selected_keyframe, 0,
+                               static_cast<int32_t>(panels->keyframe_times.size()) - 1));
+                panels->keyframe_times.erase(panels->keyframe_times.begin() + static_cast<std::ptrdiff_t>(idx));
+                panels->selected_keyframe = std::max(0, panels->selected_keyframe - 1);
+            }
+
+            // Visual scrubber bar with keyframe diamonds
+            const ImVec2 bar_pos = ImGui::GetCursorScreenPos();
+            const float bar_w = std::max(120.0f, ImGui::GetContentRegionAvail().x);
+            const float bar_h = 28.0f;
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(bar_pos, ImVec2(bar_pos.x + bar_w, bar_pos.y + bar_h), IM_COL32(28, 32, 42, 255), 3.0f);
+            dl->AddRect(bar_pos, ImVec2(bar_pos.x + bar_w, bar_pos.y + bar_h), IM_COL32(90, 102, 128, 255), 3.0f);
+            const float dur = std::max(panels->anim_duration_sec, 0.001f);
+            for (std::size_t i = 0u; i < panels->keyframe_times.size(); ++i) {
+                const float t = std::clamp(panels->keyframe_times[i] / dur, 0.0f, 1.0f);
+                const float kx = bar_pos.x + t * bar_w;
+                const float ky = bar_pos.y + bar_h * 0.5f;
+                const ImU32 kcol = (static_cast<int32_t>(i) == panels->selected_keyframe)
+                                       ? IM_COL32(255, 210, 72, 255)
+                                       : IM_COL32(120, 195, 255, 255);
+                dl->AddQuadFilled(ImVec2(kx, ky - 7.0f), ImVec2(kx + 6.0f, ky),
+                                  ImVec2(kx, ky + 7.0f), ImVec2(kx - 6.0f, ky), kcol);
+            }
+            const float ph_t = std::clamp(panels->anim_playhead_sec / dur, 0.0f, 1.0f);
+            const float ph_x = bar_pos.x + ph_t * bar_w;
+            dl->AddLine(ImVec2(ph_x, bar_pos.y), ImVec2(ph_x, bar_pos.y + bar_h), IM_COL32(255, 92, 92, 255), 2.0f);
+            ImGui::Dummy(ImVec2(bar_w, bar_h + 4.0f));
+        }
+        ImGui::End();
+
+        // --- Audio Mixer & Reverb Panel ---
+        if (ImGui::Begin("Audio Mixer & Reverb")) {
+            static constexpr const char* kBusNames[6] = {
+                "Master", "Music", "SFX", "Ambience", "UI", "Voice"
+            };
+            static constexpr const char* kPresetNames[5] = {
+                "Dry", "Forest", "Cathedral", "Cave", "Crypt"
+            };
+
+            if (ImGui::Combo("Reverb Preset", &panels->reverb_preset_idx, kPresetNames, 5)) {
+                panels->reverb_params = audio::ReverbParams::from_preset(
+                    static_cast<audio::ReverbPreset>(std::clamp(panels->reverb_preset_idx, 0, 4)));
+            }
+            ImGui::SliderFloat("Room Size", &panels->reverb_params.room_size, 0.0f, 0.99f);
+            ImGui::SliderFloat("Damping", &panels->reverb_params.damping, 0.0f, 1.0f);
+            ImGui::SliderFloat("Wet", &panels->reverb_params.wet, 0.0f, 1.0f);
+            ImGui::SliderFloat("Dry", &panels->reverb_params.dry, 0.0f, 1.0f);
+            ImGui::Separator();
+
+            for (std::size_t i = 0u; i < 6u; ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::Text("%-8s", kBusNames[i]);
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(100.0f);
+                ImGui::SliderFloat("##gain", &panels->bus_gain[i], 0.0f, 1.5f, "%.2f");
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(70.0f);
+                ImGui::SliderFloat("##rev", &panels->bus_reverb_send[i], 0.0f, 1.0f, "R %.2f");
+                ImGui::SameLine();
+                ImGui::Checkbox("M", &panels->bus_mute[i]);
+                ImGui::SameLine();
+                ImGui::Checkbox("S", &panels->bus_solo[i]);
+                ImGui::SameLine();
+                ImGui::ProgressBar(std::clamp(panels->bus_peak[i], 0.0f, 1.0f), ImVec2(60.0f, 0.0f), "");
+                ImGui::PopID();
+            }
+        }
+        ImGui::End();
+    }
 }
 #endif
 

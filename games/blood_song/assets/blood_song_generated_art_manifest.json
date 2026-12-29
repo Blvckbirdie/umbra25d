@@ -1,0 +1,52 @@
+{
+  "project": "Blood Song",
+  "generator": "generate_image",
+  "review_status": "candidata_para_revisao",
+  "assets": [
+    {
+      "file": "blood_song_title_keyart.png",
+      "size": [
+        1280,
+        720
+      ],
+      "role": "title_screen_backdrop"
+    },
+    {
+      "file": "blood_song_crypt_arena.png",
+      "size": [
+        1280,
+        720
+      ],
+      "role": "boss_stage10_arena_backdrop",
+      "normal_map": "blood_song_crypt_arena_normal.png"
+    },
+    {
+      "file": "blood_song_forest_arena.png",
+      "size": [
+        1280,
+        720
+      ],
+      "role": "stages_1_to_9_forest_swamp_backdrop",
+      "normal_map": "blood_song_forest_arena_normal.png"
+    },
+    {
+      "file": "alaric_painted_atlas.png",
+      "size": [
+        2048,
+        1024
+      ],
+      "role": "player_alaric_8_pose_defringed_atlas",
+      "normal_map": "alaric_painted_atlas_normal.png",
+      "meta": "alaric_painted_atlas.json"
+    },
+    {
+      "file": "blood_song_vfx_sheet.png",
+      "size": [
+        1024,
+        1024
+      ],
+      "role": "combat_vfx_atlas_rgba",
+      "meta": "blood_song_vfx_sheet.json"
+    }
+  ]
+}

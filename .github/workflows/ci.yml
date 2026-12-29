@@ -296,3 +296,137 @@ jobs:
           .\build\win-release\umbra_game.exe --headless --room=2 --frames=30 --backend=headless --out-frame=build\win_game.ppm --out-wav=build\win_game.wav
           .\build\win-release\umbra_descent.exe --headless --phase=151 --frames=30 --backend=cpu --out-frame=build\win_descent_151.ppm
           Get-Item build\win_game.ppm, build\win_game.wav, build\win_descent_151.ppm | Format-Table Name, Length
+
+  package-and-template:
+    name: Package (CPack), Install & Minimal Template
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            g++ cmake ninja-build pkg-config \
+            libvulkan-dev glslang-tools spirv-tools mesa-vulkan-drivers \
+            libglfw3-dev libasound2-dev libvorbis-dev libimgui-dev liblua5.4-dev
+
+      - name: Configure, Build, Install & CPack
+        run: |
+          cmake --preset release
+          cmake --build --preset release --target umbra_engine umbra_editor umbra_editor_gui umbra_upgrade_tests
+          ./build/release/umbra_upgrade_tests
+          cmake --install build/release --prefix build/stage
+          cpack --config build/release/CPackConfig.cmake -B build/pkg
+          ls -lh build/pkg
+
+      - name: Build & Run Minimal Game Template
+        run: |
+          cmake -S templates/minimal_game -B build/tpl -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/stage"
+          cmake --build build/tpl
+          (cd templates/minimal_game && "$OLDPWD/build/tpl/minimal_game")
+
+  shader-cross-validation:
+    name: Cross-Target Shader Validation (SPIRV-Cross MSL/HLSL)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install glslang, spirv-tools & spirv-cross
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            cmake ninja-build g++ glslang-tools spirv-tools spirv-cross
+
+      - name: Compile SPIR-V & Validate MSL (macOS/iOS) + HLSL (SM 5.0/6.0)
+        run: |
+          cmake -S . -B build/shaders -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DUMBRA_BUILD_TESTS=OFF -DUMBRA_BUILD_BENCHMARKS=OFF \
+            -DUMBRA_BUILD_SANDBOX=OFF -DUMBRA_BUILD_BAKER=OFF \
+            -DUMBRA_BUILD_GAME=OFF -DUMBRA_WITH_EDITOR=OFF
+          cmake --build build/shaders --target umbra_shaders
+          ./scripts/validate_cross_shaders.sh build/shaders/shaders
+
+  build-android-arm64:
+    name: Cross-Compile Android (NDK r27c arm64-v8a + Vulkan)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Ninja, glslang & spirv-tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            cmake ninja-build ccache glslang-tools spirv-tools
+
+      - name: Install Android NDK r27c
+        run: |
+          NDK_VER="27.2.12479018"
+          if [ ! -d "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/ndk/${NDK_VER}" ]; then
+            SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+            yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+            "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${NDK_VER}"
+            echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/${NDK_VER}" >> "$GITHUB_ENV"
+          else
+            echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/ndk/${NDK_VER}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configure & Build umbra_engine (arm64-v8a, android-28)
+        run: |
+          cmake -S . -B build/android-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/toolchains/android-arm64.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUMBRA_TARGET_ANDROID=ON \
+            -DUMBRA_BUILD_TESTS=OFF -DUMBRA_BUILD_BENCHMARKS=OFF \
+            -DUMBRA_BUILD_SANDBOX=OFF -DUMBRA_BUILD_BAKER=OFF \
+            -DUMBRA_ENABLE_SDL_GPU=OFF -DUMBRA_ENABLE_OGG=OFF \
+            -DUMBRA_ENABLE_IMGUI=OFF -DUMBRA_ENABLE_LUA=OFF
+          cmake --build build/android-arm64 --target umbra_engine --parallel
+          ls -lh build/android-arm64/libumbra_engine.a
+
+      - name: Configure & Build Android Native Bridge (.so)
+        run: |
+          cmake -S platform/android -B build/android-bridge -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/toolchains/android-arm64.cmake" \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/android-bridge --parallel
+          file build/android-bridge/libumbra_blood_song_android.so
+
+  build-ios-xcode:
+    name: Build iOS arm64 (Xcode / iPhoneOS SDK, unsigned)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode & iPhoneOS SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Configure & Build umbra_engine for iOS arm64 (no signing)
+        run: |
+          cmake -S . -B build/ios-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/toolchains/ios-arm64.cmake" \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUMBRA_TARGET_IOS=ON \
+            -DUMBRA_COMPILE_SHADERS=OFF \
+            -DUMBRA_BUILD_TESTS=OFF -DUMBRA_BUILD_BENCHMARKS=OFF \
+            -DUMBRA_BUILD_SANDBOX=OFF -DUMBRA_BUILD_BAKER=OFF \
+            -DUMBRA_BUILD_GAME=OFF \
+            -DUMBRA_ENABLE_SDL_GPU=OFF -DUMBRA_ENABLE_OGG=OFF \
+            -DUMBRA_ENABLE_IMGUI=OFF -DUMBRA_ENABLE_LUA=OFF
+          cmake --build build/ios-arm64 --target umbra_engine --parallel
+          lipo -info build/ios-arm64/libumbra_engine.a
+
+      - name: Compile-check IosBridge.mm against iPhoneOS SDK
+        run: |
+          IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          clang++ -std=c++23 -arch arm64 -isysroot "${IOS_SDK}" \
+            -mios-version-min=15.0 -fobjc-arc -Iinclude \
+            -c platform/ios/IosBridge.mm -o build/ios-arm64/IosBridge.o
+          ls -lh build/ios-arm64/IosBridge.o

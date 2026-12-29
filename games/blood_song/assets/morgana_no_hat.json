@@ -1,0 +1,12 @@
+{
+  "id": "morgana",
+  "status": "proposta_vertical",
+  "no_hat": true,
+  "silhouette_note": "no_hat_enforced",
+  "width": 257,
+  "height": 512,
+  "pivot": [
+    0.5,
+    1.0
+  ]
+}

@@ -1,0 +1,10 @@
+# Umbra25D iOS arm64 CMake toolchain scaffold (requires macOS + Xcode SDK)
+set(CMAKE_SYSTEM_NAME iOS)
+set(CMAKE_OSX_ARCHITECTURES arm64)
+set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0")
+
+set(UMBRA_ENABLE_GLFW OFF CACHE BOOL "" FORCE)
+set(UMBRA_ENABLE_ALSA OFF CACHE BOOL "" FORCE)
+set(UMBRA_ENABLE_VULKAN OFF CACHE BOOL "" FORCE)
+set(UMBRA_WITH_EDITOR OFF CACHE BOOL "" FORCE)
+# Metal rendering requires SDL3_GPU (MSL) or native Metal backend on macOS/Xcode.

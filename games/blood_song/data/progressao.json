@@ -1,0 +1,118 @@
+{
+  "registros": [
+    {
+      "dano_mult": 1.0,
+      "fase": 10,
+      "hp_max_heroi": 100.0,
+      "pocao_cura_menor_hp": 35.0,
+      "pocoes_minimas_chefao": 2
+    },
+    {
+      "dano_mult": 1.12,
+      "fase": 20,
+      "hp_max_heroi": 108.0,
+      "pocao_cura_menor_hp": 38.0,
+      "pocoes_minimas_chefao": 2
+    },
+    {
+      "dano_mult": 1.25,
+      "fase": 30,
+      "hp_max_heroi": 118.0,
+      "pocao_cura_menor_hp": 41.0,
+      "pocoes_minimas_chefao": 2
+    },
+    {
+      "dano_mult": 1.4,
+      "fase": 40,
+      "hp_max_heroi": 128.0,
+      "pocao_cura_menor_hp": 45.0,
+      "pocoes_minimas_chefao": 2
+    },
+    {
+      "dano_mult": 1.55,
+      "fase": 50,
+      "hp_max_heroi": 140.0,
+      "pocao_cura_menor_hp": 49.0,
+      "pocoes_minimas_chefao": 2
+    },
+    {
+      "dano_mult": 1.72,
+      "fase": 60,
+      "hp_max_heroi": 152.0,
+      "pocao_cura_menor_hp": 53.0,
+      "pocoes_minimas_chefao": 2
+    },
+    {
+      "dano_mult": 1.9,
+      "fase": 70,
+      "hp_max_heroi": 165.0,
+      "pocao_cura_menor_hp": 58.0,
+      "pocoes_minimas_chefao": 2
+    },
+    {
+      "dano_mult": 2.08,
+      "fase": 80,
+      "hp_max_heroi": 178.0,
+      "pocao_cura_menor_hp": 62.0,
+      "pocoes_minimas_chefao": 2
+    },
+    {
+      "dano_mult": 2.28,
+      "fase": 90,
+      "hp_max_heroi": 192.0,
+      "pocao_cura_menor_hp": 67.0,
+      "pocoes_minimas_chefao": 2
+    },
+    {
+      "dano_mult": 2.5,
+      "fase": 100,
+      "hp_max_heroi": 205.0,
+      "pocao_cura_menor_hp": 72.0,
+      "pocoes_minimas_chefao": 2
+    },
+    {
+      "dano_mult": 2.68,
+      "fase": 110,
+      "hp_max_heroi": 215.0,
+      "pocao_cura_menor_hp": 75.0,
+      "pocoes_minimas_chefao": 2
+    },
+    {
+      "dano_mult": 2.88,
+      "fase": 120,
+      "hp_max_heroi": 228.0,
+      "pocao_cura_menor_hp": 80.0,
+      "pocoes_minimas_chefao": 2
+    },
+    {
+      "dano_mult": 3.08,
+      "fase": 130,
+      "hp_max_heroi": 240.0,
+      "pocao_cura_menor_hp": 84.0,
+      "pocoes_minimas_chefao": 3
+    },
+    {
+      "dano_mult": 3.28,
+      "fase": 140,
+      "hp_max_heroi": 248.0,
+      "pocao_cura_menor_hp": 87.0,
+      "pocoes_minimas_chefao": 3
+    },
+    {
+      "dano_mult": 3.5,
+      "fase": 150,
+      "hp_max_heroi": 255.0,
+      "pocao_cura_menor_hp": 89.0,
+      "pocoes_minimas_chefao": 3
+    },
+    {
+      "dano_mult": 3.65,
+      "fase": 151,
+      "hp_max_heroi": 260.0,
+      "pocao_cura_menor_hp": 91.0,
+      "pocoes_minimas_chefao": 3
+    }
+  ],
+  "schema_version": 1,
+  "tabela": "progressao"
+}

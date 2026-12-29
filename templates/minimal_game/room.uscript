@@ -1,0 +1,4 @@
+on on_enter_room
+  set kills = 0
+  banner "Umbra Minimal Room"
+end

@@ -579,4 +579,160 @@ WavClip ProceduralSfxFactory::create_warden_slam(uint32_t sr) {
     return clip;
 }
 
+WavClip ProceduralSfxFactory::create_hurt_thud(uint32_t sr) {
+    const uint32_t rate = sanitize_sr(sr);
+    const float duration = 0.22f;
+    const auto count = static_cast<std::size_t>(std::lround(static_cast<float>(rate) * duration));
+    const float inv_sr = 1.0f / static_cast<float>(rate);
+
+    WavClip clip{rate, 1u, std::vector<float>(count, 0.0f)};
+    uint32_t rng = 0x91E377B9u;
+    float body_phase = 0.0f;
+    float lp = 0.0f;
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const float t = static_cast<float>(i) * inv_sr;
+        const float freq = 62.0f + 148.0f * std::exp(-t * 24.0f);
+        body_phase += freq * inv_sr;
+        const float thud_env = umbra::math::saturate(t / 0.002f) * std::exp(-t * 15.0f);
+        const float body = std::sin(umbra::math::kTwoPi * body_phase) * thud_env;
+
+        const float noise = next_noise(rng);
+        lp += 0.26f * (noise - lp);
+        const float plate_env = std::exp(-t * 28.0f);
+        const float grit =
+            0.35f * std::sin(umbra::math::kTwoPi * (290.0f - 95.0f * (t / duration)) * t) +
+            0.20f * std::sin(umbra::math::kTwoPi * 440.0f * t);
+        clip.samples[i] = std::tanh((body * 0.92f + (lp * 0.60f + grit * 0.35f) * plate_env) * 1.3f);
+    }
+
+    normalize_and_fade_tail(clip.samples, 0.88f, rate / 150u);
+    return clip;
+}
+
+WavClip ProceduralSfxFactory::create_potion_gulp(uint32_t sr) {
+    const uint32_t rate = sanitize_sr(sr);
+    const float duration = 0.42f;
+    const auto count = static_cast<std::size_t>(std::lround(static_cast<float>(rate) * duration));
+    const float inv_sr = 1.0f / static_cast<float>(rate);
+
+    WavClip clip{rate, 1u, std::vector<float>(count, 0.0f)};
+    constexpr std::array<float, 3> kRiseFreq = {392.00f, 523.25f, 659.25f};
+    constexpr std::array<float, 3> kRiseDelay = {0.00f, 0.08f, 0.16f};
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const float t = static_cast<float>(i) * inv_sr;
+        float out = 0.0f;
+        // Soft bubbling harmonic drops
+        for (std::size_t k = 0; k < kRiseFreq.size(); ++k) {
+            const float lt = t - kRiseDelay[k];
+            if (lt < 0.0f) continue;
+            const float f = kRiseFreq[k] * (1.0f + 0.18f * std::min(1.0f, lt / 0.12f));
+            const float env = umbra::math::saturate(lt / 0.010f) * std::exp(-lt * 10.5f);
+            out += (0.72f * std::sin(umbra::math::kTwoPi * f * lt) +
+                    0.28f * std::sin(umbra::math::kTwoPi * f * 2.0f * lt)) * env * 0.42f;
+        }
+        // Subtle luminous healing shimmer
+        const float heal_env = umbra::math::saturate((t - 0.14f) / 0.04f) * std::exp(-std::max(0.0f, t - 0.14f) * 6.5f);
+        out += 0.24f * std::sin(umbra::math::kTwoPi * 1046.50f * t) * heal_env;
+        clip.samples[i] = out;
+    }
+
+    normalize_and_fade_tail(clip.samples, 0.84f, rate / 100u);
+    return clip;
+}
+
+WavClip ProceduralSfxFactory::create_room_clear_fanfare(uint32_t sr) {
+    const uint32_t rate = sanitize_sr(sr);
+    const float duration = 0.72f;
+    const auto count = static_cast<std::size_t>(std::lround(static_cast<float>(rate) * duration));
+    const float inv_sr = 1.0f / static_cast<float>(rate);
+
+    // Gothic resolution cadence: D4 -> F#4 -> A4 -> D5
+    constexpr std::array<float, 4> kNotes = {293.66f, 369.99f, 440.00f, 587.33f};
+    constexpr std::array<float, 4> kStarts = {0.00f, 0.09f, 0.18f, 0.27f};
+
+    WavClip clip{rate, 1u, std::vector<float>(count, 0.0f)};
+    for (std::size_t i = 0; i < count; ++i) {
+        const float t = static_cast<float>(i) * inv_sr;
+        float s = 0.0f;
+        for (std::size_t k = 0; k < kNotes.size(); ++k) {
+            const float lt = t - kStarts[k];
+            if (lt < 0.0f) continue;
+            const float att = umbra::math::saturate(lt / 0.008f);
+            const float dec = std::exp(-lt * (k == 3u ? 4.2f : 6.0f));
+            const float env = att * dec;
+            const float f = kNotes[k];
+            s += (0.60f * std::sin(umbra::math::kTwoPi * f * lt) +
+                  0.26f * std::sin(umbra::math::kTwoPi * f * 2.0f * lt) +
+                  0.14f * std::sin(umbra::math::kTwoPi * f * 3.0f * lt) * std::exp(-lt * 10.0f)) * env * 0.34f;
+        }
+        clip.samples[i] = std::tanh(s * 1.15f);
+    }
+
+    normalize_and_fade_tail(clip.samples, 0.86f, rate / 60u);
+    return clip;
+}
+
+WavClip ProceduralSfxFactory::create_level_up_chord(uint32_t sr) {
+    const uint32_t rate = sanitize_sr(sr);
+    const float duration = 0.90f;
+    const auto count = static_cast<std::size_t>(std::lround(static_cast<float>(rate) * duration));
+    const float inv_sr = 1.0f / static_cast<float>(rate);
+
+    // Ascending cathedral organ + bell chord (D4, A4, D5, F#5, A5)
+    constexpr std::array<float, 5> kChord = {293.66f, 440.00f, 587.33f, 739.99f, 880.00f};
+    constexpr std::array<float, 5> kDelay = {0.00f, 0.06f, 0.12f, 0.18f, 0.24f};
+
+    WavClip clip{rate, 1u, std::vector<float>(count, 0.0f)};
+    for (std::size_t i = 0; i < count; ++i) {
+        const float t = static_cast<float>(i) * inv_sr;
+        float s = 0.0f;
+        for (std::size_t k = 0; k < kChord.size(); ++k) {
+            const float lt = t - kDelay[k];
+            if (lt < 0.0f) continue;
+            const float att = umbra::math::saturate(lt / 0.015f);
+            const float env = att * std::exp(-lt * 3.2f) * (0.90f + 0.10f * std::sin(umbra::math::kTwoPi * 5.2f * lt));
+            const float f = kChord[k];
+            const float fm = 0.12f * std::exp(-lt * 10.0f) * std::sin(umbra::math::kTwoPi * f * 2.0f * lt);
+            s += (0.58f * std::sin(umbra::math::kTwoPi * f * lt + fm) +
+                  0.26f * std::sin(umbra::math::kTwoPi * f * 2.0f * lt) +
+                  0.16f * std::sin(umbra::math::kTwoPi * f * 3.0f * lt) * std::exp(-lt * 8.0f)) * env * 0.26f;
+        }
+        clip.samples[i] = std::tanh(s * 1.1f);
+    }
+
+    normalize_and_fade_tail(clip.samples, 0.88f, rate / 45u);
+    return clip;
+}
+
+WavClip ProceduralSfxFactory::create_footstep_stone(uint32_t sr) {
+    const uint32_t rate = sanitize_sr(sr);
+    const float duration = 0.075f;
+    const auto count = static_cast<std::size_t>(std::lround(static_cast<float>(rate) * duration));
+    const float inv_sr = 1.0f / static_cast<float>(rate);
+
+    WavClip clip{rate, 1u, std::vector<float>(count, 0.0f)};
+    uint32_t rng = 0x5704E511u;
+    float lp = 0.0f;
+    float hp_prev_in = 0.0f;
+    float hp_prev_out = 0.0f;
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const float t = static_cast<float>(i) * inv_sr;
+        const float noise = next_noise(rng);
+        lp += 0.34f * (noise - lp);
+        const float hp = 0.82f * (hp_prev_out + lp - hp_prev_in);
+        hp_prev_in = lp;
+        hp_prev_out = hp;
+
+        const float tap_env = umbra::math::saturate(t / 0.002f) * std::exp(-t * 62.0f);
+        const float heel = std::sin(umbra::math::kTwoPi * (165.0f - 55.0f * (t / duration)) * t) * std::exp(-t * 48.0f);
+        clip.samples[i] = (hp * 0.65f + heel * 0.55f) * tap_env;
+    }
+
+    normalize_and_fade_tail(clip.samples, 0.72f, rate / 320u);
+    return clip;
+}
+
 } // namespace umbra::audio

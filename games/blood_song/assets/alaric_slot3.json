@@ -1,0 +1,803 @@
+{
+  "version": 1,
+  "clip": "alaric_slot3",
+  "subject": "alaric",
+  "movement": "slot3",
+  "control": "canonical_alaric_v1",
+  "atlas": "games/blood_song/assets/alaric_combat.png",
+  "atlas_size": [
+    1536,
+    1600
+  ],
+  "canvas": [
+    128,
+    160
+  ],
+  "pivot": [
+    0.5,
+    1.0
+  ],
+  "loop": "once",
+  "frames": [
+    {
+      "rect": [
+        0,
+        1280,
+        128,
+        160
+      ],
+      "duration_ticks": 4,
+      "canvas": [
+        128,
+        160
+      ],
+      "events": [],
+      "sockets": {
+        "hand_r": [
+          60.53,
+          45.73
+        ],
+        "sword_tip": [
+          44.79,
+          2.5
+        ],
+        "aura_core": [
+          59.05,
+          87.26
+        ],
+        "head": [
+          54.43,
+          58.63
+        ]
+      },
+      "hurt_regions": [
+        {
+          "id": "head",
+          "rect": [
+            45,
+            49,
+            18,
+            20
+          ],
+          "weak_point": true
+        },
+        {
+          "id": "torso",
+          "rect": [
+            46,
+            69,
+            22,
+            39
+          ],
+          "weak_point": false
+        },
+        {
+          "id": "legs",
+          "rect": [
+            48,
+            104,
+            28,
+            48
+          ],
+          "weak_point": false
+        }
+      ]
+    },
+    {
+      "rect": [
+        128,
+        1280,
+        128,
+        160
+      ],
+      "duration_ticks": 4,
+      "canvas": [
+        128,
+        160
+      ],
+      "events": [],
+      "sockets": {
+        "hand_r": [
+          60.53,
+          45.73
+        ],
+        "sword_tip": [
+          44.79,
+          2.5
+        ],
+        "aura_core": [
+          59.05,
+          87.26
+        ],
+        "head": [
+          54.43,
+          58.63
+        ]
+      },
+      "hurt_regions": [
+        {
+          "id": "head",
+          "rect": [
+            45,
+            49,
+            18,
+            20
+          ],
+          "weak_point": true
+        },
+        {
+          "id": "torso",
+          "rect": [
+            46,
+            69,
+            22,
+            39
+          ],
+          "weak_point": false
+        },
+        {
+          "id": "legs",
+          "rect": [
+            48,
+            104,
+            28,
+            48
+          ],
+          "weak_point": false
+        }
+      ]
+    },
+    {
+      "rect": [
+        256,
+        1280,
+        128,
+        160
+      ],
+      "duration_ticks": 4,
+      "canvas": [
+        128,
+        160
+      ],
+      "events": [
+        {
+          "name": "gather_aura"
+        }
+      ],
+      "sockets": {
+        "hand_r": [
+          64.67,
+          45.95
+        ],
+        "sword_tip": [
+          54.57,
+          1.08
+        ],
+        "aura_core": [
+          59.61,
+          87.17
+        ],
+        "head": [
+          55.94,
+          58.41
+        ]
+      },
+      "hurt_regions": [
+        {
+          "id": "head",
+          "rect": [
+            47,
+            48,
+            18,
+            20
+          ],
+          "weak_point": true
+        },
+        {
+          "id": "torso",
+          "rect": [
+            47,
+            68,
+            22,
+            40
+          ],
+          "weak_point": false
+        },
+        {
+          "id": "legs",
+          "rect": [
+            48,
+            104,
+            28,
+            48
+          ],
+          "weak_point": false
+        }
+      ]
+    },
+    {
+      "rect": [
+        384,
+        1280,
+        128,
+        160
+      ],
+      "duration_ticks": 4,
+      "canvas": [
+        128,
+        160
+      ],
+      "events": [],
+      "sockets": {
+        "hand_r": [
+          76.11,
+          48.53
+        ],
+        "sword_tip": [
+          82.69,
+          3.0
+        ],
+        "aura_core": [
+          61.22,
+          87.02
+        ],
+        "head": [
+          60.3,
+          58.04
+        ]
+      },
+      "hurt_regions": [
+        {
+          "id": "head",
+          "rect": [
+            51,
+            48,
+            18,
+            20
+          ],
+          "weak_point": true
+        },
+        {
+          "id": "torso",
+          "rect": [
+            50,
+            68,
+            22,
+            40
+          ],
+          "weak_point": false
+        },
+        {
+          "id": "legs",
+          "rect": [
+            48,
+            104,
+            28,
+            48
+          ],
+          "weak_point": false
+        }
+      ]
+    },
+    {
+      "rect": [
+        512,
+        1280,
+        128,
+        160
+      ],
+      "duration_ticks": 4,
+      "canvas": [
+        128,
+        160
+      ],
+      "events": [],
+      "sockets": {
+        "hand_r": [
+          86.33,
+          53.74
+        ],
+        "sword_tip": [
+          108.72,
+          13.56
+        ],
+        "aura_core": [
+          62.84,
+          87.02
+        ],
+        "head": [
+          64.68,
+          58.08
+        ]
+      },
+      "hurt_regions": [
+        {
+          "id": "head",
+          "rect": [
+            56,
+            48,
+            18,
+            20
+          ],
+          "weak_point": true
+        },
+        {
+          "id": "torso",
+          "rect": [
+            52,
+            68,
+            22,
+            40
+          ],
+          "weak_point": false
+        },
+        {
+          "id": "legs",
+          "rect": [
+            48,
+            104,
+            28,
+            48
+          ],
+          "weak_point": false
+        }
+      ]
+    },
+    {
+      "rect": [
+        640,
+        1280,
+        128,
+        160
+      ],
+      "duration_ticks": 4,
+      "canvas": [
+        128,
+        160
+      ],
+      "events": [
+        {
+          "name": "release_projectile"
+        }
+      ],
+      "sockets": {
+        "hand_r": [
+          94.67,
+          61.1
+        ],
+        "sword_tip": [
+          127.0,
+          31.56
+        ],
+        "aura_core": [
+          64.45,
+          87.18
+        ],
+        "head": [
+          69.03,
+          58.55
+        ]
+      },
+      "hurt_regions": [
+        {
+          "id": "head",
+          "rect": [
+            60,
+            49,
+            18,
+            20
+          ],
+          "weak_point": true
+        },
+        {
+          "id": "torso",
+          "rect": [
+            52,
+            68,
+            22,
+            40
+          ],
+          "weak_point": false
+        },
+        {
+          "id": "legs",
+          "rect": [
+            48,
+            104,
+            28,
+            48
+          ],
+          "weak_point": false
+        }
+      ]
+    },
+    {
+      "rect": [
+        768,
+        1280,
+        128,
+        160
+      ],
+      "duration_ticks": 4,
+      "canvas": [
+        128,
+        160
+      ],
+      "events": [],
+      "sockets": {
+        "hand_r": [
+          100.63,
+          69.99
+        ],
+        "sword_tip": [
+          127.0,
+          54.98
+        ],
+        "aura_core": [
+          66.03,
+          87.49
+        ],
+        "head": [
+          73.32,
+          59.42
+        ]
+      },
+      "hurt_regions": [
+        {
+          "id": "head",
+          "rect": [
+            64,
+            49,
+            18,
+            20
+          ],
+          "weak_point": true
+        },
+        {
+          "id": "torso",
+          "rect": [
+            52,
+            69,
+            22,
+            39
+          ],
+          "weak_point": false
+        },
+        {
+          "id": "legs",
+          "rect": [
+            48,
+            104,
+            28,
+            48
+          ],
+          "weak_point": false
+        }
+      ]
+    },
+    {
+      "rect": [
+        896,
+        1280,
+        128,
+        160
+      ],
+      "duration_ticks": 4,
+      "canvas": [
+        128,
+        160
+      ],
+      "events": [],
+      "sockets": {
+        "hand_r": [
+          103.93,
+          79.62
+        ],
+        "sword_tip": [
+          127.0,
+          81.12
+        ],
+        "aura_core": [
+          67.59,
+          87.94
+        ],
+        "head": [
+          77.51,
+          60.7
+        ]
+      },
+      "hurt_regions": [
+        {
+          "id": "head",
+          "rect": [
+            69,
+            51,
+            18,
+            20
+          ],
+          "weak_point": true
+        },
+        {
+          "id": "torso",
+          "rect": [
+            52,
+            70,
+            22,
+            38
+          ],
+          "weak_point": false
+        },
+        {
+          "id": "legs",
+          "rect": [
+            48,
+            104,
+            28,
+            48
+          ],
+          "weak_point": false
+        }
+      ]
+    },
+    {
+      "rect": [
+        1024,
+        1280,
+        128,
+        160
+      ],
+      "duration_ticks": 4,
+      "canvas": [
+        128,
+        160
+      ],
+      "events": [],
+      "sockets": {
+        "hand_r": [
+          104.19,
+          81.09
+        ],
+        "sword_tip": [
+          127.0,
+          85.1
+        ],
+        "aura_core": [
+          67.81,
+          88.03
+        ],
+        "head": [
+          78.12,
+          60.92
+        ]
+      },
+      "hurt_regions": [
+        {
+          "id": "head",
+          "rect": [
+            69,
+            51,
+            18,
+            20
+          ],
+          "weak_point": true
+        },
+        {
+          "id": "torso",
+          "rect": [
+            52,
+            70,
+            22,
+            38
+          ],
+          "weak_point": false
+        },
+        {
+          "id": "legs",
+          "rect": [
+            48,
+            104,
+            28,
+            48
+          ],
+          "weak_point": false
+        }
+      ]
+    },
+    {
+      "rect": [
+        1152,
+        1280,
+        128,
+        160
+      ],
+      "duration_ticks": 4,
+      "canvas": [
+        128,
+        160
+      ],
+      "events": [],
+      "sockets": {
+        "hand_r": [
+          104.19,
+          81.09
+        ],
+        "sword_tip": [
+          127.0,
+          85.1
+        ],
+        "aura_core": [
+          67.81,
+          88.03
+        ],
+        "head": [
+          78.12,
+          60.92
+        ]
+      },
+      "hurt_regions": [
+        {
+          "id": "head",
+          "rect": [
+            69,
+            51,
+            18,
+            20
+          ],
+          "weak_point": true
+        },
+        {
+          "id": "torso",
+          "rect": [
+            52,
+            70,
+            22,
+            38
+          ],
+          "weak_point": false
+        },
+        {
+          "id": "legs",
+          "rect": [
+            48,
+            104,
+            28,
+            48
+          ],
+          "weak_point": false
+        }
+      ]
+    },
+    {
+      "rect": [
+        1280,
+        1280,
+        128,
+        160
+      ],
+      "duration_ticks": 4,
+      "canvas": [
+        128,
+        160
+      ],
+      "events": [
+        {
+          "name": "recover"
+        }
+      ],
+      "sockets": {
+        "hand_r": [
+          104.19,
+          81.09
+        ],
+        "sword_tip": [
+          127.0,
+          85.1
+        ],
+        "aura_core": [
+          67.81,
+          88.03
+        ],
+        "head": [
+          78.12,
+          60.92
+        ]
+      },
+      "hurt_regions": [
+        {
+          "id": "head",
+          "rect": [
+            69,
+            51,
+            18,
+            20
+          ],
+          "weak_point": true
+        },
+        {
+          "id": "torso",
+          "rect": [
+            52,
+            70,
+            22,
+            38
+          ],
+          "weak_point": false
+        },
+        {
+          "id": "legs",
+          "rect": [
+            48,
+            104,
+            28,
+            48
+          ],
+          "weak_point": false
+        }
+      ]
+    },
+    {
+      "rect": [
+        1408,
+        1280,
+        128,
+        160
+      ],
+      "duration_ticks": 4,
+      "canvas": [
+        128,
+        160
+      ],
+      "events": [],
+      "sockets": {
+        "hand_r": [
+          104.19,
+          81.09
+        ],
+        "sword_tip": [
+          127.0,
+          85.1
+        ],
+        "aura_core": [
+          67.81,
+          88.03
+        ],
+        "head": [
+          78.12,
+          60.92
+        ]
+      },
+      "hurt_regions": [
+        {
+          "id": "head",
+          "rect": [
+            69,
+            51,
+            18,
+            20
+          ],
+          "weak_point": true
+        },
+        {
+          "id": "torso",
+          "rect": [
+            52,
+            70,
+            22,
+            38
+          ],
+          "weak_point": false
+        },
+        {
+          "id": "legs",
+          "rect": [
+            48,
+            104,
+            28,
+            48
+          ],
+          "weak_point": false
+        }
+      ]
+    }
+  ]
+}

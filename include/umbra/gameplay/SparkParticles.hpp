@@ -11,6 +11,8 @@ namespace umbra::gameplay {
 
 class SparkParticlePool {
 public:
+    static constexpr std::uint32_t kMaxSparksPerBurst = 40u;
+
     explicit SparkParticlePool(std::uint32_t capacity = 512u);
 
     void emit_burst(

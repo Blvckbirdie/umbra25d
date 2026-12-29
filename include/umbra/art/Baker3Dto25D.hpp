@@ -1,6 +1,7 @@
 #pragma once
 
 #include "umbra/art/Art25D.hpp"
+#include "umbra/art/ProceduralAssets.hpp"
 #include "umbra/art/SkinnedAnimator.hpp"
 #include "umbra/assets/GltfModel.hpp"
 #include "umbra/math/Math.hpp"
@@ -57,6 +58,17 @@ public:
     [[nodiscard]] static bool export_sheet_channels_ppm(
         const BakedSpriteSheet25D& sheet,
         const std::string& out_prefix);
+
+    /// Rasterizes a ProceduralMesh25D using a tileable PbrTextureSet (albedo/normal/roughness/metallic/AO)
+    /// and HdriSkyMap IBL directly into a MultiLayerSprite25D.
+    [[nodiscard]] static MultiLayerSprite25D bake_procedural_mesh(
+        const ProceduralMesh25D& mesh,
+        const PbrTextureSet& pbr,
+        const HdriSkyMap& hdri,
+        uint32_t out_width = 160u,
+        uint32_t out_height = 160u,
+        float yaw_degrees = 18.0f,
+        float pitch_degrees = -8.0f);
 };
 
 } // namespace umbra::art

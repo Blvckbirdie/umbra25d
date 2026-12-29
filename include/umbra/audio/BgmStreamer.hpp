@@ -43,6 +43,14 @@ public:
         uint32_t sample_rate = 48000,
         float crossfade_sec = 0.0f);
 
+    void load_procedural_forest_bgm(
+        uint32_t sample_rate = 48000,
+        float crossfade_sec = 0.0f);
+
+    void load_procedural_boss_bgm(
+        uint32_t sample_rate = 48000,
+        float crossfade_sec = 0.0f);
+
     [[nodiscard]] std::expected<void, std::string> crossfade_to_track(
         const std::string& path,
         float crossfade_sec = 1.25f);
@@ -54,6 +62,14 @@ public:
         float crossfade_sec = 1.25f);
 
     void crossfade_to_procedural_cathedral(
+        float crossfade_sec = 1.25f,
+        uint32_t sample_rate = 48000);
+
+    void crossfade_to_procedural_forest(
+        float crossfade_sec = 1.25f,
+        uint32_t sample_rate = 48000);
+
+    void crossfade_to_procedural_boss(
         float crossfade_sec = 1.25f,
         uint32_t sample_rate = 48000);
 

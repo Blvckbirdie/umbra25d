@@ -16,6 +16,8 @@ option(UMBRA_BUILD_SANDBOX "Build Umbra25D sandbox application" ON)
 option(UMBRA_BUILD_BAKER "Build Umbra25D 3D-to-2.5D baker CLI" ON)
 option(UMBRA_BUILD_GAME "Build Umbra25D playable game executable" ON)
 option(UMBRA_WITH_EDITOR "Build isolated umbra_editor library and CLI" ON)
+option(UMBRA_TARGET_ANDROID "Enable Android NDK bridge (ANativeWindow + Vulkan 1.3 + AAudio + touch)" OFF)
+option(UMBRA_TARGET_IOS "Enable iOS bridge (MoltenVK/CAMetalLayer + CoreAudio + UIKit touch)" OFF)
 
 include(CompilerOptions)
 include(Sanitizers)
@@ -28,26 +30,40 @@ find_package(Threads REQUIRED)
 add_library(umbra_engine STATIC
   src/jobs/JobSystem.cpp
   src/profiler/Profiler.cpp
+  src/profiler/DebugTools.cpp
   src/physics/Physics2D.cpp
+  src/physics/LevelMechanics.cpp
   src/audio/Audio2D.cpp
+  src/audio/AudioMixerGraph.cpp
   src/audio/WavLoader.cpp
   src/audio/AudioDevice.cpp
   src/audio/BgmStreamer.cpp
   src/platform/Window.cpp
+  src/platform/PlatformTarget.cpp
+  src/platform/PlatformContractHarness.cpp
   src/art/Art25D.cpp
   src/art/Flipbook.cpp
+  src/art/Animation2D.cpp
+  src/art/ProceduralAssets.cpp
   src/art/SkinnedAnimator.cpp
   src/art/Baker3Dto25D.cpp
   src/assets/GltfLoader.cpp
   src/assets/PngCodec.cpp
+  src/assets/AssetPipeline.cpp
   src/scene/SceneSerializer.cpp
+  src/scene/BakedScenePackage.cpp
   src/scene/TiledLoader.cpp
+  src/navigation/GridPathfinder2D.cpp
   src/combat/Combat2D.cpp
   src/gameplay/EnemyAI.cpp
   src/gameplay/Camera25D.cpp
   src/gameplay/SparkParticles.cpp
+  src/vfx/VfxSystem.cpp
+  src/vfx/GpuParticleSimulator.cpp
+  src/vfx/AmbientGpuParticles.cpp
   src/game/GameSystems.cpp
   src/scripting/ScriptHost.cpp
+  src/scripting/ScriptVm.cpp
   src/input/SemanticInput.cpp
   src/ui/Localization.cpp
   src/ui/BitmapFont.cpp
@@ -67,6 +83,7 @@ add_library(umbra::engine ALIAS umbra_engine)
 target_include_directories(umbra_engine
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
 )
 
 target_compile_definitions(umbra_engine
@@ -91,6 +108,20 @@ target_link_libraries(umbra_engine
 
 if(UNIX AND CMAKE_DL_LIBS)
   target_link_libraries(umbra_engine PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+if(UMBRA_TARGET_ANDROID OR ANDROID)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/platform/android/AndroidBridge.cpp")
+    target_sources(umbra_engine PRIVATE platform/android/AndroidBridge.cpp)
+    target_compile_definitions(umbra_engine PUBLIC UMBRA_PLATFORM_ANDROID=1)
+  endif()
+endif()
+
+if(UMBRA_TARGET_IOS OR IOS)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/platform/ios/IosBridge.mm")
+    target_sources(umbra_engine PRIVATE platform/ios/IosBridge.mm)
+    target_compile_definitions(umbra_engine PUBLIC UMBRA_PLATFORM_IOS=1)
+  endif()
 endif()
 
 # Offline Flipbook 2D Converter (PNG sheet / preview GIF -> atlas + sidecar; never linked into game runtime)
@@ -128,11 +159,12 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/modules/sample_game_module/SampleModule.c
   )
 endif()
 
-# Isolated Editor library & CLI (excluded from final runtime when UMBRA_WITH_EDITOR=OFF)
+# Isolated Editor library, CLI & interactive visual GUI (excluded when UMBRA_WITH_EDITOR=OFF)
 if(UMBRA_WITH_EDITOR)
   add_library(umbra_editor STATIC
     src/editor/EditorDocument.cpp
     src/editor/EditorOverlay.cpp
+    src/editor/EditorApp.cpp
   )
   add_library(umbra::editor ALIAS umbra_editor)
 
@@ -147,6 +179,11 @@ if(UMBRA_WITH_EDITOR)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/editor/main.cpp")
     add_executable(umbra_editor_cli apps/editor/main.cpp)
     target_link_libraries(umbra_editor_cli PRIVATE umbra::editor)
+  endif()
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/editor_gui/main.cpp")
+    add_executable(umbra_editor_gui apps/editor_gui/main.cpp)
+    target_link_libraries(umbra_editor_gui PRIVATE umbra::editor)
   endif()
 endif()
 
@@ -170,6 +207,19 @@ if(UMBRA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_main.cpp
     target_compile_definitions(umbra_tests PRIVATE UMBRA_SAMPLE_MODULE_PATH="$<TARGET_FILE:umbra_sample_module>")
   endif()
   add_test(NAME umbra_tests COMMAND umbra_tests)
+endif()
+
+if(UMBRA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/upgrade_tests.cpp")
+  add_executable(umbra_upgrade_tests tests/upgrade_tests.cpp)
+  target_link_libraries(umbra_upgrade_tests PRIVATE umbra::engine)
+  if(TARGET umbra_editor)
+    target_link_libraries(umbra_upgrade_tests PRIVATE umbra::editor)
+    target_compile_definitions(umbra_upgrade_tests PRIVATE UMBRA_HAS_EDITOR=1)
+  else()
+    target_compile_definitions(umbra_upgrade_tests PRIVATE UMBRA_HAS_EDITOR=0)
+  endif()
+  target_compile_definitions(umbra_upgrade_tests PRIVATE UMBRA_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+  add_test(NAME umbra_upgrade_tests COMMAND umbra_upgrade_tests)
 endif()
 
 if(UMBRA_BUILD_BENCHMARKS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/bench_main.cpp")
@@ -227,6 +277,42 @@ if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/umbra_descent/
   endif()
 endif()
 
+# Game Project: Blood Song (original 2.5D gothic action-RPG at 120 Hz on Umbra25D)
+if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/blood_song/src/CanonicalData.cpp")
+  add_library(blood_song_core STATIC
+    games/blood_song/src/CanonicalData.cpp
+    games/blood_song/src/RpgSystems.cpp
+    games/blood_song/src/GameWorld.cpp
+    games/blood_song/src/AudioEngine.cpp
+    games/blood_song/src/Renderer.cpp
+    games/blood_song/src/DesktopSession.cpp
+  )
+  target_include_directories(blood_song_core
+    PUBLIC
+      "${CMAKE_CURRENT_SOURCE_DIR}/games/blood_song/include"
+  )
+  target_link_libraries(blood_song_core
+    PUBLIC
+      umbra::engine
+    PRIVATE
+      umbra_compiler_options
+      umbra_sanitizers
+  )
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/blood_song/src/main.cpp")
+    add_executable(blood_song games/blood_song/src/main.cpp)
+    target_link_libraries(blood_song PRIVATE blood_song_core)
+  endif()
+
+  if(UMBRA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/blood_song/tests/blood_song_tests.cpp")
+    add_executable(blood_song_tests games/blood_song/tests/blood_song_tests.cpp)
+    target_link_libraries(blood_song_tests PRIVATE blood_song_core)
+    add_test(NAME blood_song_tests COMMAND blood_song_tests)
+  endif()
+endif()
+
+include(Install)
+
 # Configuration summary
 message(STATUS "========================================")
 message(STATUS "Umbra25D ${PROJECT_VERSION} Configuration")
@@ -243,6 +329,7 @@ message(STATUS "  Window GLFW3  : ${UMBRA_HAS_GLFW} (opt=${UMBRA_ENABLE_GLFW})")
 message(STATUS "  Audio ALSA    : ${UMBRA_HAS_ALSA} (opt=${UMBRA_ENABLE_ALSA})")
 message(STATUS "  Audio Ogg     : ${UMBRA_HAS_OGG} (opt=${UMBRA_ENABLE_OGG})")
 message(STATUS "  Editor ImGui  : ${UMBRA_HAS_IMGUI} (opt=${UMBRA_ENABLE_IMGUI})")
+message(STATUS "  Scripting Lua : ${UMBRA_HAS_LUA} (opt=${UMBRA_ENABLE_LUA})")
 message(STATUS "  Shaders SPIRV : ${UMBRA_SHADER_COMPILER_DESC} (count=${UMBRA_SHADER_COUNT}, spirv-val=${UMBRA_SPIRV_VAL_STATUS})")
 message(STATUS "  Editor Tools  : ${UMBRA_WITH_EDITOR}")
 message(STATUS "========================================")

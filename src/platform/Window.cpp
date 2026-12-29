@@ -62,6 +62,14 @@ WindowInputState HeadlessWindow::sample_input() noexcept {
     out.mouse_left_pressed = out.mouse_left_pressed || (curr_mouse_left && !prev_mouse_left_held_);
     prev_mouse_left_held_ = curr_mouse_left;
 
+    const bool curr_move_up = out.move_up_held;
+    out.move_up_pressed = out.move_up_pressed || (curr_move_up && !prev_move_up_held_);
+    prev_move_up_held_ = curr_move_up;
+
+    const bool curr_move_down = out.move_down_held;
+    out.move_down_pressed = out.move_down_pressed || (curr_move_down && !prev_move_down_held_);
+    prev_move_down_held_ = curr_move_down;
+
     // Consume one-shot pulse edges so subsequent samples without re-injection do not duplicate events.
     injected_input_.character.jump_pressed = false;
     injected_input_.character.jump_released = false;
@@ -73,6 +81,15 @@ WindowInputState HeadlessWindow::sample_input() noexcept {
     injected_input_.toggle_debug_pressed = false;
     injected_input_.mouse_left_pressed = false;
     injected_input_.save_pressed = false;
+    injected_input_.move_up_pressed = false;
+    injected_input_.move_down_pressed = false;
+    injected_input_.slot1_pressed = false;
+    injected_input_.slot2_pressed = false;
+    injected_input_.slot3_pressed = false;
+    injected_input_.slot4_pressed = false;
+    injected_input_.potion_pressed = false;
+    injected_input_.confirm_pressed = false;
+    injected_input_.cancel_pressed = false;
 
     return out;
 }
@@ -188,6 +205,13 @@ public:
         return was_resized;
     }
 
+    [[nodiscard]] bool is_focused() const noexcept override {
+        if (window_ == nullptr) {
+            return true;
+        }
+        return focused_ && (glfwGetWindowAttrib(window_, GLFW_FOCUSED) == GLFW_TRUE);
+    }
+
     [[nodiscard]] WindowInputState sample_input() noexcept override {
         WindowInputState out{};
         if (window_ == nullptr) {
@@ -222,6 +246,16 @@ public:
         bool pause_held = key_down(GLFW_KEY_P);
         const bool debug_held = key_down(GLFW_KEY_F1);
 
+        bool move_up_held = key_down(GLFW_KEY_W) || key_down(GLFW_KEY_UP);
+        bool move_down_held = down_held;
+        bool slot1_held = key_down(GLFW_KEY_1) || key_down(GLFW_KEY_U);
+        bool slot2_held = key_down(GLFW_KEY_2) || key_down(GLFW_KEY_I);
+        bool slot3_held = key_down(GLFW_KEY_3) || key_down(GLFW_KEY_O);
+        bool slot4_held = key_down(GLFW_KEY_4) || key_down(GLFW_KEY_L);
+        bool potion_held = key_down(GLFW_KEY_Q) || key_down(GLFW_KEY_E);
+        bool confirm_held = key_down(GLFW_KEY_ENTER);
+        bool cancel_held = key_down(GLFW_KEY_ESCAPE) || key_down(GLFW_KEY_BACKSPACE);
+
         GLFWgamepadstate gp{};
         if (glfwJoystickIsGamepad(GLFW_JOYSTICK_1) == GLFW_TRUE &&
             glfwGetGamepadState(GLFW_JOYSTICK_1, &gp) == GLFW_TRUE) {
@@ -242,13 +276,23 @@ public:
                         (gp.buttons[GLFW_GAMEPAD_BUTTON_DPAD_DOWN] == GLFW_PRESS) ||
                         (gp.axes[GLFW_GAMEPAD_AXIS_LEFT_Y] > 0.55f);
             attack_held = attack_held ||
-                          (gp.buttons[GLFW_GAMEPAD_BUTTON_X] == GLFW_PRESS) ||
-                          (gp.buttons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] == GLFW_PRESS);
+                          (gp.buttons[GLFW_GAMEPAD_BUTTON_X] == GLFW_PRESS);
             backdash_held = backdash_held ||
-                            (gp.buttons[GLFW_GAMEPAD_BUTTON_B] == GLFW_PRESS) ||
-                            (gp.buttons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] == GLFW_PRESS);
+                            (gp.buttons[GLFW_GAMEPAD_BUTTON_B] == GLFW_PRESS);
             quit_held = quit_held || (gp.buttons[GLFW_GAMEPAD_BUTTON_BACK] == GLFW_PRESS);
             pause_held = pause_held || (gp.buttons[GLFW_GAMEPAD_BUTTON_START] == GLFW_PRESS);
+
+            move_up_held = move_up_held ||
+                           (gp.buttons[GLFW_GAMEPAD_BUTTON_DPAD_UP] == GLFW_PRESS) ||
+                           (gp.axes[GLFW_GAMEPAD_AXIS_LEFT_Y] < -0.55f);
+            move_down_held = down_held;
+            slot1_held = slot1_held || (gp.buttons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] == GLFW_PRESS);
+            slot2_held = slot2_held || (gp.buttons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] == GLFW_PRESS);
+            slot3_held = slot3_held || (gp.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER] > 0.5f);
+            slot4_held = slot4_held || (gp.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] > 0.5f);
+            potion_held = potion_held || (gp.buttons[GLFW_GAMEPAD_BUTTON_Y] == GLFW_PRESS);
+            confirm_held = confirm_held || (gp.buttons[GLFW_GAMEPAD_BUTTON_A] == GLFW_PRESS);
+            cancel_held = cancel_held || (gp.buttons[GLFW_GAMEPAD_BUTTON_B] == GLFW_PRESS);
         }
 
         out.character.move_x = umbra::math::clamp(move_x, -1.0f, 1.0f);
@@ -267,6 +311,19 @@ public:
         out.mouse_left_pressed = mouse_left_held && !prev_.mouse_left;
         out.save_pressed = save_held && !prev_.save;
 
+        out.move_up_held = move_up_held;
+        out.move_up_pressed = move_up_held && !prev_.move_up;
+        out.move_down_held = move_down_held;
+        out.move_down_pressed = move_down_held && !prev_.move_down;
+        out.slot1_pressed = slot1_held && !prev_.slot1;
+        out.slot2_pressed = slot2_held && !prev_.slot2;
+        out.slot3_pressed = slot3_held && !prev_.slot3;
+        out.slot4_pressed = slot4_held && !prev_.slot4;
+        out.potion_pressed = potion_held && !prev_.potion;
+        out.confirm_pressed = confirm_held && !prev_.confirm;
+        out.cancel_pressed = cancel_held && !prev_.cancel;
+        out.focused = is_focused();
+
         prev_.jump = jump_held;
         prev_.attack = attack_held;
         prev_.backdash = backdash_held;
@@ -276,6 +333,15 @@ public:
         prev_.debug = debug_held;
         prev_.mouse_left = mouse_left_held;
         prev_.save = save_held;
+        prev_.move_up = move_up_held;
+        prev_.move_down = move_down_held;
+        prev_.slot1 = slot1_held;
+        prev_.slot2 = slot2_held;
+        prev_.slot3 = slot3_held;
+        prev_.slot4 = slot4_held;
+        prev_.potion = potion_held;
+        prev_.confirm = confirm_held;
+        prev_.cancel = cancel_held;
 
         return out;
     }
@@ -326,6 +392,15 @@ private:
         bool debug = false;
         bool mouse_left = false;
         bool save = false;
+        bool move_up = false;
+        bool move_down = false;
+        bool slot1 = false;
+        bool slot2 = false;
+        bool slot3 = false;
+        bool slot4 = false;
+        bool potion = false;
+        bool confirm = false;
+        bool cancel = false;
     };
 
     explicit GlfwWindow(GLFWwindow* handle) noexcept
@@ -335,9 +410,11 @@ private:
         glfwGetFramebufferSize(window_, &w, &h);
         fb_width_ = w > 0 ? static_cast<std::uint32_t>(w) : 0u;
         fb_height_ = h > 0 ? static_cast<std::uint32_t>(h) : 0u;
+        focused_ = (glfwGetWindowAttrib(window_, GLFW_FOCUSED) == GLFW_TRUE);
 
         glfwSetWindowUserPointer(window_, this);
         glfwSetFramebufferSizeCallback(window_, &GlfwWindow::framebuffer_size_callback);
+        glfwSetWindowFocusCallback(window_, &GlfwWindow::window_focus_callback);
     }
 
     static void framebuffer_size_callback(GLFWwindow* handle, int width, int height) noexcept {
@@ -349,11 +426,19 @@ private:
         }
     }
 
+    static void window_focus_callback(GLFWwindow* handle, int focused) noexcept {
+        auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(handle));
+        if (self != nullptr) {
+            self->focused_ = (focused == GLFW_TRUE);
+        }
+    }
+
     GLFWwindow* window_ = nullptr;
     std::uint32_t fb_width_ = 0u;
     std::uint32_t fb_height_ = 0u;
     bool close_requested_ = false;
     bool resized_ = false;
+    bool focused_ = true;
     PrevButtonState prev_{};
 };
 

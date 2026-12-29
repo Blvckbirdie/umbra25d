@@ -1,0 +1,604 @@
+{
+  "registros": [
+    {
+      "duracao_alvo_max_s": 180,
+      "duracao_alvo_min_s": 180,
+      "estagio": 1,
+      "id": "fase_001",
+      "inimigos_total_esperado": 6,
+      "max_ativos": 3,
+      "nome_exibicao": "O Primeiro Corte",
+      "novidade_golpe": "neutro",
+      "novidade_inimigo_id": "galho_vivo",
+      "numero": 1,
+      "ondas": [
+        {
+          "arena": "clareira_tutorial",
+          "hp_override": 24.0,
+          "inimigo_id": "galho_vivo",
+          "ordem": 1,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_das_raizes",
+          "inimigo_id": "galho_vivo",
+          "ordem": 2,
+          "quantidade": 2
+        },
+        {
+          "arena": "arena_das_raizes",
+          "inimigo_id": "galho_vivo",
+          "ordem": 3,
+          "quantidade": 3
+        }
+      ],
+      "ondas_status": "completo",
+      "recompensa": "pocao de cura menor",
+      "status": "completo"
+    },
+    {
+      "duracao_alvo_max_s": 240,
+      "duracao_alvo_min_s": 180,
+      "estagio": 1,
+      "id": "fase_002",
+      "inimigos_total_esperado": 9,
+      "max_ativos": 4,
+      "nome_exibicao": "Veneno sobre o Brejo",
+      "novidade_golpe": "frente",
+      "novidade_inimigo_id": "sapo_gigante_venenoso",
+      "numero": 2,
+      "ondas": [
+        {
+          "arena": "margem_oposta",
+          "inimigo_id": "sapo_gigante_venenoso",
+          "ordem": 1,
+          "quantidade": 1
+        },
+        {
+          "arena": "passarelas",
+          "inimigo_id": "sapo_gigante_venenoso",
+          "ordem": 2,
+          "quantidade": 2
+        },
+        {
+          "arena": "arena_da_margem",
+          "inimigo_id": "galho_vivo",
+          "ordem": 3,
+          "quantidade": 2
+        },
+        {
+          "arena": "arena_da_margem",
+          "inimigo_id": "sapo_gigante_venenoso",
+          "ordem": 3,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_da_margem",
+          "inimigo_id": "galho_vivo",
+          "ordem": 4,
+          "quantidade": 3
+        }
+      ],
+      "ondas_status": "completo",
+      "recompensa": "fragmento de aura",
+      "status": "completo"
+    },
+    {
+      "duracao_alvo_max_s": 240,
+      "duracao_alvo_min_s": 180,
+      "estagio": 1,
+      "id": "fase_003",
+      "inimigos_total_esperado": 8,
+      "max_ativos": 4,
+      "nome_exibicao": "A Névoa entre as Árvores",
+      "novidade_golpe": "cima",
+      "novidade_inimigo_id": "nevoa_espectral",
+      "numero": 3,
+      "ondas": [
+        {
+          "arena": "base_da_arvore",
+          "inimigo_id": "galho_vivo",
+          "ordem": 1,
+          "quantidade": 1
+        },
+        {
+          "arena": "subida",
+          "inimigo_id": "sapo_gigante_venenoso",
+          "ordem": 2,
+          "quantidade": 1
+        },
+        {
+          "arena": "galho_largo",
+          "inimigo_id": "nevoa_espectral",
+          "ordem": 3,
+          "quantidade": 1
+        },
+        {
+          "arena": "copa",
+          "inimigo_id": "nevoa_espectral",
+          "ordem": 4,
+          "quantidade": 1
+        },
+        {
+          "arena": "copa",
+          "inimigo_id": "galho_vivo",
+          "ordem": 5,
+          "quantidade": 2
+        },
+        {
+          "arena": "copa",
+          "inimigo_id": "nevoa_espectral",
+          "ordem": 5,
+          "quantidade": 1
+        },
+        {
+          "arena": "copa",
+          "inimigo_id": "sapo_gigante_venenoso",
+          "ordem": 5,
+          "quantidade": 1
+        }
+      ],
+      "ondas_status": "completo",
+      "recompensa": "pocao de purificacao menor",
+      "status": "completo"
+    },
+    {
+      "duracao_alvo_max_s": 240,
+      "duracao_alvo_min_s": 240,
+      "estagio": 1,
+      "id": "fase_004",
+      "inimigos_total_esperado": 11,
+      "max_ativos": 4,
+      "nome_exibicao": "Lama e Veneno",
+      "novidade_golpe": "baixo",
+      "novidade_inimigo_id": "raiz_subterranea",
+      "numero": 4,
+      "ondas": [
+        {
+          "arena": "entrada_do_pantano",
+          "inimigo_id": "raiz_subterranea",
+          "ordem": 1,
+          "quantidade": 1
+        },
+        {
+          "arena": "ilhas_do_pantano",
+          "inimigo_id": "raiz_subterranea",
+          "ordem": 2,
+          "quantidade": 2
+        },
+        {
+          "arena": "ilhas_do_pantano",
+          "inimigo_id": "sapo_gigante_venenoso",
+          "ordem": 2,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_da_lama",
+          "inimigo_id": "galho_vivo",
+          "ordem": 3,
+          "quantidade": 3
+        },
+        {
+          "arena": "arena_da_lama",
+          "inimigo_id": "raiz_subterranea",
+          "ordem": 3,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_da_lama",
+          "inimigo_id": "nevoa_espectral",
+          "ordem": 4,
+          "quantidade": 2
+        },
+        {
+          "arena": "arena_da_lama",
+          "inimigo_id": "raiz_subterranea",
+          "ordem": 4,
+          "quantidade": 1
+        }
+      ],
+      "ondas_status": "completo",
+      "recompensa": "pocao de purificacao",
+      "status": "completo"
+    },
+    {
+      "duracao_alvo_max_s": 240,
+      "duracao_alvo_min_s": 240,
+      "estagio": 1,
+      "id": "fase_005",
+      "inimigos_total_esperado": 14,
+      "max_ativos": 4,
+      "nome_exibicao": "O Enxame que Respira",
+      "novidade_golpe": "slot_1",
+      "novidade_inimigo_id": "inseto_carne",
+      "numero": 5,
+      "ondas": [
+        {
+          "arena": "area_do_enxame",
+          "inimigo_id": "inseto_carne",
+          "ordem": 1,
+          "quantidade": 1
+        },
+        {
+          "arena": "caminho_de_lanternas",
+          "inimigo_id": "inseto_carne",
+          "ordem": 2,
+          "quantidade": 1
+        },
+        {
+          "arena": "caminho_de_lanternas",
+          "inimigo_id": "galho_vivo",
+          "ordem": 2,
+          "quantidade": 3
+        },
+        {
+          "arena": "caminho_de_lanternas",
+          "inimigo_id": "inseto_carne",
+          "ordem": 3,
+          "quantidade": 1
+        },
+        {
+          "arena": "caminho_de_lanternas",
+          "inimigo_id": "sapo_gigante_venenoso",
+          "ordem": 3,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_do_enxame",
+          "inimigo_id": "inseto_carne",
+          "ordem": 4,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_do_enxame",
+          "inimigo_id": "galho_vivo",
+          "ordem": 4,
+          "quantidade": 3
+        },
+        {
+          "arena": "arena_do_enxame",
+          "inimigo_id": "nevoa_espectral",
+          "ordem": 5,
+          "quantidade": 2
+        },
+        {
+          "arena": "arena_do_enxame",
+          "inimigo_id": "raiz_subterranea",
+          "ordem": 5,
+          "quantidade": 1
+        }
+      ],
+      "ondas_status": "completo",
+      "recompensa": "Slot 1",
+      "status": "completo"
+    },
+    {
+      "duracao_alvo_max_s": 240,
+      "duracao_alvo_min_s": 240,
+      "estagio": 1,
+      "id": "fase_006",
+      "inimigos_total_esperado": 13,
+      "max_ativos": 4,
+      "nome_exibicao": "A Árvore Morta",
+      "novidade_golpe": "slot_2",
+      "novidade_inimigo_id": "espirito_da_arvore_morta",
+      "numero": 6,
+      "ondas": [
+        {
+          "arena": "circulo_externo",
+          "inimigo_id": "espirito_da_arvore_morta",
+          "ordem": 1,
+          "quantidade": 1
+        },
+        {
+          "arena": "circulo_externo",
+          "inimigo_id": "galho_vivo",
+          "ordem": 1,
+          "quantidade": 2
+        },
+        {
+          "arena": "circulo_externo",
+          "inimigo_id": "espirito_da_arvore_morta",
+          "ordem": 2,
+          "quantidade": 1
+        },
+        {
+          "arena": "circulo_externo",
+          "inimigo_id": "sapo_gigante_venenoso",
+          "ordem": 2,
+          "quantidade": 2
+        },
+        {
+          "arena": "arena_ritual",
+          "inimigo_id": "espirito_da_arvore_morta",
+          "ordem": 3,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_ritual",
+          "inimigo_id": "galho_vivo",
+          "ordem": 3,
+          "quantidade": 3
+        },
+        {
+          "arena": "arena_ritual",
+          "inimigo_id": "nevoa_espectral",
+          "ordem": 4,
+          "quantidade": 2
+        },
+        {
+          "arena": "arena_ritual",
+          "inimigo_id": "inseto_carne",
+          "ordem": 4,
+          "quantidade": 1
+        }
+      ],
+      "ondas_status": "completo",
+      "recompensa": "Slot 2",
+      "status": "completo"
+    },
+    {
+      "duracao_alvo_max_s": 300,
+      "duracao_alvo_min_s": 240,
+      "estagio": 1,
+      "id": "fase_007",
+      "inimigos_total_esperado": 13,
+      "max_ativos": 4,
+      "nome_exibicao": "O Peso da Lama",
+      "novidade_golpe": "slot_3",
+      "novidade_inimigo_id": "cascudo_apodrecido",
+      "numero": 7,
+      "ondas": [
+        {
+          "arena": "ponte_de_troncos",
+          "inimigo_id": "sapo_gigante_venenoso",
+          "ordem": 1,
+          "quantidade": 2
+        },
+        {
+          "arena": "ponte_de_troncos",
+          "inimigo_id": "nevoa_espectral",
+          "ordem": 2,
+          "quantidade": 2
+        },
+        {
+          "arena": "arena_do_cascudo",
+          "inimigo_id": "cascudo_apodrecido",
+          "ordem": 3,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_do_cascudo",
+          "inimigo_id": "galho_vivo",
+          "ordem": 4,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_do_cascudo",
+          "inimigo_id": "galho_vivo",
+          "ordem": 5,
+          "quantidade": 1
+        },
+        {
+          "arena": "pantano_profundo",
+          "inimigo_id": "cascudo_apodrecido",
+          "ordem": 6,
+          "quantidade": 1
+        },
+        {
+          "arena": "pantano_profundo",
+          "inimigo_id": "espirito_da_arvore_morta",
+          "ordem": 6,
+          "quantidade": 1
+        },
+        {
+          "arena": "pantano_profundo",
+          "inimigo_id": "raiz_subterranea",
+          "ordem": 7,
+          "quantidade": 2
+        },
+        {
+          "arena": "pantano_profundo",
+          "inimigo_id": "nevoa_espectral",
+          "ordem": 7,
+          "quantidade": 1
+        },
+        {
+          "arena": "pantano_profundo",
+          "inimigo_id": "inseto_carne",
+          "ordem": 7,
+          "quantidade": 1
+        }
+      ],
+      "ondas_status": "completo",
+      "recompensa": "Slot 3 e pocao maior",
+      "status": "completo"
+    },
+    {
+      "duracao_alvo_max_s": 300,
+      "duracao_alvo_min_s": 240,
+      "estagio": 1,
+      "id": "fase_008",
+      "inimigos_total_esperado": 18,
+      "max_ativos": 4,
+      "nome_exibicao": "A Canção Vermelha",
+      "novidade_golpe": "slot_4",
+      "numero": 8,
+      "ondas": [
+        {
+          "arena": "floresta",
+          "inimigo_id": "nevoa_espectral",
+          "ordem": 1,
+          "quantidade": 2
+        },
+        {
+          "arena": "floresta",
+          "inimigo_id": "sapo_gigante_venenoso",
+          "ordem": 2,
+          "quantidade": 2
+        },
+        {
+          "arena": "floresta",
+          "inimigo_id": "inseto_carne",
+          "ordem": 3,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_da_cancao",
+          "inimigo_id": "cascudo_apodrecido",
+          "ordem": 4,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_da_cancao",
+          "inimigo_id": "galho_vivo",
+          "ordem": 4,
+          "quantidade": 2
+        },
+        {
+          "arena": "arena_da_cancao",
+          "inimigo_id": "espirito_da_arvore_morta",
+          "ordem": 5,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_da_cancao",
+          "inimigo_id": "raiz_subterranea",
+          "ordem": 5,
+          "quantidade": 2
+        },
+        {
+          "arena": "arena_da_cancao",
+          "inimigo_id": "nevoa_espectral",
+          "ordem": 5,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_da_cancao",
+          "inimigo_id": "inseto_carne",
+          "ordem": 6,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_da_cancao",
+          "inimigo_id": "galho_vivo",
+          "ordem": 6,
+          "quantidade": 3
+        },
+        {
+          "arena": "rota_de_dominio",
+          "inimigo_id": "galho_vivo",
+          "ordem": 7,
+          "quantidade": 2
+        }
+      ],
+      "ondas_status": "completo",
+      "recompensa": "Slot 4",
+      "status": "completo"
+    },
+    {
+      "duracao_alvo_max_s": 300,
+      "duracao_alvo_min_s": 300,
+      "estagio": 1,
+      "id": "fase_009",
+      "inimigos_total_esperado": 18,
+      "max_ativos": 4,
+      "nome_exibicao": "A Prova das Raízes",
+      "numero": 9,
+      "ondas": [
+        {
+          "arena": "subida_das_raizes",
+          "inimigo_id": "sapo_gigante_venenoso",
+          "ordem": 1,
+          "quantidade": 2
+        },
+        {
+          "arena": "subida_das_raizes",
+          "inimigo_id": "nevoa_espectral",
+          "ordem": 1,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_da_matilha",
+          "inimigo_id": "galho_vivo",
+          "ordem": 2,
+          "quantidade": 3
+        },
+        {
+          "arena": "arena_da_matilha",
+          "inimigo_id": "raiz_subterranea",
+          "ordem": 2,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_da_matilha",
+          "inimigo_id": "nevoa_espectral",
+          "ordem": 3,
+          "quantidade": 2
+        },
+        {
+          "arena": "arena_da_matilha",
+          "inimigo_id": "inseto_carne",
+          "ordem": 3,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_do_ritual",
+          "inimigo_id": "espirito_da_arvore_morta",
+          "ordem": 4,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_do_ritual",
+          "inimigo_id": "galho_vivo",
+          "ordem": 4,
+          "quantidade": 2
+        },
+        {
+          "arena": "arena_do_ritual",
+          "inimigo_id": "sapo_gigante_venenoso",
+          "ordem": 4,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_do_ritual",
+          "inimigo_id": "espirito_da_arvore_morta",
+          "ordem": 5,
+          "quantidade": 1
+        },
+        {
+          "arena": "arena_do_ritual",
+          "inimigo_id": "cascudo_apodrecido",
+          "ordem": 5,
+          "quantidade": 1
+        },
+        {
+          "arena": "travessia_final",
+          "inimigo_id": "raiz_subterranea",
+          "ordem": 6,
+          "quantidade": 2
+        }
+      ],
+      "ondas_status": "completo",
+      "recompensa": "pocao maior",
+      "status": "completo"
+    },
+    {
+      "chefao_id": "guardiao_da_floresta",
+      "duracao_alvo_max_s": 210,
+      "duracao_alvo_min_s": 120,
+      "estagio": 1,
+      "id": "fase_010",
+      "inimigos_total_esperado": 1,
+      "max_ativos": 3,
+      "nome_exibicao": "Guardião da Floresta",
+      "numero": 10,
+      "ondas": [],
+      "ondas_status": "parcial",
+      "recompensa": "fragmento da Blood Song",
+      "status": "completo"
+    }
+  ],
+  "schema_version": 1,
+  "tabela": "fases"
+}

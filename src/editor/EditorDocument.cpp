@@ -160,6 +160,14 @@ void EditorDocument::reset_scene(scene::SceneDescriptor new_scene) {
 }
 
 void EditorDocument::push_undo_snapshot(std::string_view label) {
+    if (txn_active_) {
+        dirty_ = true;
+        if (txn_snapshot_taken_) {
+            return;
+        }
+        txn_snapshot_taken_ = true;
+        label = txn_label_;
+    }
     if (undo_stack_.size() >= max_history_) {
         undo_stack_.erase(undo_stack_.begin());
     }
@@ -435,6 +443,107 @@ bool EditorDocument::delete_selected() {
 // ============================================================================
 // Undo / Redo
 // ============================================================================
+
+bool EditorDocument::begin_transaction(std::string_view label) {
+    if (txn_active_) {
+        return false;
+    }
+    txn_active_ = true;
+    txn_snapshot_taken_ = false;
+    txn_label_ = std::string{label};
+    return true;
+}
+
+void EditorDocument::end_transaction() noexcept {
+    txn_active_ = false;
+    txn_snapshot_taken_ = false;
+}
+
+bool EditorDocument::cancel_transaction() {
+    if (!txn_active_) {
+        return false;
+    }
+    const bool had_edits = txn_snapshot_taken_;
+    end_transaction();
+    if (!had_edits) {
+        return true;
+    }
+    if (!undo()) {
+        return false;
+    }
+    redo_stack_.pop_back(); // descarta o redo da edição cancelada
+    last_action_label_ = "Cancel: " + txn_label_;
+    return true;
+}
+
+bool EditorDocument::duplicate_selected(math::Vec2 offset) {
+    if (!selection_.valid() || !is_selection_in_bounds(selection_)) {
+        return false;
+    }
+    const std::size_t i = selection_.index;
+    switch (selection_.kind) {
+        case SelectionKind::None:
+        case SelectionKind::PlayerSpawn:
+            return false;
+        case SelectionKind::Platform: {
+            auto c = scene_.platforms[i];
+            c.min_x += offset.x; c.max_x += offset.x; c.min_y += offset.y; c.max_y += offset.y;
+            add_platform(c);
+            return true;
+        }
+        case SelectionKind::Slope: {
+            auto c = scene_.slopes[i];
+            c.a += offset; c.b += offset;
+            add_slope(c);
+            return true;
+        }
+        case SelectionKind::Pillar: {
+            auto c = scene_.pillars[i];
+            c.x += offset.x;
+            add_pillar(c);
+            return true;
+        }
+        case SelectionKind::Light: {
+            auto c = scene_.lights[i];
+            c.pos.x += offset.x; c.pos.y += offset.y;
+            add_light(c);
+            return true;
+        }
+        case SelectionKind::Enemy: {
+            auto c = scene_.enemies[i];
+            c.pos += offset;
+            add_enemy(c);
+            return true;
+        }
+    }
+    return false;
+}
+
+std::expected<void, std::string> EditorDocument::save_to_file(const std::string& path) {
+    if (path.empty()) {
+        return std::unexpected(std::string{"empty path"});
+    }
+    const std::filesystem::path p{path};
+    if (p.has_parent_path()) {
+        std::error_code ec;
+        std::filesystem::create_directories(p.parent_path(), ec);
+    }
+    auto res = scene::save_scene_file(path, scene_);
+    if (res.has_value()) {
+        mark_saved();
+    }
+    return res;
+}
+
+std::expected<void, std::string> EditorDocument::load_from_file(const std::string& path) {
+    auto loaded = scene::load_scene_file(path);
+    if (!loaded.has_value()) {
+        return std::unexpected(loaded.error());
+    }
+    end_transaction();
+    reset_scene(std::move(*loaded));
+    return {};
+}
 
 bool EditorDocument::undo() {
     if (undo_stack_.empty()) {

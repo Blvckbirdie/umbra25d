@@ -77,11 +77,20 @@ int main(int argc, char** argv) {
     std::string out_prefix = "build/baked_hunter";
     std::string png_prefix;
     std::string showcase_out = "build/hybrid_3d_vs_baked.ppm";
+    std::string procedural_shape;
+    std::string procedural_material = "ashlar";
+    std::string procedural_mood = "night";
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
         if (arg == "--generate-sample") {
             generate_sample = true;
+        } else if (arg.starts_with("--procedural=")) {
+            procedural_shape = std::string(arg.substr(13));
+        } else if (arg.starts_with("--material=")) {
+            procedural_material = std::string(arg.substr(11));
+        } else if (arg.starts_with("--mood=")) {
+            procedural_mood = std::string(arg.substr(7));
         } else if (arg.starts_with("--input=")) {
             input_path = std::string(arg.substr(8));
         } else if (arg.starts_with("--clip=")) {
@@ -111,7 +120,8 @@ int main(int argc, char** argv) {
             }
         } else if (arg == "--help" || arg == "-h") {
             std::cout
-                << "Usage: umbra_baker [--input=model.glb|.gltf | --generate-sample]\n"
+                << "Usage: umbra_baker [--input=model.glb|.gltf | --generate-sample | --procedural=arch|pillar|rock|terrain]\n"
+                << "                   [--material=ashlar|moss|iron] [--mood=night|forest|eclipse]\n"
                 << "                   [--clip=1] [--frames=6] [--width=112] [--height=144]\n"
                 << "                   [--supersample=2] [--backend=auto|vulkan|headless]\n"
                 << "                   [--out-prefix=build/baked_hunter]\n"
@@ -119,6 +129,41 @@ int main(int argc, char** argv) {
                 << "                   [--showcase-out=build/hybrid_3d_vs_baked.ppm]\n";
             return 0;
         }
+    }
+
+    if (!procedural_shape.empty()) {
+        umbra::art::ProceduralMesh25D mesh;
+        if (procedural_shape == "pillar") mesh = umbra::art::generate_twisted_pillar();
+        else if (procedural_shape == "rock") mesh = umbra::art::generate_rock_boulder();
+        else if (procedural_shape == "terrain") mesh = umbra::art::generate_terrain_strip();
+        else mesh = umbra::art::generate_gothic_arch();
+
+        umbra::art::PbrTextureSet pbr;
+        if (procedural_material == "moss") pbr = umbra::art::bake_wet_moss_stone_pbr(128u);
+        else if (procedural_material == "iron") pbr = umbra::art::bake_forged_iron_pbr(128u);
+        else pbr = umbra::art::bake_gothic_ashlar_pbr(128u);
+
+        umbra::art::HdriMood mood = umbra::art::HdriMood::GothicNight;
+        if (procedural_mood == "forest") mood = umbra::art::HdriMood::ForestSwamp;
+        else if (procedural_mood == "eclipse") mood = umbra::art::HdriMood::BloodEclipse;
+        const auto hdri = umbra::art::generate_hdri_sky_equirect(128u, 64u, {-0.42f, -0.74f, -0.52f}, mood);
+
+        const uint32_t out_w = std::max(frame_width, 160u);
+        const uint32_t out_h = std::max(frame_height, 160u);
+        const auto baked = umbra::art::Baker3Dto25D::bake_procedural_mesh(mesh, pbr, hdri, out_w, out_h);
+        const std::string prefix = png_prefix.empty() ? out_prefix : png_prefix;
+        ensure_parent_dir(prefix + "_albedo.png");
+        if (const auto pres = umbra::assets::save_multilayer_sprite_png(baked, prefix); !pres.has_value()) {
+            std::cerr << "[ERROR] Failed to export procedural baked PNG channels: " << pres.error() << '\n';
+            return 1;
+        }
+        std::cout << "Umbra25D Procedural Baker OK: shape=" << procedural_shape
+                  << " material=" << procedural_material
+                  << " mood=" << procedural_mood
+                  << " verts=" << mesh.vertices.size()
+                  << " tris=" << mesh.triangle_count()
+                  << " out=" << prefix << "_{albedo,normal,drmo,emissive}.png\n";
+        return 0;
     }
 
     if (input_path.empty() && !generate_sample) {
