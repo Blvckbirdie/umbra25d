@@ -27,11 +27,16 @@ int main(int argc, char** argv) {
     std::string dump_dir;
     std::string save_path = "blood_song.usave";
     bool headless_demo = false;
+    bool hero_showcase = false;
     std::uint32_t start_stage = 1u;
+    std::uint8_t selected_hero = 0u;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--headless-demo") {
+            headless_demo = true;
+        } else if (arg == "--hero-showcase") {
+            hero_showcase = true;
             headless_demo = true;
         } else if (arg == "--root" && i + 1 < argc) {
             repo_root = argv[++i];
@@ -41,6 +46,8 @@ int main(int argc, char** argv) {
             save_path = argv[++i];
         } else if (arg == "--stage" && i + 1 < argc) {
             start_stage = static_cast<std::uint32_t>(std::max(1, std::atoi(argv[++i])));
+        } else if (arg == "--hero" && i + 1 < argc) {
+            selected_hero = static_cast<std::uint8_t>(std::clamp(std::atoi(argv[++i]), 0, 4));
         }
     }
 
@@ -82,7 +89,57 @@ int main(int argc, char** argv) {
         const bool do_dump = !dump_dir.empty();
         if (do_dump) fs::create_directories(dump_dir);
 
+        if (hero_showcase) {
+            // Capture all 5 generated hero designs + Alaric basic steel attack + Alaric blazing Slot4 skill
+            auto save_shot = [&](const std::string& filename) {
+                umbra::rhi::RenderScene25D sc{};
+                renderer.render_frame(world, sc, 1920u, 1080u, true);
+                vk->render_frame(sc);
+                if (do_dump) (void)vk->save_ppm(dump_dir + "/" + filename);
+            };
+            const char* names[5] = {"alaric", "roderick", "borin", "morgana_nohat", "calenor"};
+            for (std::uint8_t hid = 0u; hid < 5u; ++hid) {
+                world.set_selected_hero_id(hid);
+                world.start_stage(start_stage);
+                for (int t = 0; t < 180; ++t) {
+                    blood_song::FrameInput in{};
+                    if (t >= 80 && t < 130) in.move_x = 1.0f;
+                    world.step(in, blood_song::kSimFixedDt);
+                }
+                save_shot(std::string("bs_hero_") + std::to_string(hid) + "_" + names[hid] + "_idle.ppm");
+                // Also capture mid-dash / mid-basic attack for Morgana & Borin & Roderick & Calenor
+                if (hid == 0u) {
+                    // Alaric basic steel slash (NO flame!)
+                    blood_song::FrameInput basic_in{};
+                    basic_in.attack_pressed = true;
+                    world.step(basic_in, blood_song::kSimFixedDt);
+                    for (int t = 0; t < 6; ++t) world.step({}, blood_song::kSimFixedDt);
+                    save_shot("bs_hero_0_alaric_basic_steel.ppm");
+
+                    // Alaric blazing Skill Slot 1 & Slot 4 (fire sword ON!) after Stage 10 BossIntro ends
+                    world.start_stage(10u);
+                    world.set_mode(blood_song::GameMode::Playing);
+                    for (int t = 0; t < 180; ++t) world.step({}, blood_song::kSimFixedDt);
+                    blood_song::FrameInput sk_in{};
+                    sk_in.slot1_pressed = true;
+                    world.step(sk_in, blood_song::kSimFixedDt);
+                    for (int t = 0; t < 6; ++t) world.step({}, blood_song::kSimFixedDt);
+                    save_shot("bs_hero_0_alaric_skill_fire.ppm");
+
+                    for (int t = 0; t < 60; ++t) world.step({}, blood_song::kSimFixedDt);
+                    blood_song::FrameInput sk3_in{};
+                    sk3_in.slot3_pressed = true;
+                    world.step(sk3_in, blood_song::kSimFixedDt);
+                    for (int t = 0; t < 6; ++t) world.step({}, blood_song::kSimFixedDt);
+                    save_shot("bs_hero_0_alaric_skill3_fire.ppm");
+                }
+            }
+            std::cout << "[blood_song] hero-showcase complete: 5 heroes + Alaric basic steel + skills\n";
+            return 0;
+        }
+
         // 1. Capture Title Menu
+        world.set_selected_hero_id(selected_hero);
         world.set_mode(blood_song::GameMode::TitleMenu);
         if (do_dump) {
             umbra::rhi::RenderScene25D sc{};
@@ -92,6 +149,7 @@ int main(int argc, char** argv) {
         }
 
         // 2. Play Stage 1 (or requested stage) at real 120 Hz ticks with Blood Song automated combat bot
+        world.set_selected_hero_id(selected_hero);
         world.start_stage(start_stage);
         int saved_frame = 0;
         const int total_ticks = 600;

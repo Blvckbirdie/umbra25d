@@ -581,6 +581,8 @@ void BloodSongRenderer::render_frame(
             : &alaric_combat_atlas_;
 
         const bool use_painted_alaric = (world.selected_hero_id() == 0u && alaric_painted_atlas_.valid());
+        const bool use_party_hero = (world.selected_hero_id() >= 1u && world.selected_hero_id() <= 4u && heroes_party_atlas_.valid());
+        const bool use_any_painted_hero = use_painted_alaric || use_party_hero;
         const bool is_skill_cast = p.is_attacking() && (
             p.active_attack == AttackKind::Slot1CorteGiratorio ||
             p.active_attack == AttackKind::Slot2InvestidaAprimorada ||
@@ -655,17 +657,45 @@ void BloodSongRenderer::render_frame(
                 breath_sy = 1.0f + 0.024f * std::fabs(std::sin(time_s * 9.5f));
                 breath_sx = 1.0f - 0.015f * std::fabs(std::sin(time_s * 9.5f));
             }
+        } else if (use_party_hero) {
+            static constexpr std::array<float, 4> kPartyHeights{{395.0f, 305.0f, 385.0f, 405.0f}}; // roderick, borin, morgana, calenor
+            const std::size_t idx = static_cast<std::size_t>(world.selected_hero_id() - 1u);
+            painted_uv = uv_party_heroes_[idx];
+            painted_h = kPartyHeights[idx];
+            if (p.hurt_flash_ticks > 0u) {
+                hero_rot_rad = 0.10f * p.facing;
+                breath_sy = 0.97f;
+                breath_sx = 1.03f;
+            } else if (p.is_dodging()) {
+                hero_rot_rad = -0.11f * p.facing;
+                breath_sy = 0.96f;
+                breath_sx = 1.05f;
+            } else if (p.is_attacking()) {
+                hero_rot_rad = ((p.active_attack == AttackKind::CimaLancador) ? 0.14f : -0.10f) * p.facing;
+                breath_sy = 0.98f;
+                breath_sx = 1.03f;
+            } else if (!p.on_ground) {
+                hero_rot_rad = ((p.vy > 1.5f) ? 0.10f : -0.05f) * p.facing;
+                breath_sy = (p.vy > 1.5f) ? 1.03f : 0.98f;
+                breath_sx = (p.vy > 1.5f) ? 0.97f : 1.02f;
+            } else if (std::fabs(p.vx) > 0.25f) {
+                hero_rot_rad = -0.06f * p.facing;
+                breath_sy = 1.0f + 0.024f * std::fabs(std::sin(time_s * 9.5f));
+                breath_sx = 1.0f - 0.015f * std::fabs(std::sin(time_s * 9.5f));
+            }
         }
-        const umbra::art::FlipbookAtlas* hero_active_atlas = use_painted_alaric ? &alaric_painted_atlas_ : active_atlas;
-        const umbra::art::UvRect hero_active_uv = use_painted_alaric ? painted_uv : alaric_player_.current_frame().uv;
+        const umbra::art::FlipbookAtlas* hero_active_atlas = use_party_hero
+            ? &heroes_party_atlas_
+            : (use_painted_alaric ? &alaric_painted_atlas_ : active_atlas);
+        const umbra::art::UvRect hero_active_uv = use_any_painted_hero ? painted_uv : alaric_player_.current_frame().uv;
 
-        const float draw_h = use_painted_alaric ? (painted_h * breath_sy) : 365.0f;
-        const float draw_aspect = use_painted_alaric
-            ? ((painted_uv.w * static_cast<float>(alaric_painted_atlas_.width)) /
-               std::max(1.0f, painted_uv.h * static_cast<float>(alaric_painted_atlas_.height)))
+        const float draw_h = use_any_painted_hero ? (painted_h * breath_sy) : 365.0f;
+        const float draw_aspect = use_any_painted_hero
+            ? ((hero_active_uv.w * static_cast<float>(hero_active_atlas->width)) /
+               std::max(1.0f, hero_active_uv.h * static_cast<float>(hero_active_atlas->height)))
             : (static_cast<float>(desired_clip->canvas_width) /
                static_cast<float>(std::max<std::uint32_t>(1u, desired_clip->canvas_height)));
-        const float draw_w = (use_painted_alaric ? (painted_h * breath_sx) : draw_h) * draw_aspect;
+        const float draw_w = (use_any_painted_hero ? (painted_h * breath_sx) : draw_h) * draw_aspect;
         const float world_h = std::max(scene.viewport_world_height, 0.5f);
         const float lift_world = (p.y * 92.0f / vp.logical_h) * world_h;
         const umbra::math::Vec2 hero_world_size{(draw_w / vp.logical_w) * world_w, (draw_h / vp.logical_h) * world_h};
@@ -684,30 +714,28 @@ void BloodSongRenderer::render_frame(
                 ghost.uv_rect = hero_active_uv;
                 ghost.world_pos = {hero_wx - p.facing * (0.35f * static_cast<float>(g)), ground_world_y + lift_world};
                 ghost.world_size = hero_world_size;
-                ghost.pivot = use_painted_alaric ? umbra::math::Vec2{0.5f, 1.0f} : desired_clip->pivot;
+                ghost.pivot = use_any_painted_hero ? umbra::math::Vec2{0.5f, 1.0f} : desired_clip->pivot;
                 ghost.rotation_rad = hero_rot_rad;
                 ghost.z_layer = 1.95f - 0.02f * static_cast<float>(g);
                 ghost.flip_x = (p.facing < 0.0f);
                 ghost.is_ghost = true;
-                ghost.ghost_tint = is_skill_cast ? umbra::math::Vec3{0.94f, 0.24f, 0.16f} : umbra::math::Vec3{0.68f, 0.78f, 0.94f};
+                ghost.ghost_tint = is_skill_cast ? umbra::math::Vec3{0.94f, 0.24f, 0.16f}
+                                                 : (use_party_hero ? umbra::math::Vec3{hero_aura.x, hero_aura.y, hero_aura.z}
+                                                                   : umbra::math::Vec3{0.68f, 0.78f, 0.94f});
                 ghost.alpha = (g == 1) ? 0.38f : 0.20f;
-                ghost.tint = is_skill_cast ? umbra::math::Vec4{1.0f, 0.38f, 0.32f, ghost.alpha} : umbra::math::Vec4{0.78f, 0.86f, 1.0f, ghost.alpha};
+                ghost.tint = is_skill_cast ? umbra::math::Vec4{1.0f, 0.38f, 0.32f, ghost.alpha}
+                                           : (use_party_hero ? umbra::math::Vec4{hero_aura.x, hero_aura.y, hero_aura.z, ghost.alpha}
+                                                             : umbra::math::Vec4{0.78f, 0.86f, 1.0f, ghost.alpha});
                 scene.sprites.push_back(ghost);
             }
         }
 
         // Main Hero SpriteDrawCmd (Painted Alaric OR Roderick/Borin/Morgana [no hat]/Calenor from heroes_party_atlas)
         umbra::rhi::SpriteDrawCmd hero_cmd{};
-        if (world.selected_hero_id() >= 1u && world.selected_hero_id() <= 4u && heroes_party_atlas_.valid()) {
-            hero_cmd.atlas = &heroes_party_atlas_;
-            hero_cmd.uv_rect = uv_party_heroes_[static_cast<std::size_t>(world.selected_hero_id() - 1u)];
-            hero_cmd.pivot = {0.5f, 1.0f};
-        } else {
-            hero_cmd.atlas = hero_active_atlas;
-            hero_cmd.uv_rect = hero_active_uv;
-            hero_cmd.pivot = use_painted_alaric ? umbra::math::Vec2{0.5f, 1.0f} : desired_clip->pivot;
-            hero_cmd.rotation_rad = hero_rot_rad;
-        }
+        hero_cmd.atlas = hero_active_atlas;
+        hero_cmd.uv_rect = hero_active_uv;
+        hero_cmd.pivot = use_any_painted_hero ? umbra::math::Vec2{0.5f, 1.0f} : desired_clip->pivot;
+        hero_cmd.rotation_rad = hero_rot_rad;
         hero_cmd.world_pos = {hero_wx, ground_world_y + lift_world};
         hero_cmd.world_size = hero_world_size;
         hero_cmd.z_layer = 2.0f;
@@ -716,8 +744,8 @@ void BloodSongRenderer::render_frame(
         hero_cmd.tint = {1.0f, 1.0f, 1.0f, 1.0f};
         hero_cmd.material = umbra::art::Material25D::shadow_hunter_default();
         hero_cmd.material.hit_flash = (p.hurt_flash_ticks > 0u) ? 0.65f : 0.0f;
-        hero_cmd.material.rim_intensity = use_painted_alaric ? (is_skill_cast ? 1.05f : 0.55f) : 1.15f;
-        hero_cmd.material.normal_strength = use_painted_alaric ? 0.65f : 1.0f;
+        hero_cmd.material.rim_intensity = use_any_painted_hero ? (is_skill_cast ? 1.05f : 0.55f) : 1.15f;
+        hero_cmd.material.normal_strength = use_any_painted_hero ? 0.65f : 1.0f;
         scene.sprites.push_back(hero_cmd);
     }
 
