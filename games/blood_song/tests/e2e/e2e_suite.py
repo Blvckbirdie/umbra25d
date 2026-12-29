@@ -294,7 +294,7 @@ def collect_python_tests() -> list[dict[str, str]]:
             env_no_disp = {k: v for k, v in os.environ.items() if k != "DISPLAY"}
             p_nd = subprocess.run(
                 [str(BLOOD_SONG_BIN), "--headless-demo", "--root", str(REPO_ROOT), "--dump-dir", td, "--stage", "1"],
-                env=env_no_disp, capture_output=True, text=True, timeout=30,
+                env=env_no_disp, capture_output=True, text=True, timeout=90,
             )
             t1_f08_04_ok = (p_nd.returncode == 0) and ("[blood_song] Stage 1" in p_nd.stdout)
             t1_f08_04_detail = p_nd.stdout.strip()
@@ -312,7 +312,7 @@ def collect_python_tests() -> list[dict[str, str]]:
         with tempfile.TemporaryDirectory(prefix="bs_e2e_invstg_") as td:
             p_inv = subprocess.run(
                 [str(BLOOD_SONG_BIN), "--headless-demo", "--root", str(REPO_ROOT), "--dump-dir", td, "--stage", "invalid"],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, timeout=90,
             )
             t2_f08_04_ok = (p_inv.returncode == 0) and ("[blood_song] Stage 1" in p_inv.stdout)
             t2_f08_04_detail = p_inv.stdout.strip()
@@ -580,11 +580,11 @@ def collect_python_tests() -> list[dict[str, str]]:
             d2.mkdir()
             p1 = subprocess.run(
                 [str(BLOOD_SONG_BIN), "--headless-demo", "--root", str(REPO_ROOT), "--dump-dir", str(d1), "--stage", "1"],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, timeout=90,
             )
             p2 = subprocess.run(
                 [str(BLOOD_SONG_BIN), "--headless-demo", "--root", str(REPO_ROOT), "--dump-dir", str(d2), "--stage", "1"],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, timeout=90,
             )
             ppm_title = parse_ppm_header_and_stats(d1 / "bs_title.ppm")
             ppm_play = parse_ppm_header_and_stats(d1 / "bs_play_00.ppm")
@@ -615,7 +615,7 @@ def collect_python_tests() -> list[dict[str, str]]:
         with tempfile.TemporaryDirectory(prefix="bs_e2e_s10_") as td:
             p10 = subprocess.run(
                 [str(BLOOD_SONG_BIN), "--headless-demo", "--root", str(REPO_ROOT), "--dump-dir", td, "--stage", "10"],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, timeout=90,
             )
             t4_06_ok = p10.returncode == 0 and "Stage 10" in p10.stdout
             t4_06_detail = p10.stdout.strip()

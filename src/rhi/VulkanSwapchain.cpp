@@ -2800,11 +2800,27 @@ struct VulkanWindowRenderer::Impl {
                 return sv;
             };
 
+            const float rot = cmd.rotation_rad;
+            const bool has_rot = std::fabs(rot) > 1e-5f;
+            const float cos_r = has_rot ? std::cos(rot) : 1.0f;
+            const float sin_r = has_rot ? std::sin(rot) : 0.0f;
+            const float pivot_x = cmd.world_pos.x;
+            const float pivot_y = cmd.world_pos.y;
+            auto mk_rot = [&](float x, float y, float u, float v) noexcept {
+                if (has_rot) {
+                    const float dx = x - pivot_x;
+                    const float dy = y - pivot_y;
+                    x = pivot_x + dx * cos_r - dy * sin_r;
+                    y = pivot_y + dx * sin_r + dy * cos_r;
+                }
+                return mk(x, y, u, v);
+            };
+
             const uint32_t first_v = static_cast<uint32_t>(sprite_verts_cpu.size());
-            const SpriteVertex25D bl = mk(min_x, min_y, u0, v1);
-            const SpriteVertex25D br = mk(max_x, min_y, u1, v1);
-            const SpriteVertex25D tr = mk(max_x, max_y, u1, v0);
-            const SpriteVertex25D tl = mk(min_x, max_y, u0, v0);
+            const SpriteVertex25D bl = mk_rot(min_x, min_y, u0, v1);
+            const SpriteVertex25D br = mk_rot(max_x, min_y, u1, v1);
+            const SpriteVertex25D tr = mk_rot(max_x, max_y, u1, v0);
+            const SpriteVertex25D tl = mk_rot(min_x, max_y, u0, v0);
 
             sprite_verts_cpu.push_back(bl);
             sprite_verts_cpu.push_back(br);

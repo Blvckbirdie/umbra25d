@@ -39,6 +39,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -176,6 +177,27 @@ void test_gap2_animation_2d() {
     collect_clip_events_2d(slash, 0.1f, 0.25f, evs);
     check(evs.size() == 1u && evs[0].name == "hitbox_on", "gap2: event fires in window");
 
+    // Shortest-arc angle interpolation across +/-pi, NaN guard, and t=0 event firing
+    AnimationClip2D wrap_clip;
+    wrap_clip.name = "wrap";
+    wrap_clip.duration_sec = 1.0f;
+    wrap_clip.loop = false;
+    BoneTrack2D wtr;
+    wtr.bone_index = arm_r;
+    wtr.rotation_rad = {{0.0f, 3.0f, InterpMode::Linear}, {1.0f, -3.0f, InterpMode::Linear}};
+    wrap_clip.tracks.push_back(wtr);
+    wrap_clip.events.push_back({0.0f, "start_sfx", "whoosh"});
+    Pose2D pw, pnan;
+    evaluate_skeleton_clip_2d(skel, wrap_clip, 0.5f, pw);
+    check(std::fabs(std::fabs(pw.local[static_cast<std::size_t>(arm_r)].rotation_rad) - 3.14159265f) < 0.05f,
+          "gap2: angle track uses shortest arc across +/-pi");
+    evaluate_skeleton_clip_2d(skel, wrap_clip, std::numeric_limits<float>::quiet_NaN(), pnan);
+    check(std::isfinite(pnan.local[static_cast<std::size_t>(arm_r)].rotation_rad),
+          "gap2: non-finite time_sec guarded safely");
+    std::vector<AnimationEvent2D> ev0;
+    collect_clip_events_2d(wrap_clip, 0.0f, 0.016f, ev0);
+    check(ev0.size() == 1u && ev0[0].name == "start_sfx", "gap2: t=0 event fires on initial step");
+
     // 2-bone IK reaches reachable target accurately
     const auto ik = solve_two_bone_ik_2d({0.0f, 0.0f}, 1.0f, 1.0f, {1.2f, 0.4f}, true);
     check(ik.reached, "gap2: 2-bone IK reachable");
@@ -196,8 +218,12 @@ void test_gap2_animation_2d() {
     const std::vector<AnimationClip2D> clips{{"idle_clip", 1.0f, true, {}, {}, {}, {}}, slash};
     sm2->step(0.016f, clips);
     check(sm2->current_state() == "slash", "gap2: trigger transition idle -> slash");
+    // Unrelated queued trigger survives a step that does not consume it
+    sm2->fire_trigger("atk");
     sm2->step(0.5f, clips);
     check(sm2->current_state() == "idle", "gap2: clip_finished transition slash -> idle");
+    sm2->step(0.016f, clips);
+    check(sm2->current_state() == "slash", "gap2: unconsumed trigger preserved across step");
 
     // Aseprite JSON importer
     const char* ase_json = R"({

@@ -49,6 +49,7 @@ struct SpriteDrawCmd {
     umbra::art::UvRect uv_rect{0.0f, 0.0f, 1.0f, 1.0f};
     umbra::math::Vec2 pivot{0.5f, 0.5f}; // {0.5, 0.5} center (legacy default); {0.5, 1.0} grounded feet
     umbra::math::Vec4 tint{1.0f, 1.0f, 1.0f, 1.0f};
+    float rotation_rad = 0.0f; // optional CCW rotation around pivot for articulated 2D rig quads
 };
 
 struct PlatformDrawCmd {

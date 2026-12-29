@@ -171,8 +171,19 @@ private:
     std::size_t pos_ = 0u;
 };
 
-[[nodiscard]] float sample_track(const std::vector<Keyframe2D>& keys, float t, float fallback) noexcept {
-    if (keys.empty()) return fallback;
+[[nodiscard]] float lerp_angle(float a, float b, float t) noexcept {
+    float diff = std::fmod(b - a, kTwoPi);
+    if (diff > kTwoPi * 0.5f) diff -= kTwoPi;
+    if (diff < -kTwoPi * 0.5f) diff += kTwoPi;
+    return a + diff * t;
+}
+
+[[nodiscard]] float sample_track(
+    const std::vector<Keyframe2D>& keys,
+    float t,
+    float fallback,
+    bool is_angle = false) noexcept {
+    if (keys.empty() || !std::isfinite(t)) return fallback;
     if (keys.size() == 1u || t <= keys.front().time_sec) return keys.front().value;
     if (t >= keys.back().time_sec) return keys.back().value;
     for (std::size_t i = 0u; i + 1u < keys.size(); ++i) {
@@ -185,29 +196,33 @@ private:
             if (a.interp == InterpMode::CubicEase) {
                 u = u * u * (3.0f - 2.0f * u);
             }
-            return a.value + (b.value - a.value) * u;
+            return is_angle ? lerp_angle(a.value, b.value, u) : (a.value + (b.value - a.value) * u);
         }
     }
     return keys.back().value;
 }
 
-[[nodiscard]] float lerp_angle(float a, float b, float t) noexcept {
-    float diff = std::fmod(b - a, kTwoPi);
-    if (diff > kTwoPi * 0.5f) diff -= kTwoPi;
-    if (diff < -kTwoPi * 0.5f) diff += kTwoPi;
-    return a + diff * t;
-}
-
 void compute_world_transforms(const Skeleton2D& skel, Pose2D& pose) noexcept {
     const std::size_t n = skel.bones.size();
     pose.world.resize(n);
-    for (std::size_t i = 0u; i < n; ++i) {
+    std::vector<uint8_t> state(n, 0u); // 0=unvisited, 1=visiting(cycle guard), 2=done
+
+    auto resolve = [&](auto&& self, std::size_t i) noexcept -> void {
+        if (state[i] == 2u) return;
+        if (state[i] == 1u) {
+            pose.world[i] = pose.local[i];
+            state[i] = 2u;
+            return;
+        }
+        state[i] = 1u;
         const int32_t p = skel.bones[i].parent_index;
         const Transform2D& loc = pose.local[i];
-        if (p < 0 || static_cast<std::size_t>(p) >= i) {
+        if (p < 0 || static_cast<std::size_t>(p) >= n || static_cast<std::size_t>(p) == i) {
             pose.world[i] = loc;
         } else {
-            const Transform2D& pw = pose.world[static_cast<std::size_t>(p)];
+            const auto pi = static_cast<std::size_t>(p);
+            self(self, pi);
+            const Transform2D& pw = pose.world[pi];
             const float c = std::cos(pw.rotation_rad);
             const float s = std::sin(pw.rotation_rad);
             const float lx = loc.pos.x * pw.scale.x;
@@ -219,6 +234,11 @@ void compute_world_transforms(const Skeleton2D& skel, Pose2D& pose) noexcept {
             pose.world[i].rotation_rad = pw.rotation_rad + loc.rotation_rad;
             pose.world[i].scale = {pw.scale.x * loc.scale.x, pw.scale.y * loc.scale.y};
         }
+        state[i] = 2u;
+    };
+
+    for (std::size_t i = 0u; i < n; ++i) {
+        resolve(resolve, i);
     }
 }
 
@@ -279,7 +299,8 @@ void evaluate_skeleton_clip_2d(
     }
 
     const float dur = std::max(1e-5f, clip.duration_sec);
-    float t = clip.loop ? std::fmod(time_sec, dur) : std::clamp(time_sec, 0.0f, dur);
+    const float safe_time = std::isfinite(time_sec) ? time_sec : 0.0f;
+    float t = clip.loop ? std::fmod(safe_time, dur) : std::clamp(safe_time, 0.0f, dur);
     if (t < 0.0f) t += dur;
 
     for (const auto& tr : clip.tracks) {
@@ -287,7 +308,7 @@ void evaluate_skeleton_clip_2d(
         Transform2D& loc = out_pose.local[static_cast<std::size_t>(tr.bone_index)];
         loc.pos.x = sample_track(tr.pos_x, t, loc.pos.x);
         loc.pos.y = sample_track(tr.pos_y, t, loc.pos.y);
-        loc.rotation_rad = sample_track(tr.rotation_rad, t, loc.rotation_rad);
+        loc.rotation_rad = sample_track(tr.rotation_rad, t, loc.rotation_rad, true);
         loc.scale.x = sample_track(tr.scale_x, t, loc.scale.x);
         loc.scale.y = sample_track(tr.scale_y, t, loc.scale.y);
     }
@@ -325,11 +346,13 @@ void collect_clip_events_2d(
     float curr_time_sec,
     std::vector<AnimationEvent2D>& out_events) {
     if (clip.events.empty() || clip.duration_sec <= 1e-6f) return;
+    if (!std::isfinite(prev_time_sec) || !std::isfinite(curr_time_sec)) return;
     const bool wrapped = clip.loop && curr_time_sec < prev_time_sec;
     for (const auto& ev : clip.events) {
+        const bool fire_at_start = (!wrapped && prev_time_sec <= 0.0f && curr_time_sec > 0.0f && ev.time_sec == 0.0f);
         const bool fire = wrapped
             ? (ev.time_sec > prev_time_sec || ev.time_sec <= curr_time_sec)
-            : (ev.time_sec > prev_time_sec && ev.time_sec <= curr_time_sec);
+            : (fire_at_start || (ev.time_sec > prev_time_sec && ev.time_sec <= curr_time_sec));
         if (fire) {
             out_events.push_back(ev);
         }
@@ -493,7 +516,6 @@ void AnimStateMachine2D::step(float dt, std::span<const AnimationClip2D> clips) 
         blend_elapsed_ = 0.0f;
         blend_alpha_ = (blend_duration_ > 1e-5f) ? 0.0f : 1.0f;
     }
-    triggers_.clear();
 }
 
 std::string AnimStateMachine2D::to_json() const {

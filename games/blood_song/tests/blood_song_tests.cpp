@@ -873,8 +873,10 @@ void test_stage10_generated_art_audio_ux_and_xp() {
     BS_CHECK(renderer.init(repo_root));
     BS_CHECK(renderer.has_title_keyart());
     BS_CHECK(renderer.has_crypt_arena());
+    BS_CHECK(renderer.has_forest_arena());
     BS_CHECK(renderer.has_vfx_sheet());
     BS_CHECK(fs::exists(repo_root + "/games/blood_song/assets/blood_song_crypt_arena_normal.png"));
+    BS_CHECK(fs::exists(repo_root + "/games/blood_song/assets/blood_song_forest_arena_normal.png"));
     BS_CHECK(fs::exists(repo_root + "/games/blood_song/assets/blood_song_vfx_sheet.json"));
     BS_CHECK(fs::exists(repo_root + "/games/blood_song/assets/blood_song_generated_art_manifest.json"));
 

@@ -96,6 +96,11 @@ bool BloodSongRenderer::init(const std::string& repo_root) {
             repo_root + "/games/blood_song/assets/blood_song_crypt_arena_normal.png"); ca) {
         crypt_arena_ = std::move(*ca);
     }
+    if (auto fa = umbra::art::load_flipbook_atlas_png(
+            repo_root + "/games/blood_song/assets/blood_song_forest_arena.png",
+            repo_root + "/games/blood_song/assets/blood_song_forest_arena_normal.png"); fa) {
+        forest_arena_ = std::move(*fa);
+    }
     if (auto vx = umbra::art::load_flipbook_atlas_png(repo_root + "/games/blood_song/assets/blood_song_vfx_sheet.png"); vx) {
         vfx_sheet_ = std::move(*vx);
     }
@@ -104,11 +109,15 @@ bool BloodSongRenderer::init(const std::string& repo_root) {
             repo_root + "/games/blood_song/assets/alaric_painted_atlas_normal.png"); ap) {
         alaric_painted_atlas_ = std::move(*ap);
         constexpr float kPw = 2048.0f;
-        constexpr float kPh = 512.0f;
-        uv_alaric_idle_   = {  49.0f / kPw,  18.0f / kPh, 413.0f / kPw, 488.0f / kPh};
-        uv_alaric_run_    = { 553.0f / kPw,  18.0f / kPh, 430.0f / kPw, 488.0f / kPh};
-        uv_alaric_attack_ = {1036.0f / kPw, 129.0f / kPh, 488.0f / kPw, 377.0f / kPh};
-        uv_alaric_jump_   = {1594.0f / kPw,  18.0f / kPh, 396.0f / kPw, 488.0f / kPh};
+        constexpr float kPh = 1024.0f;
+        uv_alaric_idle_     = {  48.0f / kPw,  14.0f / kPh, 416.0f / kPw, 492.0f / kPh};
+        uv_alaric_run_      = { 551.0f / kPw,  14.0f / kPh, 433.0f / kPw, 492.0f / kPh};
+        uv_alaric_dash_     = {1036.0f / kPw, 117.0f / kPh, 488.0f / kPw, 389.0f / kPh};
+        uv_alaric_jump_     = {1592.0f / kPw,  14.0f / kPh, 399.0f / kPw, 492.0f / kPh};
+        uv_alaric_attack_   = {  12.0f / kPw, 641.0f / kPh, 488.0f / kPw, 377.0f / kPh};
+        uv_alaric_slash_up_ = { 524.0f / kPw, 527.0f / kPh, 488.0f / kPw, 491.0f / kPh};
+        uv_alaric_slam_     = {1036.0f / kPw, 627.0f / kPh, 488.0f / kPw, 391.0f / kPh};
+        uv_alaric_hurt_     = {1584.0f / kPw, 526.0f / kPh, 416.0f / kPw, 492.0f / kPh};
     }
 
     // Load Alaric 12-frame Locomotion & Combat Flipbook Atlases + Normal Maps + 19 Sidecar JSONs
@@ -313,27 +322,43 @@ void BloodSongRenderer::render_frame(
     for (std::size_t i = 0u; i < forest_swamp_layers_.size(); ++i) {
         scene.parallax_layers[i] = forest_swamp_layers_[i].valid() ? &forest_swamp_layers_[i] : nullptr;
     }
-    const std::size_t stage_sprites_begin = scene.sprites.size();
-    const float cam_px = world.camera_x() * 88.0f + shake_x;
-    ui_.draw_parallax_gothic_stage(cam_px, shake_y, time_s, rig_, biome_light);
-    // Keep stage backdrop behind lit hero sprites (PASS 3 z_layer < 7.0f) while preserving layer order.
-    for (std::size_t i = stage_sprites_begin; i < scene.sprites.size(); ++i) {
-        if (scene.sprites[i].z_layer >= 7.0f && scene.sprites[i].z_layer < 7.30f) {
-            scene.sprites[i].z_layer -= 7.0f;
-            scene.sprites[i].material.normal_strength = 0.0f;
+    const bool has_painted_arena = (is_boss_stage && crypt_arena_.valid()) || (!is_boss_stage && forest_arena_.valid());
+    if (!has_painted_arena) {
+        const std::size_t stage_sprites_begin = scene.sprites.size();
+        const float cam_px = world.camera_x() * 88.0f + shake_x;
+        ui_.draw_parallax_gothic_stage(cam_px, shake_y, time_s, rig_, biome_light);
+        // Keep stage backdrop behind lit hero sprites (PASS 3 z_layer < 7.0f) while preserving layer order.
+        for (std::size_t i = stage_sprites_begin; i < scene.sprites.size(); ++i) {
+            if (scene.sprites[i].z_layer >= 7.0f && scene.sprites[i].z_layer < 7.30f) {
+                scene.sprites[i].z_layer -= 7.0f;
+                scene.sprites[i].material.normal_strength = 0.0f;
+            }
         }
-    }
-    if (is_boss_stage && crypt_arena_.valid()) {
+    } else if (is_boss_stage && crypt_arena_.valid()) {
         const EnemyEntity* b_ref = world.active_boss();
         const bool enraged = (b_ref != nullptr && b_ref->boss_phase >= 3u);
         const umbra::math::Vec4 arena_tint = enraged
-            ? umbra::math::Vec4{1.05f, 0.80f, 0.82f, 0.94f}
-            : umbra::math::Vec4{0.94f, 0.98f, 0.95f, 0.94f};
+            ? umbra::math::Vec4{1.05f, 0.80f, 0.82f, 1.0f}
+            : umbra::math::Vec4{0.94f, 0.98f, 0.95f, 1.0f};
         const float pan_x = std::clamp((world.camera_x() - 9.0f) * -14.0f, -96.0f, 96.0f) + shake_x * 0.35f;
         emit_logical_sprite(scene, vp, &crypt_arena_,
                             vp.logical_w * 0.5f + pan_x,
                             vp.logical_h * 0.5f + shake_y * 0.25f,
                             vp.logical_w * 1.14f,
+                            vp.logical_h * 1.06f,
+                            {0.0f, 0.0f, 1.0f, 1.0f},
+                            arena_tint,
+                            0.35f);
+    } else if (forest_arena_.valid()) {
+        const bool is_swamp = (world.current_stage_number() >= 4u);
+        const umbra::math::Vec4 arena_tint = is_swamp
+            ? umbra::math::Vec4{0.86f, 0.78f, 1.02f, 1.0f}
+            : umbra::math::Vec4{0.96f, 1.00f, 0.97f, 1.0f};
+        const float pan_x = std::clamp((world.camera_x() - 9.0f) * -16.0f, -104.0f, 104.0f) + shake_x * 0.35f;
+        emit_logical_sprite(scene, vp, &forest_arena_,
+                            vp.logical_w * 0.5f + pan_x,
+                            vp.logical_h * 0.5f + shake_y * 0.25f,
+                            vp.logical_w * 1.16f,
                             vp.logical_h * 1.06f,
                             {0.0f, 0.0f, 1.0f, 1.0f},
                             arena_tint,
@@ -545,22 +570,56 @@ void BloodSongRenderer::render_frame(
             : &alaric_combat_atlas_;
 
         const bool use_painted_alaric = (world.selected_hero_id() == 0u && alaric_painted_atlas_.valid());
-        const bool is_painted_atk = use_painted_alaric && p.is_attacking();
-        const bool is_painted_air = use_painted_alaric && !p.on_ground && !p.is_attacking();
-        const bool is_painted_run = use_painted_alaric && p.on_ground && !p.is_attacking() && std::fabs(p.vx) > 0.25f;
-        const umbra::art::UvRect painted_uv = is_painted_atk
-            ? uv_alaric_attack_
-            : (is_painted_air ? uv_alaric_jump_ : (is_painted_run ? uv_alaric_run_ : uv_alaric_idle_));
+        umbra::art::UvRect painted_uv = uv_alaric_idle_;
+        float painted_h = 395.0f;
+        float breath_sy = 1.0f + 0.016f * std::sin(time_s * 3.8f);
+        float breath_sx = 1.0f - 0.010f * std::sin(time_s * 3.8f);
+        if (use_painted_alaric) {
+            if (p.hurt_flash_ticks > 0u) {
+                painted_uv = uv_alaric_hurt_;
+                painted_h = 395.0f;
+                breath_sy = 0.97f;
+                breath_sx = 1.03f;
+            } else if (p.is_dodging()) {
+                painted_uv = uv_alaric_dash_;
+                painted_h = 340.0f;
+                breath_sy = 0.95f;
+                breath_sx = 1.06f;
+            } else if (p.is_attacking()) {
+                if (p.active_attack == AttackKind::CimaLancador) {
+                    painted_uv = uv_alaric_slash_up_;
+                    painted_h = 415.0f;
+                } else if (p.active_attack == AttackKind::BaixoEsmagamento) {
+                    painted_uv = uv_alaric_slam_;
+                    painted_h = 332.0f;
+                } else {
+                    painted_uv = uv_alaric_attack_;
+                    painted_h = 330.0f;
+                }
+                breath_sy = 1.0f;
+                breath_sx = 1.0f;
+            } else if (!p.on_ground) {
+                painted_uv = uv_alaric_jump_;
+                painted_h = 400.0f;
+                breath_sy = (p.vy > 1.5f) ? 1.04f : 0.98f;
+                breath_sx = (p.vy > 1.5f) ? 0.96f : 1.02f;
+            } else if (std::fabs(p.vx) > 0.25f) {
+                painted_uv = uv_alaric_run_;
+                painted_h = 395.0f;
+                breath_sy = 1.0f + 0.024f * std::fabs(std::sin(time_s * 9.5f));
+                breath_sx = 1.0f - 0.015f * std::fabs(std::sin(time_s * 9.5f));
+            }
+        }
         const umbra::art::FlipbookAtlas* hero_active_atlas = use_painted_alaric ? &alaric_painted_atlas_ : active_atlas;
         const umbra::art::UvRect hero_active_uv = use_painted_alaric ? painted_uv : alaric_player_.current_frame().uv;
 
-        const float draw_h = use_painted_alaric ? (is_painted_atk ? 330.0f : 395.0f) : 365.0f;
+        const float draw_h = use_painted_alaric ? (painted_h * breath_sy) : 365.0f;
         const float draw_aspect = use_painted_alaric
             ? ((painted_uv.w * static_cast<float>(alaric_painted_atlas_.width)) /
                std::max(1.0f, painted_uv.h * static_cast<float>(alaric_painted_atlas_.height)))
             : (static_cast<float>(desired_clip->canvas_width) /
                static_cast<float>(std::max<std::uint32_t>(1u, desired_clip->canvas_height)));
-        const float draw_w = draw_h * draw_aspect;
+        const float draw_w = (use_painted_alaric ? (painted_h * breath_sx) : draw_h) * draw_aspect;
         const float world_h = std::max(scene.viewport_world_height, 0.5f);
         const float lift_world = (p.y * 92.0f / vp.logical_h) * world_h;
         const umbra::math::Vec2 hero_world_size{(draw_w / vp.logical_w) * world_w, (draw_h / vp.logical_h) * world_h};

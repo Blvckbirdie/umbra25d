@@ -44,6 +44,7 @@ public:
     [[nodiscard]] bool has_forest_swamp_parallax() const noexcept { return forest_swamp_layers_[0].valid(); }
     [[nodiscard]] bool has_title_keyart() const noexcept { return title_keyart_.valid(); }
     [[nodiscard]] bool has_crypt_arena() const noexcept { return crypt_arena_.valid(); }
+    [[nodiscard]] bool has_forest_arena() const noexcept { return forest_arena_.valid(); }
     [[nodiscard]] bool has_vfx_sheet() const noexcept { return vfx_sheet_.valid(); }
     [[nodiscard]] bool has_alaric_painted_atlas() const noexcept { return alaric_painted_atlas_.valid(); }
     [[nodiscard]] const umbra::art::FlipbookAtlas& alaric_painted_atlas() const noexcept { return alaric_painted_atlas_; }
@@ -69,11 +70,16 @@ private:
     umbra::art::FlipbookAtlas alaric_painted_atlas_{};
     umbra::art::UvRect uv_alaric_idle_{};
     umbra::art::UvRect uv_alaric_run_{};
-    umbra::art::UvRect uv_alaric_attack_{};
+    umbra::art::UvRect uv_alaric_dash_{};
     umbra::art::UvRect uv_alaric_jump_{};
+    umbra::art::UvRect uv_alaric_attack_{};
+    umbra::art::UvRect uv_alaric_slash_up_{};
+    umbra::art::UvRect uv_alaric_slam_{};
+    umbra::art::UvRect uv_alaric_hurt_{};
     std::array<umbra::art::FlipbookAtlas, 6> forest_swamp_layers_{};
     umbra::art::FlipbookAtlas title_keyart_{};
     umbra::art::FlipbookAtlas crypt_arena_{};
+    umbra::art::FlipbookAtlas forest_arena_{};
     umbra::art::FlipbookAtlas vfx_sheet_{};
     umbra::art::UvRect uv_vfx_slash_{0.0f, 0.0f, 0.5f, 0.5f};
     umbra::art::UvRect uv_vfx_impact_{0.5f, 0.0f, 0.5f, 0.5f};
