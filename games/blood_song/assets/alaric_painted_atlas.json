@@ -7,16 +7,18 @@
   "grid_rows": 2,
   "origin": "generate_image",
   "status": "candidata_para_revisao",
+  "note": "Bare cold steel for locomotion & basic attacks; blazing sword reserved strictly for active skills (Slot1-Slot4).",
   "regions": {
     "idle": {
-      "x": 48,
+      "x": 43,
       "y": 14,
-      "w": 416,
+      "w": 425,
       "h": 492,
       "cell_x": 0,
       "cell_y": 0,
       "cell_w": 512,
-      "cell_h": 512
+      "cell_h": 512,
+      "blade": "bare_steel"
     },
     "run": {
       "x": 551,
@@ -26,7 +28,8 @@
       "cell_x": 512,
       "cell_y": 0,
       "cell_w": 512,
-      "cell_h": 512
+      "cell_h": 512,
+      "blade": "bare_steel"
     },
     "dash": {
       "x": 1036,
@@ -36,9 +39,10 @@
       "cell_x": 1024,
       "cell_y": 0,
       "cell_w": 512,
-      "cell_h": 512
+      "cell_h": 512,
+      "blade": "bare_steel"
     },
-    "jump": {
+    "skill_jump": {
       "x": 1592,
       "y": 14,
       "w": 399,
@@ -46,9 +50,10 @@
       "cell_x": 1536,
       "cell_y": 0,
       "cell_w": 512,
-      "cell_h": 512
+      "cell_h": 512,
+      "blade": "fire_skill"
     },
-    "attack": {
+    "skill_attack": {
       "x": 12,
       "y": 641,
       "w": 488,
@@ -56,9 +61,10 @@
       "cell_x": 0,
       "cell_y": 512,
       "cell_w": 512,
-      "cell_h": 512
+      "cell_h": 512,
+      "blade": "fire_skill"
     },
-    "slash_up": {
+    "skill_slash_up": {
       "x": 524,
       "y": 527,
       "w": 488,
@@ -66,9 +72,10 @@
       "cell_x": 512,
       "cell_y": 512,
       "cell_w": 512,
-      "cell_h": 512
+      "cell_h": 512,
+      "blade": "fire_skill"
     },
-    "slam": {
+    "skill_slam": {
       "x": 1036,
       "y": 627,
       "w": 488,
@@ -76,17 +83,19 @@
       "cell_x": 1024,
       "cell_y": 512,
       "cell_w": 512,
-      "cell_h": 512
+      "cell_h": 512,
+      "blade": "fire_skill"
     },
-    "hurt": {
-      "x": 1584,
-      "y": 526,
-      "w": 416,
-      "h": 492,
+    "skill_dash": {
+      "x": 1548,
+      "y": 629,
+      "w": 488,
+      "h": 389,
       "cell_x": 1536,
       "cell_y": 512,
       "cell_w": 512,
-      "cell_h": 512
+      "cell_h": 512,
+      "blade": "fire_skill"
     }
   }
 }

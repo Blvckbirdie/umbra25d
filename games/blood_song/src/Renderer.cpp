@@ -110,14 +110,16 @@ bool BloodSongRenderer::init(const std::string& repo_root) {
         alaric_painted_atlas_ = std::move(*ap);
         constexpr float kPw = 2048.0f;
         constexpr float kPh = 1024.0f;
-        uv_alaric_idle_     = {  48.0f / kPw,  14.0f / kPh, 416.0f / kPw, 492.0f / kPh};
+        // Row 0: bare cold steel (idle, run, dash) + reserved skill_jump
+        uv_alaric_idle_     = {  43.0f / kPw,  14.0f / kPh, 425.0f / kPw, 492.0f / kPh};
         uv_alaric_run_      = { 551.0f / kPw,  14.0f / kPh, 433.0f / kPw, 492.0f / kPh};
         uv_alaric_dash_     = {1036.0f / kPw, 117.0f / kPh, 488.0f / kPw, 389.0f / kPh};
-        uv_alaric_jump_     = {1592.0f / kPw,  14.0f / kPh, 399.0f / kPw, 492.0f / kPh};
-        uv_alaric_attack_   = {  12.0f / kPw, 641.0f / kPh, 488.0f / kPw, 377.0f / kPh};
-        uv_alaric_slash_up_ = { 524.0f / kPw, 527.0f / kPh, 488.0f / kPw, 491.0f / kPh};
-        uv_alaric_slam_     = {1036.0f / kPw, 627.0f / kPh, 488.0f / kPw, 391.0f / kPh};
-        uv_alaric_hurt_     = {1584.0f / kPw, 526.0f / kPh, 416.0f / kPw, 492.0f / kPh};
+        uv_alaric_jump_     = {1592.0f / kPw,  14.0f / kPh, 399.0f / kPw, 492.0f / kPh}; // skill_jump
+        // Row 1: blazing fiery sword (ONLY used during Slot1-Slot4 active skills!)
+        uv_alaric_attack_   = {  12.0f / kPw, 641.0f / kPh, 488.0f / kPw, 377.0f / kPh}; // skill_attack
+        uv_alaric_slash_up_ = { 524.0f / kPw, 527.0f / kPh, 488.0f / kPw, 491.0f / kPh}; // skill_slash_up
+        uv_alaric_slam_     = {1036.0f / kPw, 627.0f / kPh, 488.0f / kPw, 391.0f / kPh}; // skill_slam
+        uv_alaric_hurt_     = {1548.0f / kPw, 629.0f / kPh, 488.0f / kPw, 389.0f / kPh}; // skill_dash
     }
 
     // Load Alaric 12-frame Locomotion & Combat Flipbook Atlases + Normal Maps + 19 Sidecar JSONs
@@ -392,12 +394,21 @@ void BloodSongRenderer::render_frame(
 
     scene.lights.clear();
     const auto& player_ref = world.player();
+    const bool hero_skill_fire = player_ref.is_attacking() && (
+        player_ref.active_attack == AttackKind::Slot1CorteGiratorio ||
+        player_ref.active_attack == AttackKind::Slot2InvestidaAprimorada ||
+        player_ref.active_attack == AttackKind::Slot3ProjetilVermelho ||
+        player_ref.active_attack == AttackKind::Slot4Ultimate);
     const float hero_wx = scene.camera_pos.x + ((world_to_screen_x(player_ref.x) / vp.logical_w) - 0.5f) * world_w;
     scene.lights.push_back(umbra::rhi::PointLight25D{
         {hero_wx, ground_world_y + player_ref.y + 1.2f, 2.5f},
-        {hero_aura.x, hero_aura.y, hero_aura.z},
-        1.75f,
-        5.5f
+        hero_skill_fire
+            ? umbra::math::Vec3{1.0f, 0.36f, 0.16f}
+            : (world.selected_hero_id() == 0u
+                ? umbra::math::Vec3{0.70f, 0.78f, 0.96f}
+                : umbra::math::Vec3{hero_aura.x, hero_aura.y, hero_aura.z}),
+        hero_skill_fire ? 2.15f : 0.95f,
+        hero_skill_fire ? 6.2f : 4.8f
     });
     scene.lights.push_back(umbra::rhi::PointLight25D{
         {scene.camera_pos.x, ground_world_y + 2.6f, 3.0f},
@@ -570,26 +581,40 @@ void BloodSongRenderer::render_frame(
             : &alaric_combat_atlas_;
 
         const bool use_painted_alaric = (world.selected_hero_id() == 0u && alaric_painted_atlas_.valid());
+        const bool is_skill_cast = p.is_attacking() && (
+            p.active_attack == AttackKind::Slot1CorteGiratorio ||
+            p.active_attack == AttackKind::Slot2InvestidaAprimorada ||
+            p.active_attack == AttackKind::Slot3ProjetilVermelho ||
+            p.active_attack == AttackKind::Slot4Ultimate);
         umbra::art::UvRect painted_uv = uv_alaric_idle_;
         float painted_h = 395.0f;
+        float hero_rot_rad = 0.0f;
         float breath_sy = 1.0f + 0.016f * std::sin(time_s * 3.8f);
         float breath_sx = 1.0f - 0.010f * std::sin(time_s * 3.8f);
         if (use_painted_alaric) {
             if (p.hurt_flash_ticks > 0u) {
-                painted_uv = uv_alaric_hurt_;
+                // Bare steel recoil lean (zero flame)
+                painted_uv = uv_alaric_idle_;
                 painted_h = 395.0f;
+                hero_rot_rad = 0.10f * p.facing;
                 breath_sy = 0.97f;
                 breath_sx = 1.03f;
             } else if (p.is_dodging()) {
+                // Bare steel dash
                 painted_uv = uv_alaric_dash_;
                 painted_h = 340.0f;
+                hero_rot_rad = -0.04f * p.facing;
                 breath_sy = 0.95f;
                 breath_sx = 1.06f;
-            } else if (p.is_attacking()) {
-                if (p.active_attack == AttackKind::CimaLancador) {
+            } else if (is_skill_cast) {
+                // Blazing fiery sword poses reserved strictly for active skills Slot1-Slot4!
+                if (p.active_attack == AttackKind::Slot4Ultimate) {
                     painted_uv = uv_alaric_slash_up_;
                     painted_h = 415.0f;
-                } else if (p.active_attack == AttackKind::BaixoEsmagamento) {
+                } else if (p.active_attack == AttackKind::Slot2InvestidaAprimorada) {
+                    painted_uv = uv_alaric_hurt_; // atlas slot 7 = skill_dash
+                    painted_h = 340.0f;
+                } else if (p.active_attack == AttackKind::Slot1CorteGiratorio) {
                     painted_uv = uv_alaric_slam_;
                     painted_h = 332.0f;
                 } else {
@@ -598,9 +623,30 @@ void BloodSongRenderer::render_frame(
                 }
                 breath_sy = 1.0f;
                 breath_sx = 1.0f;
+            } else if (p.is_attacking()) {
+                // Basic attacks: bare cold steel lunge + crisp swing tilt (zero flame!)
+                painted_uv = uv_alaric_dash_;
+                painted_h = 345.0f;
+                if (p.active_attack == AttackKind::CimaLancador) {
+                    hero_rot_rad = 0.18f * p.facing;
+                } else if (p.active_attack == AttackKind::BaixoEsmagamento) {
+                    hero_rot_rad = -0.22f * p.facing;
+                } else if (p.active_attack == AttackKind::FrenteInvestida) {
+                    hero_rot_rad = -0.10f * p.facing;
+                } else if (p.active_attack == AttackKind::Neutro2) {
+                    hero_rot_rad = 0.06f * p.facing;
+                } else if (p.active_attack == AttackKind::Neutro3) {
+                    hero_rot_rad = -0.14f * p.facing;
+                } else {
+                    hero_rot_rad = -0.08f * p.facing;
+                }
+                breath_sy = 0.98f;
+                breath_sx = 1.03f;
             } else if (!p.on_ground) {
-                painted_uv = uv_alaric_jump_;
-                painted_h = 400.0f;
+                // Airborne: bare steel dash pose tilted by vertical velocity (zero flame!)
+                painted_uv = uv_alaric_dash_;
+                painted_h = 350.0f;
+                hero_rot_rad = ((p.vy > 1.5f) ? 0.14f : -0.06f) * p.facing;
                 breath_sy = (p.vy > 1.5f) ? 1.04f : 0.98f;
                 breath_sx = (p.vy > 1.5f) ? 0.96f : 1.02f;
             } else if (std::fabs(p.vx) > 0.25f) {
@@ -630,7 +676,7 @@ void BloodSongRenderer::render_frame(
                             hero_sx, ground_y + 4.0f, 175.0f * hero_sh_sc, 42.0f * hero_sh_sc,
                             p33_atlas_.uv_ground_shadow, {1.0f, 1.0f, 1.0f, 0.80f * hero_sh_sc}, 1.80f);
 
-        // Dash / Dodge crimson afterimages using active hero sprite UV
+        // Dash / Dodge afterimages (cool silver normally; crimson during blazing skill!)
         if (p.is_dodging()) {
             for (int g = 1; g <= 2; ++g) {
                 umbra::rhi::SpriteDrawCmd ghost{};
@@ -639,12 +685,13 @@ void BloodSongRenderer::render_frame(
                 ghost.world_pos = {hero_wx - p.facing * (0.35f * static_cast<float>(g)), ground_world_y + lift_world};
                 ghost.world_size = hero_world_size;
                 ghost.pivot = use_painted_alaric ? umbra::math::Vec2{0.5f, 1.0f} : desired_clip->pivot;
+                ghost.rotation_rad = hero_rot_rad;
                 ghost.z_layer = 1.95f - 0.02f * static_cast<float>(g);
                 ghost.flip_x = (p.facing < 0.0f);
                 ghost.is_ghost = true;
-                ghost.ghost_tint = {0.90f, 0.18f, 0.24f};
-                ghost.alpha = (g == 1) ? 0.45f : 0.24f;
-                ghost.tint = {1.0f, 0.35f, 0.40f, ghost.alpha};
+                ghost.ghost_tint = is_skill_cast ? umbra::math::Vec3{0.94f, 0.24f, 0.16f} : umbra::math::Vec3{0.68f, 0.78f, 0.94f};
+                ghost.alpha = (g == 1) ? 0.38f : 0.20f;
+                ghost.tint = is_skill_cast ? umbra::math::Vec4{1.0f, 0.38f, 0.32f, ghost.alpha} : umbra::math::Vec4{0.78f, 0.86f, 1.0f, ghost.alpha};
                 scene.sprites.push_back(ghost);
             }
         }
@@ -659,6 +706,7 @@ void BloodSongRenderer::render_frame(
             hero_cmd.atlas = hero_active_atlas;
             hero_cmd.uv_rect = hero_active_uv;
             hero_cmd.pivot = use_painted_alaric ? umbra::math::Vec2{0.5f, 1.0f} : desired_clip->pivot;
+            hero_cmd.rotation_rad = hero_rot_rad;
         }
         hero_cmd.world_pos = {hero_wx, ground_world_y + lift_world};
         hero_cmd.world_size = hero_world_size;
@@ -668,7 +716,7 @@ void BloodSongRenderer::render_frame(
         hero_cmd.tint = {1.0f, 1.0f, 1.0f, 1.0f};
         hero_cmd.material = umbra::art::Material25D::shadow_hunter_default();
         hero_cmd.material.hit_flash = (p.hurt_flash_ticks > 0u) ? 0.65f : 0.0f;
-        hero_cmd.material.rim_intensity = use_painted_alaric ? 0.85f : 1.15f;
+        hero_cmd.material.rim_intensity = use_painted_alaric ? (is_skill_cast ? 1.05f : 0.55f) : 1.15f;
         hero_cmd.material.normal_strength = use_painted_alaric ? 0.65f : 1.0f;
         scene.sprites.push_back(hero_cmd);
     }
@@ -676,18 +724,19 @@ void BloodSongRenderer::render_frame(
     if (!world.slashes().empty()) {
         const float slash_p = std::clamp(world.slashes().back().age_s / std::max(0.001f, world.slashes().back().duration_s), 0.0f, 1.0f);
         const float sa = (1.0f - slash_p) * 0.90f;
-        const auto* slash_atlas = vfx_sheet_.valid() ? &vfx_sheet_ : &p33_atlas_.atlas;
-        const auto slash_uv = vfx_sheet_.valid() ? uv_vfx_slash_ : p33_atlas_.uv_slash_ribbon;
+        const bool use_fire_slash = hero_skill_fire && vfx_sheet_.valid();
+        const auto* slash_atlas = use_fire_slash ? &vfx_sheet_ : &p33_atlas_.atlas;
+        const auto slash_uv = use_fire_slash ? uv_vfx_slash_ : p33_atlas_.uv_slash_ribbon;
         emit_logical_sprite(scene, vp, slash_atlas,
                             hero_sx + p.facing * 92.0f,
                             ground_y - p.y * 92.0f - 175.0f,
-                            vfx_sheet_.valid() ? 225.0f : 185.0f,
-                            vfx_sheet_.valid() ? 165.0f : 130.0f,
+                            use_fire_slash ? 235.0f : 195.0f,
+                            use_fire_slash ? 175.0f : 118.0f,
                             slash_uv,
-                            vfx_sheet_.valid() ? umbra::math::Vec4{1.25f, 1.05f, 1.05f, sa} : umbra::math::Vec4{1.35f, 0.28f, 0.34f, sa},
+                            use_fire_slash ? umbra::math::Vec4{1.32f, 0.96f, 0.88f, sa} : umbra::math::Vec4{0.92f, 0.97f, 1.15f, sa * 0.88f},
                             2.15f,
                             p.facing < 0.0f);
-        if (vfx_sheet_.valid() && world.hitstop_remaining() > 0.0f) {
+        if (use_fire_slash && world.hitstop_remaining() > 0.0f) {
             emit_logical_sprite(scene, vp, &vfx_sheet_,
                                 hero_sx + p.facing * 126.0f,
                                 ground_y - p.y * 92.0f - 172.0f,
