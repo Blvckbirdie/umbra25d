@@ -70,6 +70,7 @@ int main(int argc, char** argv) {
     const bool use_headless = force_headless || !window || window->is_headless();
     blood_song::BloodSongAudio audio{};
     (void)audio.init(use_headless);
+    session.apply_audio_settings(&audio);
 
     if (use_headless) {
         auto vk = umbra::rhi::create_vulkan_backend(1920u, 1080u);
@@ -90,7 +91,7 @@ int main(int argc, char** argv) {
             (void)vk->save_ppm(dump_dir + "/bs_title.ppm");
         }
 
-        // 2. Play Stage 1 (or requested stage) at real 120 Hz ticks with Shadow Hunter + SotN bot
+        // 2. Play Stage 1 (or requested stage) at real 120 Hz ticks with Blood Song automated combat bot
         world.start_stage(start_stage);
         int saved_frame = 0;
         const int total_ticks = 600;
@@ -266,6 +267,7 @@ int main(int argc, char** argv) {
     }
 
     (void)session.save_now();
+    (void)session.save_settings();
     audio.stop();
     swapchain_renderer.shutdown();
     window.reset();

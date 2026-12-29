@@ -1,0 +1,33 @@
+{
+  "texture": "blood_song_vfx_sheet.png",
+  "width": 1024,
+  "height": 1024,
+  "origin": "generate_image",
+  "status": "candidata_para_revisao",
+  "regions": {
+    "slash_arc": {
+      "x": 0,
+      "y": 0,
+      "w": 512,
+      "h": 512
+    },
+    "impact_burst": {
+      "x": 512,
+      "y": 0,
+      "w": 512,
+      "h": 512
+    },
+    "rune_ring": {
+      "x": 0,
+      "y": 512,
+      "w": 512,
+      "h": 512
+    },
+    "spore_orb": {
+      "x": 512,
+      "y": 512,
+      "w": 512,
+      "h": 512
+    }
+  }
+}

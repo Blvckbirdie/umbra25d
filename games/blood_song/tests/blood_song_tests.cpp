@@ -2,6 +2,7 @@
 #include "blood_song/DesktopSession.hpp"
 #include "blood_song/GameWorld.hpp"
 #include "blood_song/Renderer.hpp"
+#include "umbra/audio/WavLoader.hpp"
 #include "umbra/rhi/Rhi.hpp"
 
 #include <array>
@@ -860,6 +861,127 @@ void test_stage6_to_9_vertical_slice_and_rpg() {
     }
 }
 
+void test_stage10_generated_art_audio_ux_and_xp() {
+    namespace fs = std::filesystem;
+    const std::string repo_root = "/home/antigravity/umbra25d";
+    const auto cat = blood_song::CanonicalCatalog::load_from_data_dir(repo_root + "/games/blood_song/data");
+
+    // 1. Generated candidate artworks loaded cleanly in BloodSongRenderer
+    blood_song::BloodSongRenderer renderer{};
+    BS_CHECK(renderer.init(repo_root));
+    BS_CHECK(renderer.has_title_keyart());
+    BS_CHECK(renderer.has_crypt_arena());
+    BS_CHECK(renderer.has_vfx_sheet());
+    BS_CHECK(fs::exists(repo_root + "/games/blood_song/assets/blood_song_crypt_arena_normal.png"));
+    BS_CHECK(fs::exists(repo_root + "/games/blood_song/assets/blood_song_vfx_sheet.json"));
+    BS_CHECK(fs::exists(repo_root + "/games/blood_song/assets/blood_song_generated_art_manifest.json"));
+
+    // 2. New SFX clips are finite, non-silent, and bounded
+    auto check_clip_rms = [](const umbra::audio::WavClip& clip) {
+        if (clip.samples.empty()) return false;
+        double sum_sq = 0.0;
+        float max_abs = 0.0f;
+        for (float s : clip.samples) {
+            if (!std::isfinite(s)) return false;
+            sum_sq += static_cast<double>(s) * static_cast<double>(s);
+            max_abs = std::max(max_abs, std::fabs(s));
+        }
+        const double rms = std::sqrt(sum_sq / static_cast<double>(clip.samples.size()));
+        return rms > 0.02 && max_abs <= 1.0f;
+    };
+    BS_CHECK(check_clip_rms(umbra::audio::ProceduralSfxFactory::create_hurt_thud(48000u)));
+    BS_CHECK(check_clip_rms(umbra::audio::ProceduralSfxFactory::create_potion_gulp(48000u)));
+    BS_CHECK(check_clip_rms(umbra::audio::ProceduralSfxFactory::create_room_clear_fanfare(48000u)));
+    BS_CHECK(check_clip_rms(umbra::audio::ProceduralSfxFactory::create_level_up_chord(48000u)));
+    BS_CHECK(check_clip_rms(umbra::audio::ProceduralSfxFactory::create_footstep_stone(48000u)));
+
+    // 3. AudioEngine track switching, volume clamping & 10-event dispatch
+    blood_song::BloodSongAudio audio{};
+    BS_CHECK(audio.init(true));
+    BS_CHECK(audio.active_track() == blood_song::BloodSongTrack::Forest);
+    audio.switch_track(blood_song::BloodSongTrack::Cathedral, 0.25f);
+    BS_CHECK(audio.active_track() == blood_song::BloodSongTrack::Cathedral);
+    audio.switch_track(blood_song::BloodSongTrack::Boss, 0.25f);
+    BS_CHECK(audio.active_track() == blood_song::BloodSongTrack::Boss);
+    audio.set_master_volume(1.8f);
+    audio.set_music_volume(-0.5f);
+    audio.set_sfx_volume(0.65f);
+    BS_CHECK(std::fabs(audio.master_volume() - 1.0f) < 1e-4f);
+    BS_CHECK(std::fabs(audio.music_volume() - 0.0f) < 1e-4f);
+    BS_CHECK(std::fabs(audio.sfx_volume() - 0.65f) < 1e-4f);
+
+    blood_song::AudioEvents ev{};
+    ev.slash = true;
+    ev.heavy_hit = true;
+    ev.dodge = true;
+    ev.perfect_dodge = true;
+    ev.boss_slam = true;
+    ev.hurt = true;
+    ev.potion = true;
+    ev.room_clear = true;
+    ev.level_up = true;
+    ev.footstep = true;
+    audio.dispatch(ev, 3.0f, 6.0f);
+    BS_CHECK(audio.sfx_played_count() == 10u);
+    audio.pump_deterministic(1024u);
+
+    // 4. DesktopSession .cfg sidecar persistence (volumes, reverb, conflict-swap InputBindings)
+    blood_song::GameWorld w(cat);
+    const fs::path save_path = fs::temp_directory_path() / "bs_ux_roundtrip.usave";
+    const fs::path cfg_path = save_path.string() + ".cfg";
+    fs::remove(save_path);
+    fs::remove(cfg_path);
+    {
+        blood_song::DesktopSession sess(w, save_path.string());
+        sess.set_master_volume(0.80f);
+        sess.set_music_volume(0.55f);
+        sess.set_sfx_volume(0.90f);
+        sess.set_reverb_preset(umbra::audio::ReverbPreset::Crypt);
+        BS_CHECK(sess.rebind_keyboard_swap(umbra::input::SemanticAction::Jump, umbra::input::kKeyJ));
+        BS_CHECK(sess.save_now());
+        BS_CHECK(sess.save_settings());
+        BS_CHECK(fs::exists(cfg_path));
+    }
+    {
+        blood_song::GameWorld w2(cat);
+        blood_song::DesktopSession sess2(w2, save_path.string());
+        BS_CHECK(sess2.load_save());
+        BS_CHECK(std::fabs(sess2.master_volume() - 0.80f) < 1e-3f);
+        BS_CHECK(std::fabs(sess2.music_volume() - 0.55f) < 1e-3f);
+        BS_CHECK(std::fabs(sess2.sfx_volume() - 0.90f) < 1e-3f);
+        BS_CHECK(sess2.reverb_preset() == umbra::audio::ReverbPreset::Crypt);
+        BS_CHECK(sess2.bindings().get(umbra::input::SemanticAction::Jump).keyboard_code == umbra::input::kKeyJ);
+        sess2.apply_audio_settings(&audio);
+        BS_CHECK(std::fabs(audio.master_volume() - 0.80f) < 1e-3f);
+        BS_CHECK(audio.reverb_preset() == umbra::audio::ReverbPreset::Crypt);
+    }
+    fs::remove(save_path);
+    fs::remove(cfg_path);
+
+    // 5. Footstep event while running on ground & XP curve monotonicity
+    BS_CHECK(blood_song::GameWorld::xp_for_next_level(2u) > blood_song::GameWorld::xp_for_next_level(1u));
+    w.start_stage(1u);
+    bool saw_footstep = false;
+    for (int i = 0; i < 60; ++i) {
+        blood_song::FrameInput in{};
+        in.move_x = 1.0f;
+        w.step(in, blood_song::kSimFixedDt);
+        if (w.audio_events().footstep) saw_footstep = true;
+    }
+    BS_CHECK(saw_footstep);
+
+    // 6. TitleMenu and Stage 10 boss scenes render non-empty sprites
+    umbra::rhi::RenderScene25D title_sc{};
+    w.set_mode(blood_song::GameMode::TitleMenu);
+    renderer.render_frame(w, title_sc, 1920u, 1080u, true);
+    BS_CHECK(!title_sc.sprites.empty());
+
+    umbra::rhi::RenderScene25D boss_sc{};
+    w.start_stage(10u);
+    renderer.render_frame(w, boss_sc, 1920u, 1080u, true);
+    BS_CHECK(!boss_sc.sprites.empty());
+}
+
 } // namespace
 
 int main() {
@@ -875,6 +997,7 @@ int main() {
     test_stage5_alaric_flipbook_sheets_and_sidecars();
     test_stage5_alaric_state_machine_and_renderer_wiring();
     test_stage6_to_9_vertical_slice_and_rpg();
+    test_stage10_generated_art_audio_ux_and_xp();
 
     if (g_failures == 0) {
         std::cout << "[PASS] Blood Song test suite passed (" << g_checks << " checks, 0 failures)\n";

@@ -53,14 +53,22 @@ public:
     [[nodiscard]] uint32_t sample_rate() const noexcept { return sample_rate_.load(std::memory_order_acquire); }
     [[nodiscard]] uint32_t frames_per_buffer() const noexcept { return frames_per_buffer_.load(std::memory_order_acquire); }
 
+    void render_rt_callback(std::span<float> interleaved_lr) noexcept;
+    [[nodiscard]] bool should_stop_rt() const noexcept { return stop_requested_.load(std::memory_order_acquire); }
+    void record_rt_frames(uint64_t frames) noexcept { frames_mixed_.fetch_add(frames, std::memory_order_relaxed); }
+
 private:
     enum class BackendKind : uint8_t {
         NullCapture = 0,
         Alsa = 1,
-        WinMM = 2
+        WinMM = 2,
+        AAudio = 3
     };
 
     void mix_block(std::span<float> interleaved_lr) noexcept;
+
+    bool try_open_aaudio() noexcept;
+    void close_aaudio() noexcept;
 
     bool try_open_alsa() noexcept;
     void close_alsa() noexcept;
@@ -84,6 +92,8 @@ private:
     std::vector<float> sfx_scratch_lr_{};
     std::vector<float> bgm_scratch_lr_{};
     std::vector<int16_t> pcm_s16_buffer_{};
+
+    [[maybe_unused]] void* aaudio_stream_ = nullptr;
 
     [[maybe_unused]] void* alsa_handle_ = nullptr;
     [[maybe_unused]] bool alsa_uses_float_ = true;

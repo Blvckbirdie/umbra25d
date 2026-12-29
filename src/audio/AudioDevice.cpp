@@ -9,6 +9,10 @@
 #include <cmath>
 #include <span>
 
+#if defined(__ANDROID__)
+#include <aaudio/AAudio.h>
+#endif
+
 #if defined(UMBRA_HAS_ALSA) && UMBRA_HAS_ALSA
 #include <alsa/asoundlib.h>
 #include <cerrno>
@@ -136,10 +140,98 @@ std::string_view AudioDevice::backend_name() const noexcept {
             return std::string_view{"ALSA"};
         case BackendKind::WinMM:
             return std::string_view{"WinMM"};
+        case BackendKind::AAudio:
+            return std::string_view{"AAudio"};
         case BackendKind::NullCapture:
         default:
             return std::string_view{"NullCapture"};
     }
+}
+
+void AudioDevice::render_rt_callback(std::span<float> interleaved_lr) noexcept {
+    // Chunk into blocks <= 4096 stereo frames (8192 floats) so preallocated scratch buffers never resize.
+    constexpr std::size_t kMaxChunkSamples = 8192u;
+    std::size_t offset = 0u;
+    while (offset < interleaved_lr.size()) {
+        const std::size_t n = std::min(kMaxChunkSamples, interleaved_lr.size() - offset);
+        mix_block(interleaved_lr.subspan(offset, n));
+        offset += n;
+    }
+}
+
+#if defined(__ANDROID__)
+namespace {
+aaudio_data_callback_result_t umbra_aaudio_data_cb(
+    AAudioStream* /*stream*/,
+    void* user_data,
+    void* audio_data,
+    int32_t num_frames) noexcept {
+    auto* self = static_cast<AudioDevice*>(user_data);
+    if (self == nullptr || self->should_stop_rt()) {
+        return AAUDIO_CALLBACK_RESULT_STOP;
+    }
+    if (audio_data != nullptr && num_frames > 0) {
+        const std::size_t samples = static_cast<std::size_t>(num_frames) * 2u;
+        self->render_rt_callback(std::span<float>{static_cast<float*>(audio_data), samples});
+        self->record_rt_frames(static_cast<uint64_t>(num_frames));
+    }
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+} // namespace
+#endif
+
+bool AudioDevice::try_open_aaudio() noexcept {
+#if defined(__ANDROID__)
+    if (config_.prefer_null_device) {
+        return false;
+    }
+    AAudioStreamBuilder* builder = nullptr;
+    if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || builder == nullptr) {
+        return false;
+    }
+    const int32_t target_sr = static_cast<int32_t>(sample_rate_.load(std::memory_order_acquire));
+    const int32_t target_fpb = static_cast<int32_t>(frames_per_buffer_.load(std::memory_order_acquire));
+    AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
+    AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
+    AAudioStreamBuilder_setChannelCount(builder, 2);
+    AAudioStreamBuilder_setSampleRate(builder, target_sr);
+    AAudioStreamBuilder_setFramesPerDataCallback(builder, target_fpb);
+    AAudioStreamBuilder_setDataCallback(builder, &umbra_aaudio_data_cb, this);
+
+    AAudioStream* stream = nullptr;
+    const aaudio_result_t open_res = AAudioStreamBuilder_openStream(builder, &stream);
+    AAudioStreamBuilder_delete(builder);
+    if (open_res != AAUDIO_OK || stream == nullptr) {
+        return false;
+    }
+    const int32_t actual_sr = AAudioStream_getSampleRate(stream);
+    if (actual_sr > 0) {
+        sample_rate_.store(sanitize_sample_rate(static_cast<uint32_t>(actual_sr)), std::memory_order_release);
+    }
+    aaudio_stream_ = static_cast<void*>(stream);
+    if (AAudioStream_requestStart(stream) != AAUDIO_OK) {
+        AAudioStream_close(stream);
+        aaudio_stream_ = nullptr;
+        return false;
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+void AudioDevice::close_aaudio() noexcept {
+#if defined(__ANDROID__)
+    if (aaudio_stream_ != nullptr) {
+        auto* stream = static_cast<AAudioStream*>(aaudio_stream_);
+        (void)AAudioStream_requestStop(stream);
+        (void)AAudioStream_close(stream);
+        aaudio_stream_ = nullptr;
+    }
+#else
+    aaudio_stream_ = nullptr;
+#endif
 }
 
 void AudioDevice::mix_block(std::span<float> interleaved_lr) noexcept {
@@ -364,7 +456,9 @@ bool AudioDevice::start() noexcept {
     null_in_mixer_.store(false, std::memory_order_release);
 
     BackendKind selected = BackendKind::NullCapture;
-    if (try_open_alsa()) {
+    if (try_open_aaudio()) {
+        selected = BackendKind::AAudio;
+    } else if (try_open_alsa()) {
         selected = BackendKind::Alsa;
     } else if (try_open_winmm()) {
         selected = BackendKind::WinMM;
@@ -372,6 +466,11 @@ bool AudioDevice::start() noexcept {
 
     backend_kind_.store(static_cast<uint8_t>(selected), std::memory_order_release);
     running_.store(true, std::memory_order_release);
+
+    if (selected == BackendKind::AAudio) {
+        // AAudio drives rendering on its own high-priority RT audio callback thread.
+        return true;
+    }
 
     try {
         if (selected == BackendKind::Alsa) {
@@ -383,6 +482,7 @@ bool AudioDevice::start() noexcept {
         }
     } catch (...) {
         running_.store(false, std::memory_order_release);
+        close_aaudio();
         close_alsa();
         close_winmm();
         backend_kind_.store(static_cast<uint8_t>(BackendKind::NullCapture), std::memory_order_release);
@@ -408,6 +508,7 @@ void AudioDevice::stop() noexcept {
         worker_thread_.join();
     }
 
+    close_aaudio();
     close_alsa();
     close_winmm();
     running_.store(false, std::memory_order_release);

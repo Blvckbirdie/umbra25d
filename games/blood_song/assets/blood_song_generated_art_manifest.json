@@ -1,0 +1,33 @@
+{
+  "project": "Blood Song",
+  "generator": "generate_image",
+  "review_status": "candidata_para_revisao",
+  "assets": [
+    {
+      "file": "blood_song_title_keyart.png",
+      "size": [
+        1280,
+        720
+      ],
+      "role": "title_screen_backdrop"
+    },
+    {
+      "file": "blood_song_crypt_arena.png",
+      "size": [
+        1280,
+        720
+      ],
+      "role": "boss_stage10_arena_backdrop",
+      "normal_map": "blood_song_crypt_arena_normal.png"
+    },
+    {
+      "file": "blood_song_vfx_sheet.png",
+      "size": [
+        1024,
+        1024
+      ],
+      "role": "combat_vfx_atlas_rgba",
+      "meta": "blood_song_vfx_sheet.json"
+    }
+  ]
+}

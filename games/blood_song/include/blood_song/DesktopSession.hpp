@@ -23,6 +23,8 @@ public:
 
     [[nodiscard]] bool load_save();
     [[nodiscard]] bool save_now() const;
+    [[nodiscard]] bool load_settings();
+    [[nodiscard]] bool save_settings() const;
 
     void handle_window_input(
         const umbra::platform::WindowInputState& win_in,
@@ -30,6 +32,29 @@ public:
 
     void set_save_path(std::string path) { save_path_ = std::move(path); }
     [[nodiscard]] const std::string& save_path() const noexcept { return save_path_; }
+    [[nodiscard]] std::string settings_path() const { return save_path_.empty() ? std::string{} : (save_path_ + ".cfg"); }
+
+    // Audio UX controls (persisted in sidecar .cfg so SaveData v2 stays untouched)
+    void set_master_volume(float vol) noexcept;
+    void set_music_volume(float vol) noexcept;
+    void set_sfx_volume(float vol) noexcept;
+    void set_reverb_preset(umbra::audio::ReverbPreset preset) noexcept { reverb_preset_ = preset; }
+    void apply_audio_settings(BloodSongAudio* audio) const noexcept;
+    [[nodiscard]] float master_volume() const noexcept { return master_volume_; }
+    [[nodiscard]] float music_volume() const noexcept { return music_volume_; }
+    [[nodiscard]] float sfx_volume() const noexcept { return sfx_volume_; }
+    [[nodiscard]] umbra::audio::ReverbPreset reverb_preset() const noexcept { return reverb_preset_; }
+
+    // Control rebinding UX (conflict-swap via InputBindings, persisted in sidecar .cfg)
+    [[nodiscard]] umbra::input::InputBindings& bindings() noexcept { return bindings_; }
+    [[nodiscard]] const umbra::input::InputBindings& bindings() const noexcept { return bindings_; }
+    bool rebind_keyboard_swap(umbra::input::SemanticAction action, std::uint32_t new_key_code) noexcept {
+        return bindings_.rebind_keyboard_swap(action, new_key_code);
+    }
+    bool rebind_gamepad_swap(umbra::input::SemanticAction action, std::uint32_t new_pad_code) noexcept {
+        return bindings_.rebind_gamepad_swap(action, new_pad_code);
+    }
+    void reset_bindings_to_defaults() noexcept { bindings_.reset_to_defaults(); }
 
     [[nodiscard]] bool quit_requested() const noexcept { return quit_requested_; }
     [[nodiscard]] bool auto_paused_by_focus() const noexcept { return auto_paused_by_focus_; }
@@ -48,6 +73,11 @@ private:
     std::uint32_t last_room_index_ = 1u;
     float checkpoint_x_ = 2.6f;
     float checkpoint_y_ = 0.0f;
+    float master_volume_ = 1.0f;
+    float music_volume_ = 0.72f;
+    float sfx_volume_ = 1.0f;
+    umbra::audio::ReverbPreset reverb_preset_ = umbra::audio::ReverbPreset::Forest;
+    umbra::input::InputBindings bindings_ = umbra::input::InputBindings::defaults();
     bool auto_paused_by_focus_ = false;
     bool quit_requested_ = false;
     bool victory_saved_for_stage_ = false;

@@ -79,6 +79,8 @@ struct PlayerState {
     float max_aura = 100.0f;
     std::uint32_t potions = 3u;
     std::uint32_t level = 1u;
+    std::uint32_t xp = 0u;
+    std::uint32_t xp_to_next = 100u;
 
     // Dodge / backdash with i-frames and attack/jump cancel
     float dodge_timer = 0.0f;
@@ -170,7 +172,7 @@ struct RoomState {
     bool adjacent_preloaded = false; // continuous transition without fade/loading screen
 };
 
-/// Deterministic 120 Hz Blood Song game simulation with Shadow Hunter: Lost World combat feel.
+/// Deterministic 120 Hz Blood Song combat and traversal simulation.
 class GameWorld {
 public:
     static constexpr float kSlowMoFinisherScale = 0.30f;
@@ -229,12 +231,17 @@ public:
     [[nodiscard]] std::uint64_t alaric_action_nonce() const noexcept { return alaric_action_nonce_; }
     [[nodiscard]] std::uint64_t sim_tick_count() const noexcept { return sim_tick_count_; }
 
+    [[nodiscard]] static constexpr std::uint32_t xp_for_next_level(std::uint32_t level) noexcept {
+        return 100u + ((level > 1u) ? (level - 1u) * 55u : 0u);
+    }
+
 private:
     void spawn_room_wave(std::uint32_t room_idx);
     void spawn_enemy(const std::string& enemy_id, float x, float hp_override = 0.0f);
     void spawn_boss_stage10();
     void try_start_attack(const FrameInput& input);
     void resolve_player_attack_hits();
+    void grant_xp(std::uint32_t amount) noexcept;
     void update_enemies(float dt);
     void update_projectiles(float dt);
     void update_vfx(float dt);
@@ -276,6 +283,7 @@ private:
     std::uint8_t blood_accessibility_ = 0u; // 0=Completo, 1=Reduzido, 2=Desligado
     std::uint64_t alaric_action_nonce_ = 0u;
     std::uint64_t sim_tick_count_ = 0u;
+    std::uint32_t footstep_tick_accum_ = 0u;
 };
 
 } // namespace blood_song

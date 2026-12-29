@@ -42,7 +42,7 @@ using umbra::math::normalize;
 using umbra::math::saturate;
 
 // kMaxGpuPointLights defined in umbra::rhi (Rhi.hpp)
-constexpr uint32_t kMaxCachedFlipbookAtlases = 8U;
+constexpr uint32_t kMaxCachedFlipbookAtlases = 16U;
 constexpr uint32_t kLegacyTexelMaxVerticesPerSprite = 12000U; // 2,000 quads
 constexpr uint32_t kLegacyTexelMaxVerticesPerFrame = 60000U;  // 10,000 quads
 

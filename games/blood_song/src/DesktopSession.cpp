@@ -1,9 +1,20 @@
 #include "blood_song/DesktopSession.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
 #include <utility>
 
 namespace blood_song {
+
+namespace {
+[[nodiscard]] float clamp_cfg_gain(float v) noexcept {
+    if (!std::isfinite(v)) return 1.0f;
+    return std::clamp(v, 0.0f, 1.0f);
+}
+} // namespace
 
 FrameInput map_window_input_to_frame_input(
     const umbra::platform::WindowInputState& win_in) noexcept {
@@ -63,12 +74,87 @@ umbra::input::SemanticInputState map_window_input_to_semantic(
 DesktopSession::DesktopSession(GameWorld& world, std::string save_path)
     : world_(world), save_path_(std::move(save_path)) {}
 
+void DesktopSession::set_master_volume(float vol) noexcept {
+    master_volume_ = clamp_cfg_gain(vol);
+}
+
+void DesktopSession::set_music_volume(float vol) noexcept {
+    music_volume_ = clamp_cfg_gain(vol);
+}
+
+void DesktopSession::set_sfx_volume(float vol) noexcept {
+    sfx_volume_ = clamp_cfg_gain(vol);
+}
+
+void DesktopSession::apply_audio_settings(BloodSongAudio* audio) const noexcept {
+    if (audio == nullptr) return;
+    audio->set_master_volume(master_volume_);
+    audio->set_music_volume(music_volume_);
+    audio->set_sfx_volume(sfx_volume_);
+    audio->set_reverb_preset(reverb_preset_);
+}
+
+bool DesktopSession::load_settings() {
+    const std::string path = settings_path();
+    if (path.empty()) return false;
+    std::ifstream in(path);
+    if (!in.is_open()) return false;
+
+    std::string line;
+    bool loaded_any = false;
+    while (std::getline(in, line)) {
+        const std::size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = line.substr(0u, eq);
+        const std::string val = line.substr(eq + 1u);
+        if (key == "master_volume") {
+            master_volume_ = clamp_cfg_gain(std::strtof(val.c_str(), nullptr));
+            loaded_any = true;
+        } else if (key == "music_volume") {
+            music_volume_ = clamp_cfg_gain(std::strtof(val.c_str(), nullptr));
+            loaded_any = true;
+        } else if (key == "sfx_volume") {
+            sfx_volume_ = clamp_cfg_gain(std::strtof(val.c_str(), nullptr));
+            loaded_any = true;
+        } else if (key == "reverb_preset") {
+            const unsigned long rp = std::strtoul(val.c_str(), nullptr, 10);
+            if (rp <= static_cast<unsigned long>(umbra::audio::ReverbPreset::Crypt)) {
+                reverb_preset_ = static_cast<umbra::audio::ReverbPreset>(rp);
+                loaded_any = true;
+            }
+        } else if (key == "bindings") {
+            if (bindings_.deserialize_kv(val)) {
+                loaded_any = true;
+            }
+        }
+    }
+    return loaded_any;
+}
+
+bool DesktopSession::save_settings() const {
+    const std::string path = settings_path();
+    if (path.empty()) return false;
+    std::ofstream out(path, std::ios::trunc);
+    if (!out.is_open()) return false;
+    out << "master_volume=" << master_volume_ << "\n"
+        << "music_volume=" << music_volume_ << "\n"
+        << "sfx_volume=" << sfx_volume_ << "\n"
+        << "reverb_preset=" << static_cast<unsigned>(reverb_preset_) << "\n"
+        << "bindings=" << bindings_.serialize_kv() << "\n";
+    return out.good();
+}
+
 void DesktopSession::reset_defaults() noexcept {
     locale_ = "pt-BR";
     cleared_stages_mask_ = 0u;
     last_room_index_ = 1u;
     checkpoint_x_ = 2.6f;
     checkpoint_y_ = 0.0f;
+    master_volume_ = 1.0f;
+    music_volume_ = 0.72f;
+    sfx_volume_ = 1.0f;
+    reverb_preset_ = umbra::audio::ReverbPreset::Forest;
+    bindings_ = umbra::input::InputBindings::defaults();
     auto_paused_by_focus_ = false;
     quit_requested_ = false;
     victory_saved_for_stage_ = false;
@@ -90,6 +176,7 @@ bool DesktopSession::load_save() {
     const auto loaded = umbra::game::load_game_file(save_path_);
     if (!loaded.has_value()) {
         reset_defaults();
+        (void)load_settings();
         return false;
     }
 
@@ -115,6 +202,7 @@ bool DesktopSession::load_save() {
     locale_ = sd.locale.empty() ? std::string("pt-BR") : sd.locale;
     checkpoint_x_ = sd.checkpoint_pos.x;
     checkpoint_y_ = std::max(0.0f, sd.checkpoint_pos.y);
+    (void)load_settings();
     return true;
 }
 
@@ -268,10 +356,18 @@ void DesktopSession::handle_window_input(
 
     if (win_in.save_pressed) {
         (void)save_now();
+        (void)save_settings();
     }
 
     if (audio != nullptr) {
         audio->set_paused(world_.mode() == GameMode::Paused);
+        if (world_.mode() == GameMode::Playing || world_.mode() == GameMode::BossIntro) {
+            audio->switch_track(
+                (world_.current_stage_number() >= 10u) ? BloodSongTrack::Boss : BloodSongTrack::Forest,
+                0.85f);
+        } else if (world_.mode() == GameMode::TitleMenu || world_.mode() == GameMode::StageSelect) {
+            audio->switch_track(BloodSongTrack::Cathedral, 0.85f);
+        }
     }
 }
 

@@ -70,6 +70,8 @@ void GameWorld::start_stage(std::uint32_t stage_number) {
     player_.aura = (stage_number_ >= 8u) ? 100.0f : 35.0f;
     player_.potions = 3u;
     player_.level = stage_number_;
+    player_.xp = 0u;
+    player_.xp_to_next = xp_for_next_level(player_.level);
     player_.x = 2.6f;
     player_.y = 0.0f;
     player_.on_ground = true;
@@ -84,6 +86,7 @@ void GameWorld::start_stage(std::uint32_t stage_number) {
     kills_total_ = 0u;
     hits_landed_ = 0u;
     sim_tick_count_ = 0u;
+    footstep_tick_accum_ = 0u;
     ++alaric_action_nonce_;
 
     if (!st.boss_id.empty()) {
@@ -230,7 +233,7 @@ void GameWorld::try_start_attack(const FrameInput& input) {
         audio_events_.slash = true;
         ++alaric_action_nonce_;
 
-        // Forward lunge / launcher / slam momentum (Shadow Hunter + SotN sync)
+        // Forward lunge / launcher / slam momentum (Blood Song 120 Hz combat feel)
         if (kind == AttackKind::FrenteInvestida) {
             player_.vx = player_.facing * 9.8f;
         } else if (kind == AttackKind::Slot2InvestidaAprimorada) {
@@ -366,6 +369,7 @@ void GameWorld::resolve_player_attack_hits() {
             player_.aura = std::min(player_.max_aura, player_.aura + e.aura_reward);
             const std::uint64_t gold_gain = static_cast<std::uint64_t>((e.is_boss ? 250.0f : 18.0f) * totals.drop_mult);
             rpg_.add_gold(gold_gain);
+            grant_xp(e.is_boss ? 180u : 28u);
             // 0.30x slow-mo finisher on boss kill or heavy combo kill (restores 1.0x after timer)
             if (e.is_boss || atk.kind == AttackKind::Slot4Ultimate) {
                 slow_mo_timer_ = 0.55f;
@@ -374,12 +378,25 @@ void GameWorld::resolve_player_attack_hits() {
     }
 
     if (hit_any) {
-        // Micro-lift when landing aerial hits (Shadow Hunter / SotN feel)
+        // Micro-lift when landing aerial hits (Blood Song aerial combat feel)
         if (!player_.on_ground && player_.vy < 3.8f) {
             player_.vy = 3.8f;
         }
         hitstop_timer_ = std::max(hitstop_timer_, atk.hitstop_s * 0.65f);
         screen_shake_ = std::max(screen_shake_, (atk.kind >= AttackKind::Slot1CorteGiratorio) ? 0.55f : 0.22f);
+    }
+}
+
+void GameWorld::grant_xp(std::uint32_t amount) noexcept {
+    if (amount == 0u) return;
+    player_.xp += amount;
+    while (player_.xp >= player_.xp_to_next && player_.level < 99u) {
+        player_.xp -= player_.xp_to_next;
+        player_.level++;
+        player_.xp_to_next = xp_for_next_level(player_.level);
+        player_.max_hp += 8.0f;
+        player_.hp = std::min(player_.max_hp, player_.hp + 15.0f);
+        audio_events_.level_up = true;
     }
 }
 
@@ -586,6 +603,9 @@ void GameWorld::update_projectiles(float dt) {
                         e.alive = false;
                         kills_total_++;
                         player_.aura = std::min(player_.max_aura, player_.aura + e.aura_reward);
+                        const RpgStatTotals totals = rpg_.compute_totals();
+                        rpg_.add_gold(static_cast<std::uint64_t>((e.is_boss ? 250.0f : 18.0f) * totals.drop_mult));
+                        grant_xp(e.is_boss ? 180u : 28u);
                     }
                     p.alive = false;
                     break;
@@ -807,6 +827,15 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
         }
     } else {
         player_.coyote_timer = phys_.coyote_ticks;
+        if (std::fabs(player_.vx) > 2.0f && !player_.is_dodging()) {
+            footstep_tick_accum_++;
+            if (footstep_tick_accum_ >= 34u) {
+                footstep_tick_accum_ = 0u;
+                audio_events_.footstep = true;
+            }
+        } else {
+            footstep_tick_accum_ = 28u;
+        }
     }
 
     // Smooth camera follow clamped inside room
@@ -820,6 +849,9 @@ void GameWorld::step(const FrameInput& input, float dt_sec) {
     // Check room clear -> GO arrow -> cross threshold arch
     const bool any_alive = std::any_of(enemies_.begin(), enemies_.end(), [](const EnemyEntity& e) { return e.alive; });
     if (!any_alive) {
+        if (!room_.room_cleared) {
+            audio_events_.room_clear = true;
+        }
         room_.room_cleared = true;
         if (room_.room_index < room_.room_total) {
             room_.go_visible = true;

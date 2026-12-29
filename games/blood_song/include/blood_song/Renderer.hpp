@@ -42,6 +42,9 @@ public:
     [[nodiscard]] const umbra::art::FlipbookClip* alaric_clip(std::string_view movement) const noexcept;
     [[nodiscard]] const umbra::art::FlipbookPlayer& alaric_player() const noexcept { return alaric_player_; }
     [[nodiscard]] bool has_forest_swamp_parallax() const noexcept { return forest_swamp_layers_[0].valid(); }
+    [[nodiscard]] bool has_title_keyart() const noexcept { return title_keyart_.valid(); }
+    [[nodiscard]] bool has_crypt_arena() const noexcept { return crypt_arena_.valid(); }
+    [[nodiscard]] bool has_vfx_sheet() const noexcept { return vfx_sheet_.valid(); }
 
 private:
     bool initialized_ = false;
@@ -62,6 +65,13 @@ private:
     umbra::art::FlipbookAtlas heroes_party_atlas_{};
     std::array<umbra::art::UvRect, 4> uv_party_heroes_{}; // roderick, borin, morgana (no hat), calenor
     std::array<umbra::art::FlipbookAtlas, 6> forest_swamp_layers_{};
+    umbra::art::FlipbookAtlas title_keyart_{};
+    umbra::art::FlipbookAtlas crypt_arena_{};
+    umbra::art::FlipbookAtlas vfx_sheet_{};
+    umbra::art::UvRect uv_vfx_slash_{0.0f, 0.0f, 0.5f, 0.5f};
+    umbra::art::UvRect uv_vfx_impact_{0.5f, 0.0f, 0.5f, 0.5f};
+    umbra::art::UvRect uv_vfx_rune_{0.0f, 0.5f, 0.5f, 0.5f};
+    umbra::art::UvRect uv_vfx_spore_{0.5f, 0.5f, 0.5f, 0.5f};
     umbra::art::SlashRibbonTrail slash_ribbon_{};
     umbra::gameplay::SparkParticlePool spark_pool_{256u};
     umbra::art::FlipbookAtlas alaric_locomotion_atlas_{};

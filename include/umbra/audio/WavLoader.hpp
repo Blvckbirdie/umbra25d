@@ -37,6 +37,11 @@ public:
     [[nodiscard]] static WavClip create_perfect_dodge_chime(uint32_t sr = 48000);
     [[nodiscard]] static WavClip create_backdash_whoosh(uint32_t sr = 48000);
     [[nodiscard]] static WavClip create_warden_slam(uint32_t sr = 48000);
+    [[nodiscard]] static WavClip create_hurt_thud(uint32_t sr = 48000);
+    [[nodiscard]] static WavClip create_potion_gulp(uint32_t sr = 48000);
+    [[nodiscard]] static WavClip create_room_clear_fanfare(uint32_t sr = 48000);
+    [[nodiscard]] static WavClip create_level_up_chord(uint32_t sr = 48000);
+    [[nodiscard]] static WavClip create_footstep_stone(uint32_t sr = 48000);
 };
 
 } // namespace umbra::audio

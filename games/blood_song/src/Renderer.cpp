@@ -88,6 +88,17 @@ bool BloodSongRenderer::init(const std::string& repo_root) {
     if (auto bg = umbra::art::load_flipbook_atlas_png(repo_root + "/assets/ui/menu_bg_gothic.png"); bg) {
         menu_bg_ = std::move(*bg);
     }
+    if (auto tk = umbra::art::load_flipbook_atlas_png(repo_root + "/games/blood_song/assets/blood_song_title_keyart.png"); tk) {
+        title_keyart_ = std::move(*tk);
+    }
+    if (auto ca = umbra::art::load_flipbook_atlas_png(
+            repo_root + "/games/blood_song/assets/blood_song_crypt_arena.png",
+            repo_root + "/games/blood_song/assets/blood_song_crypt_arena_normal.png"); ca) {
+        crypt_arena_ = std::move(*ca);
+    }
+    if (auto vx = umbra::art::load_flipbook_atlas_png(repo_root + "/games/blood_song/assets/blood_song_vfx_sheet.png"); vx) {
+        vfx_sheet_ = std::move(*vx);
+    }
 
     // Load Alaric 12-frame Locomotion & Combat Flipbook Atlases + Normal Maps + 19 Sidecar JSONs
     if (auto loco = umbra::art::load_flipbook_atlas_png(
@@ -178,9 +189,18 @@ void BloodSongRenderer::render_frame(
     const float shake_y = (world.screen_shake() > 0.01f) ? (std::cos(time_s * 57.0f) * 10.0f * world.screen_shake()) : 0.0f;
 
     if (world.mode() == GameMode::TitleMenu) {
+        if (title_keyart_.valid()) {
+            ui_.set_menu_backdrop(&title_keyart_);
+        }
         (void)ui_.draw_title_menu();
+        if (menu_bg_.valid()) {
+            ui_.set_menu_backdrop(&menu_bg_);
+        }
         ui_.end_frame();
         return;
+    }
+    if (menu_bg_.valid()) {
+        ui_.set_menu_backdrop(&menu_bg_);
     }
 
     if (world.mode() == GameMode::StageSelect) {
@@ -282,8 +302,32 @@ void BloodSongRenderer::render_frame(
     for (std::size_t i = 0u; i < forest_swamp_layers_.size(); ++i) {
         scene.parallax_layers[i] = forest_swamp_layers_[i].valid() ? &forest_swamp_layers_[i] : nullptr;
     }
+    const std::size_t stage_sprites_begin = scene.sprites.size();
     const float cam_px = world.camera_x() * 88.0f + shake_x;
     ui_.draw_parallax_gothic_stage(cam_px, shake_y, time_s, rig_, biome_light);
+    // Keep stage backdrop behind lit hero sprites (PASS 3 z_layer < 7.0f) while preserving layer order.
+    for (std::size_t i = stage_sprites_begin; i < scene.sprites.size(); ++i) {
+        if (scene.sprites[i].z_layer >= 7.0f && scene.sprites[i].z_layer < 7.30f) {
+            scene.sprites[i].z_layer -= 7.0f;
+            scene.sprites[i].material.normal_strength = 0.0f;
+        }
+    }
+    if (is_boss_stage && crypt_arena_.valid()) {
+        const EnemyEntity* b_ref = world.active_boss();
+        const bool enraged = (b_ref != nullptr && b_ref->boss_phase >= 3u);
+        const umbra::math::Vec4 arena_tint = enraged
+            ? umbra::math::Vec4{1.05f, 0.80f, 0.82f, 0.94f}
+            : umbra::math::Vec4{0.94f, 0.98f, 0.95f, 0.94f};
+        const float pan_x = std::clamp((world.camera_x() - 9.0f) * -14.0f, -96.0f, 96.0f) + shake_x * 0.35f;
+        emit_logical_sprite(scene, vp, &crypt_arena_,
+                            vp.logical_w * 0.5f + pan_x,
+                            vp.logical_h * 0.5f + shake_y * 0.25f,
+                            vp.logical_w * 1.14f,
+                            vp.logical_h * 1.06f,
+                            {0.0f, 0.0f, 1.0f, 1.0f},
+                            arena_tint,
+                            0.35f);
+    }
 
     const float ground_y = vp.logical_h * 0.80f;
     const float px_per_m = 98.0f;
@@ -410,6 +454,12 @@ void BloodSongRenderer::render_frame(
                 const umbra::math::Vec4 ba = (e.boss_phase >= 3u)
                     ? umbra::math::Vec4{0.92f, 0.24f, 0.18f, 0.72f}
                     : umbra::math::Vec4{0.18f, 0.88f, 0.42f, 0.62f};
+                if (vfx_sheet_.valid()) {
+                    const float pulse = 0.92f + 0.08f * std::sin(time_s * 4.5f);
+                    emit_logical_sprite(scene, vp, &vfx_sheet_,
+                                        sx, ground_y - 10.0f, draw_w * 1.40f * pulse, 125.0f * pulse,
+                                        uv_vfx_rune_, ba, 7.43f);
+                }
                 emit_logical_sprite(scene, vp, &p33_atlas_.atlas,
                                     sx, ground_y - draw_h * 0.50f, draw_w * 1.35f, draw_h * 1.25f,
                                     p33_atlas_.uv_aura_flame, ba, 7.42f);
@@ -491,6 +541,12 @@ void BloodSongRenderer::render_frame(
         const umbra::math::Vec2 hero_world_size{(draw_w / vp.logical_w) * world_w, (draw_h / vp.logical_h) * world_h};
         const umbra::art::UvRect frame_uv = alaric_player_.current_frame().uv;
 
+        // Ground contact shadow beneath hero (in PASS 3 between backdrop 0.35f and hero 2.0f)
+        const float hero_sh_sc = std::max(0.32f, 1.0f / (1.0f + p.y * 0.42f));
+        emit_logical_sprite(scene, vp, &p33_atlas_.atlas,
+                            hero_sx, ground_y + 4.0f, 155.0f * hero_sh_sc, 38.0f * hero_sh_sc,
+                            p33_atlas_.uv_ground_shadow, {1.0f, 1.0f, 1.0f, 0.80f * hero_sh_sc}, 1.80f);
+
         // Dash / Dodge crimson afterimages using active FlipbookFrame UV
         if (p.is_dodging()) {
             for (int g = 1; g <= 2; ++g) {
@@ -537,26 +593,49 @@ void BloodSongRenderer::render_frame(
     if (!world.slashes().empty()) {
         const float slash_p = std::clamp(world.slashes().back().age_s / std::max(0.001f, world.slashes().back().duration_s), 0.0f, 1.0f);
         const float sa = (1.0f - slash_p) * 0.90f;
-        emit_logical_sprite(scene, vp, &p33_atlas_.atlas,
+        const auto* slash_atlas = vfx_sheet_.valid() ? &vfx_sheet_ : &p33_atlas_.atlas;
+        const auto slash_uv = vfx_sheet_.valid() ? uv_vfx_slash_ : p33_atlas_.uv_slash_ribbon;
+        emit_logical_sprite(scene, vp, slash_atlas,
                             hero_sx + p.facing * 92.0f,
                             ground_y - p.y * 92.0f - 175.0f,
-                            185.0f, 130.0f,
-                            p33_atlas_.uv_slash_ribbon,
-                            {1.35f, 0.28f, 0.34f, sa},
+                            vfx_sheet_.valid() ? 225.0f : 185.0f,
+                            vfx_sheet_.valid() ? 165.0f : 130.0f,
+                            slash_uv,
+                            vfx_sheet_.valid() ? umbra::math::Vec4{1.25f, 1.05f, 1.05f, sa} : umbra::math::Vec4{1.35f, 0.28f, 0.34f, sa},
                             2.15f,
                             p.facing < 0.0f);
+        if (vfx_sheet_.valid() && world.hitstop_remaining() > 0.0f) {
+            emit_logical_sprite(scene, vp, &vfx_sheet_,
+                                hero_sx + p.facing * 126.0f,
+                                ground_y - p.y * 92.0f - 172.0f,
+                                180.0f, 180.0f,
+                                uv_vfx_impact_,
+                                {1.35f, 1.15f, 0.95f, 0.92f},
+                                2.18f,
+                                false);
+        }
     }
 
-    // 4. Painted Projectiles (Player blood wave = crimson; Enemy poison/root = toxic emerald-violet!)
+    // 4. Painted Projectiles (Player blood wave = crimson slash; Enemy poison/root = emerald spore orb!)
     for (const auto& proj : world.projectiles()) {
         const float px = world_to_screen_x(proj.x);
         const float py = ground_y - proj.y * 92.0f;
-        const umbra::math::Vec4 p_tint = proj.from_player
-            ? umbra::math::Vec4{1.25f, 0.28f, 0.30f, 0.96f}
-            : umbra::math::Vec4{0.42f, 1.28f, 0.38f, 0.96f};
-        emit_logical_sprite(scene, vp, &p33_atlas_.atlas,
-                            px, py, proj.from_player ? 148.0f : 96.0f, proj.from_player ? 112.0f : 72.0f,
-                            p33_atlas_.uv_slash_ribbon, p_tint, 7.68f, proj.vx < 0.0f);
+        if (vfx_sheet_.valid()) {
+            const umbra::art::UvRect p_uv = proj.from_player ? uv_vfx_slash_ : uv_vfx_spore_;
+            const umbra::math::Vec4 p_tint = proj.from_player
+                ? umbra::math::Vec4{1.30f, 0.95f, 0.95f, 0.96f}
+                : umbra::math::Vec4{1.15f, 1.32f, 1.05f, 0.96f};
+            emit_logical_sprite(scene, vp, &vfx_sheet_,
+                                px, py, proj.from_player ? 168.0f : 112.0f, proj.from_player ? 128.0f : 112.0f,
+                                p_uv, p_tint, 7.68f, proj.vx < 0.0f);
+        } else {
+            const umbra::math::Vec4 p_tint = proj.from_player
+                ? umbra::math::Vec4{1.25f, 0.28f, 0.30f, 0.96f}
+                : umbra::math::Vec4{0.42f, 1.28f, 0.38f, 0.96f};
+            emit_logical_sprite(scene, vp, &p33_atlas_.atlas,
+                                px, py, proj.from_player ? 148.0f : 96.0f, proj.from_player ? 112.0f : 72.0f,
+                                p33_atlas_.uv_slash_ribbon, p_tint, 7.68f, proj.vx < 0.0f);
+        }
     }
 
     // 5. Painted Gothic Threshold Arch & Flaming "GO" Arrow at Room Exit

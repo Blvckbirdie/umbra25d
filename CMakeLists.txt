@@ -277,7 +277,7 @@ if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/umbra_descent/
   endif()
 endif()
 
-# Game Project: Blood Song (Symphony-of-Blood canonical characters + Shadow Hunter: Lost World 120 Hz gameplay)
+# Game Project: Blood Song (original 2.5D gothic action-RPG at 120 Hz on Umbra25D)
 if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/blood_song/src/CanonicalData.cpp")
   add_library(blood_song_core STATIC
     games/blood_song/src/CanonicalData.cpp
