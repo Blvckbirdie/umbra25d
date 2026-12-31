@@ -321,6 +321,11 @@ if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/blood_song_3p_p
   target_link_libraries(blood_song_3p_proto PRIVATE umbra::engine)
 endif()
 
+if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/shadow_hunter_remake/main.cpp")
+  add_executable(shadow_hunter_remake apps/shadow_hunter_remake/main.cpp)
+  target_link_libraries(shadow_hunter_remake PRIVATE umbra::engine)
+endif()
+
 include(Install)
 
 # Configuration summary
