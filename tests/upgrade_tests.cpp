@@ -9,6 +9,8 @@
 #include "umbra/input/SemanticInput.hpp"
 #include "umbra/math/Math.hpp"
 #include "umbra/navigation/GridPathfinder2D.hpp"
+#include "umbra/navigation/RecastBridge.hpp"
+#include "umbra/physics/JoltBridge.hpp"
 #include "umbra/physics/LevelMechanics.hpp"
 #include "umbra/platform/MobileTouchBridge.hpp"
 #include "umbra/platform/PlatformContractHarness.hpp"
@@ -20,6 +22,7 @@
 #include "umbra/scripting/ScriptVm.hpp"
 #include "umbra/scripting/umbra_script_c_api.h"
 #include "umbra/vfx/AmbientGpuParticles.hpp"
+#include "umbra/vfx/EffekseerBridge.hpp"
 #include "umbra/vfx/GpuParticleSimulator.hpp"
 #include "umbra/vfx/VfxSystem.hpp"
 
@@ -31,6 +34,20 @@
 
 #if defined(UMBRA_HAS_IMGUI) && UMBRA_HAS_IMGUI
 #include <imgui.h>
+#endif
+
+#if defined(UMBRA_HAS_OZZ) && UMBRA_HAS_OZZ
+#include <ozz/animation/runtime/animation.h>
+#include <ozz/animation/runtime/sampling_job.h>
+#include <ozz/animation/runtime/skeleton.h>
+#endif
+
+#if defined(UMBRA_HAS_MESHOPT) && UMBRA_HAS_MESHOPT
+#include <meshoptimizer.h>
+#endif
+
+#if defined(UMBRA_HAS_FASTNOISE) && UMBRA_HAS_FASTNOISE
+#include <FastNoiseLite.h>
 #endif
 
 #include <chrono>
@@ -1256,6 +1273,127 @@ void test_course_driven_upgrades() {
     }
 }
 
+void test_third_party_tool_bridges() {
+    // 1. JoltPropsWorld (Jolt Physics 5.7 when UMBRA_HAS_JOLT=1, else kinematic fallback)
+    {
+        umbra::physics::JoltPropsWorld world{};
+        check(world.init(0.0f, 0.0f, 18.0f), "3p-jolt: init succeeds");
+#if defined(UMBRA_HAS_JOLT) && UMBRA_HAS_JOLT
+        check(world.using_jolt(), "3p-jolt: live Jolt Physics 5.7 backend active");
+#else
+        check(!world.using_jolt(), "3p-jolt: clean fallback when disabled");
+#endif
+        world.spawn_debris({5.0f, 1.5f}, {3.0f, 4.0f}, 0.14f, 1.5f, 0u);
+        world.apply_shockwave({4.5f, 0.2f}, 4.0f, 5.0f);
+        check(world.debris().size() == 1u, "3p-jolt: debris spawned");
+        for (int i = 0; i < 60; ++i) {
+            world.step(1.0f / 60.0f);
+        }
+        check(world.debris().size() == 1u &&
+                  std::isfinite(world.debris()[0].pos.x) &&
+                  std::isfinite(world.debris()[0].pos.y) &&
+                  world.debris()[0].pos.y >= 0.0f &&
+                  world.debris()[0].pos.x > 5.0f &&
+                  world.debris()[0].pos.x <= 18.0f,
+              "3p-jolt: debris simulates deterministically within floor/wall bounds");
+        for (int i = 0; i < 45; ++i) {
+            world.step(1.0f / 60.0f);
+        }
+        check(world.debris().empty(), "3p-jolt: expired debris cleaned up");
+        std::printf("  [3P-PHYSICS] backend=\"%.*s\"\n",
+                    static_cast<int>(world.backend_name().size()), world.backend_name().data());
+    }
+
+    // 2. RecastArenaNav (Recast/Detour 1.6 when UMBRA_HAS_RECAST=1, else GridPathfinder2D)
+    {
+        umbra::navigation::RecastArenaNav nav{};
+        const std::vector<umbra::navigation::NavObstacle2D> obstacles{{7.5f, 9.5f, -0.8f, 0.8f, 2.5f}};
+        check(nav.bake_arena(0.0f, 18.0f, 3.0f, obstacles, 0.35f), "3p-recast: bake_arena succeeds");
+#if defined(UMBRA_HAS_RECAST) && UMBRA_HAS_RECAST
+        check(nav.using_recast(), "3p-recast: live Recast/Detour backend active");
+#else
+        check(!nav.using_recast(), "3p-recast: GridPathfinder2D fallback active");
+#endif
+        const auto path = nav.find_path({2.0f, 0.0f}, {14.0f, 0.0f});
+        check(path.found && path.waypoints_xz.size() >= 2u, "3p-recast: path found around central obstacle");
+        std::printf("  [3P-NAV]     backend=\"%.*s\" waypoints=%zu\n",
+                    static_cast<int>(nav.backend_name().size()), nav.backend_name().data(), path.waypoints_xz.size());
+    }
+
+    // 3. EffekseerVfxBridge (Effekseer 1.80.8 core when UMBRA_HAS_EFFEKSEER=1)
+    {
+        umbra::vfx::EffekseerVfxBridge fx{};
+        const bool ok = fx.init(1024);
+#if defined(UMBRA_HAS_EFFEKSEER) && UMBRA_HAS_EFFEKSEER
+        check(ok && fx.is_available(), "3p-effekseer: live Effekseer core Manager initialized");
+        check(fx.notify_skill_trigger(1u, {3.0f, 1.0f}) && fx.total_triggers() == 1u,
+              "3p-effekseer: skill trigger accepted");
+        fx.step(1.0f / 60.0f);
+        check(fx.instance_count() == 0, "3p-effekseer: manager steps cleanly");
+#else
+        check(!ok && !fx.is_available(), "3p-effekseer: clean unavailable state when disabled");
+#endif
+        std::printf("  [3P-VFX]     backend=\"%.*s\"\n",
+                    static_cast<int>(fx.backend_name().size()), fx.backend_name().data());
+    }
+
+    // 4. ozz-animation 0.17.0 runtime
+#if defined(UMBRA_HAS_OZZ) && UMBRA_HAS_OZZ
+    {
+        ozz::animation::Skeleton skel{};
+        ozz::animation::Animation anim{};
+        ozz::animation::SamplingJob::Context ctx{};
+        check(skel.num_joints() == 0 && anim.num_tracks() == 0 && ctx.max_tracks() == 0,
+              "3p-ozz: runtime Skeleton/Animation/SamplingJob::Context linked cleanly");
+        std::printf("  [3P-OZZ]     backend=\"ozz-animation 0.17.0\"\n");
+    }
+#endif
+
+    // 5. meshoptimizer (vertex remap + index cache optimization)
+#if defined(UMBRA_HAS_MESHOPT) && UMBRA_HAS_MESHOPT
+    {
+        struct V { float x, y, z; };
+        const V raw[6] = {
+            {0,0,0}, {1,0,0}, {1,1,0},
+            {0,0,0}, {1,1,0}, {0,1,0}
+        };
+        std::vector<unsigned int> remap(6u);
+        const size_t unique_v = meshopt_generateVertexRemap(remap.data(), nullptr, 6u, raw, 6u, sizeof(V));
+        std::vector<unsigned int> indices(6u);
+        std::vector<V> verts(unique_v);
+        meshopt_remapIndexBuffer(indices.data(), nullptr, 6u, remap.data());
+        meshopt_remapVertexBuffer(verts.data(), raw, 6u, sizeof(V), remap.data());
+        meshopt_optimizeVertexCache(indices.data(), indices.data(), 6u, unique_v);
+        check(unique_v == 4u && indices.size() == 6u, "3p-meshopt: deduplicated quad 6->4 verts and optimized cache");
+        std::printf("  [3P-MESHOPT] backend=\"meshoptimizer (6->%zu verts)\"\n", unique_v);
+    }
+#endif
+
+    // 6. FastNoiseLite header-only procedural noise
+#if defined(UMBRA_HAS_FASTNOISE) && UMBRA_HAS_FASTNOISE
+    {
+        FastNoiseLite noise{};
+        noise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
+        noise.SetFractalType(FastNoiseLite::FractalType_FBm);
+        noise.SetFractalOctaves(4);
+        noise.SetSeed(1337);
+        float min_v = 10.0f;
+        float max_v = -10.0f;
+        bool all_finite = true;
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                const float v = noise.GetNoise(static_cast<float>(x) * 17.5f, static_cast<float>(y) * 17.5f);
+                all_finite = all_finite && std::isfinite(v);
+                min_v = std::min(min_v, v);
+                max_v = std::max(max_v, v);
+            }
+        }
+        check(all_finite && max_v > min_v, "3p-fastnoise: OpenSimplex2 FBm generated varied finite samples");
+        std::printf("  [3P-NOISE]   backend=\"FastNoiseLite (range %.3f..%.3f)\"\n", min_v, max_v);
+    }
+#endif
+}
+
 } // namespace
 
 int main() {
@@ -1275,6 +1413,7 @@ int main() {
     test_course_driven_upgrades();
     test_limitations_fixed();
     test_18_rendering_features();
+    test_third_party_tool_bridges();
     std::printf("umbra_upgrade_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -1,0 +1,34 @@
+[submodule "third_party/JoltPhysics"]
+	path = third_party/JoltPhysics
+	url = https://github.com/jrouwe/JoltPhysics.git
+	branch = master
+[submodule "third_party/recastnavigation"]
+	path = third_party/recastnavigation
+	url = https://github.com/recastnavigation/recastnavigation.git
+[submodule "third_party/Terrain3D"]
+	path = third_party/Terrain3D
+	url = https://github.com/TokisanGames/Terrain3D.git
+[submodule "third_party/godot_voxel"]
+	path = third_party/godot_voxel
+	url = https://github.com/Zylann/godot_voxel.git
+[submodule "third_party/Effekseer"]
+	path = third_party/Effekseer
+	url = https://github.com/effekseer/Effekseer.git
+[submodule "third_party/material-maker"]
+	path = third_party/material-maker
+	url = https://github.com/RodZill4/material-maker.git
+[submodule "third_party/ozz-animation"]
+	path = third_party/ozz-animation
+	url = https://github.com/guillaumeblanc/ozz-animation.git
+[submodule "third_party/meshoptimizer"]
+	path = third_party/meshoptimizer
+	url = https://github.com/zeux/meshoptimizer.git
+[submodule "third_party/FastNoiseLite"]
+	path = third_party/FastNoiseLite
+	url = https://github.com/Auburn/FastNoiseLite.git
+[submodule "third_party/raylib"]
+	path = third_party/raylib
+	url = https://github.com/raysan5/raylib.git
+[submodule "third_party/awesome-gamedev-agent-skills"]
+	path = third_party/awesome-gamedev-agent-skills
+	url = https://github.com/gamedev-skills/awesome-gamedev-agent-skills.git

@@ -3,7 +3,7 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 set_target_properties(umbra_engine PROPERTIES EXPORT_NAME engine)
-install(TARGETS umbra_engine umbra_compiler_options umbra_sanitizers umbra_backends
+install(TARGETS umbra_engine umbra_compiler_options umbra_sanitizers umbra_backends umbra_third_party
   EXPORT Umbra25DTargets
   ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
   LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"

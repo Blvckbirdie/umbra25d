@@ -22,6 +22,7 @@ option(UMBRA_TARGET_IOS "Enable iOS bridge (MoltenVK/CAMetalLayer + CoreAudio + 
 include(CompilerOptions)
 include(Sanitizers)
 include(Backends)
+include(ThirdPartyTools)
 include(Shaders)
 
 find_package(Threads REQUIRED)
@@ -33,6 +34,7 @@ add_library(umbra_engine STATIC
   src/profiler/DebugTools.cpp
   src/physics/Physics2D.cpp
   src/physics/LevelMechanics.cpp
+  src/physics/JoltBridge.cpp
   src/audio/Audio2D.cpp
   src/audio/AudioMixerGraph.cpp
   src/audio/WavLoader.cpp
@@ -54,6 +56,7 @@ add_library(umbra_engine STATIC
   src/scene/BakedScenePackage.cpp
   src/scene/TiledLoader.cpp
   src/navigation/GridPathfinder2D.cpp
+  src/navigation/RecastBridge.cpp
   src/combat/Combat2D.cpp
   src/gameplay/EnemyAI.cpp
   src/gameplay/Camera25D.cpp
@@ -61,6 +64,7 @@ add_library(umbra_engine STATIC
   src/vfx/VfxSystem.cpp
   src/vfx/GpuParticleSimulator.cpp
   src/vfx/AmbientGpuParticles.cpp
+  src/vfx/EffekseerBridge.cpp
   src/game/GameSystems.cpp
   src/scripting/ScriptHost.cpp
   src/scripting/ScriptVm.cpp
@@ -103,6 +107,7 @@ target_link_libraries(umbra_engine
     umbra_compiler_options
     umbra_sanitizers
     umbra_backends
+    umbra_third_party
     Threads::Threads
 )
 
@@ -309,6 +314,11 @@ if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/games/blood_song/src
     target_link_libraries(blood_song_tests PRIVATE blood_song_core)
     add_test(NAME blood_song_tests COMMAND blood_song_tests)
   endif()
+endif()
+
+if(UMBRA_BUILD_GAME AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/blood_song_3p_proto/main.cpp")
+  add_executable(blood_song_3p_proto apps/blood_song_3p_proto/main.cpp)
+  target_link_libraries(blood_song_3p_proto PRIVATE umbra::engine)
 endif()
 
 include(Install)

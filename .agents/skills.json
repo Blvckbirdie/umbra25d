@@ -1,0 +1,35 @@
+{
+  "entries": [
+    {
+      "path": "third_party/awesome-gamedev-agent-skills",
+      "include_only": ["router"]
+    },
+    {
+      "path": "third_party/awesome-gamedev-agent-skills/skills/disciplines"
+    },
+    {
+      "path": "third_party/awesome-gamedev-agent-skills/skills/genres"
+    },
+    {
+      "path": "third_party/awesome-gamedev-agent-skills/skills/workflows"
+    },
+    {
+      "path": "third_party/awesome-gamedev-agent-skills/skills/godot"
+    },
+    {
+      "path": "third_party/awesome-gamedev-agent-skills/skills/unity"
+    },
+    {
+      "path": "third_party/awesome-gamedev-agent-skills/skills/unreal"
+    },
+    {
+      "path": "third_party/awesome-gamedev-agent-skills/skills/web-engines"
+    },
+    {
+      "path": "third_party/awesome-gamedev-agent-skills/skills/other-engines"
+    },
+    {
+      "path": "third_party/awesome-gamedev-agent-skills/skills/ebitengine"
+    }
+  ]
+}

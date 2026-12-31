@@ -178,6 +178,9 @@ bool BloodSongRenderer::init(const std::string& repo_root) {
         ui_.set_menu_backdrop(&menu_bg_);
     }
     ui_.set_localization(&loc_);
+    (void)debris_world_.init(0.0f, 0.0f, 18.0f);
+    (void)arena_nav_.bake_arena(0.0f, 18.0f, 2.5f);
+    (void)effekseer_vfx_.init(2048);
     initialized_ = true;
     return true;
 }
@@ -463,6 +466,66 @@ void BloodSongRenderer::render_frame(
     const auto rad_s = spark_pool_.radius();
     for (std::uint32_t i = 0u; i < spark_pool_.active_count(); ++i) {
         scene.sparks.push_back({{px_s[i], py_s[i]}, {pvx_s[i], pvy_s[i]}, {cr_s[i], cg_s[i], cb_s[i]}, rad_s[i], 0.95f});
+    }
+
+    // 1d. Secondary physics debris (Jolt Physics when enabled), arena NavMesh (Recast/Detour), & Effekseer skill hook
+    if (last_debris_stage_ != world.current_stage_number() || last_debris_room_ != world.room().room_index) {
+        (void)debris_world_.reset(0.0f, world.room().room_min_x, world.room().room_max_x);
+        (void)arena_nav_.bake_arena(world.room().room_min_x, world.room().room_max_x, 2.5f);
+        last_debris_stage_ = world.current_stage_number();
+        last_debris_room_ = world.room().room_index;
+        last_kills_seen_ = world.kills_total();
+    }
+    if (world.kills_total() > last_kills_seen_) {
+        const float origin_x = player_ref.x + player_ref.facing * 1.4f;
+        for (int k = 0; k < 6; ++k) {
+            const float ang_vx = (static_cast<float>(k) - 2.5f) * 2.1f + player_ref.facing * 1.4f;
+            const float vy = 4.5f + static_cast<float>(k % 3) * 1.8f;
+            debris_world_.spawn_debris(
+                {origin_x, 0.7f + 0.15f * static_cast<float>(k % 2)},
+                {ang_vx, vy},
+                0.08f + 0.02f * static_cast<float>(k % 3),
+                1.8f,
+                static_cast<std::uint8_t>(k % 3));
+        }
+        debris_world_.apply_shockwave({origin_x, 0.25f}, 3.6f, 6.0f);
+        last_kills_seen_ = world.kills_total();
+    } else if (world.kills_total() < last_kills_seen_) {
+        last_kills_seen_ = world.kills_total();
+    }
+    if (hero_skill_fire) {
+        (void)effekseer_vfx_.notify_skill_trigger(static_cast<std::uint8_t>(player_ref.active_attack), {player_ref.x, player_ref.y});
+        debris_world_.apply_shockwave({player_ref.x + player_ref.facing * 0.8f, 0.15f}, 4.2f, 5.2f);
+    }
+    debris_world_.step(1.0f / 60.0f);
+    effekseer_vfx_.step(1.0f / 60.0f);
+
+    if (p33_atlas_.atlas.valid()) {
+        for (const auto& d : debris_world_.debris()) {
+            const float fade = std::clamp(1.0f - d.life_sec / std::max(0.05f, d.max_life_sec), 0.0f, 1.0f);
+            const float dsx = world_to_screen_x(d.pos.x);
+            const float dsy = ground_y - d.pos.y * 92.0f;
+            const float sz = d.half_extent * 185.0f;
+            const umbra::math::Vec4 dcol = (d.kind == 0u)
+                ? umbra::math::Vec4{0.62f, 0.64f, 0.72f, 0.90f * fade}
+                : ((d.kind == 1u)
+                    ? umbra::math::Vec4{0.48f, 0.34f, 0.22f, 0.90f * fade}
+                    : umbra::math::Vec4{1.25f, 0.62f, 0.28f, 0.95f * fade});
+            umbra::rhi::SpriteDrawCmd dcmd{};
+            dcmd.atlas = &p33_atlas_.atlas;
+            dcmd.uv_rect = p33_atlas_.uv_slash_ribbon;
+            dcmd.world_pos = {
+                scene.camera_pos.x + (dsx / vp.logical_w - 0.5f) * world_w,
+                scene.camera_pos.y + (0.5f - dsy / vp.logical_h) * scene.viewport_world_height
+            };
+            dcmd.world_size = {(sz / vp.logical_w) * world_w, (sz * 0.62f / vp.logical_h) * scene.viewport_world_height};
+            dcmd.pivot = {0.5f, 0.5f};
+            dcmd.rotation_rad = d.rotation_rad;
+            dcmd.z_layer = 2.08f;
+            dcmd.alpha = dcol.w;
+            dcmd.tint = dcol;
+            scene.sprites.push_back(dcmd);
+        }
     }
 
     // 2. ALL 7 Stage-1 Enemies + Guardião da Floresta (100% bespoke dedicated UVs, zero proxy fallback!)

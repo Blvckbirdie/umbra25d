@@ -4,11 +4,14 @@
 #include "umbra/art/Art25D.hpp"
 #include "umbra/gameplay/SparkParticles.hpp"
 #include "umbra/input/SemanticInput.hpp"
+#include "umbra/navigation/RecastBridge.hpp"
+#include "umbra/physics/JoltBridge.hpp"
 #include "umbra/rhi/Rhi.hpp"
 #include "umbra/ui/BitmapFont.hpp"
 #include "umbra/ui/Localization.hpp"
 #include "umbra/ui/Presentation25D.hpp"
 #include "umbra/ui/UiSystem.hpp"
+#include "umbra/vfx/EffekseerBridge.hpp"
 
 #include <array>
 #include <string>
@@ -48,6 +51,9 @@ public:
     [[nodiscard]] bool has_vfx_sheet() const noexcept { return vfx_sheet_.valid(); }
     [[nodiscard]] bool has_alaric_painted_atlas() const noexcept { return alaric_painted_atlas_.valid(); }
     [[nodiscard]] const umbra::art::FlipbookAtlas& alaric_painted_atlas() const noexcept { return alaric_painted_atlas_; }
+    [[nodiscard]] const umbra::physics::JoltPropsWorld& debris_world() const noexcept { return debris_world_; }
+    [[nodiscard]] const umbra::navigation::RecastArenaNav& arena_nav() const noexcept { return arena_nav_; }
+    [[nodiscard]] const umbra::vfx::EffekseerVfxBridge& effekseer_vfx() const noexcept { return effekseer_vfx_; }
 
 private:
     bool initialized_ = false;
@@ -87,6 +93,12 @@ private:
     umbra::art::UvRect uv_vfx_spore_{0.5f, 0.5f, 0.5f, 0.5f};
     umbra::art::SlashRibbonTrail slash_ribbon_{};
     umbra::gameplay::SparkParticlePool spark_pool_{256u};
+    umbra::physics::JoltPropsWorld debris_world_{};
+    umbra::navigation::RecastArenaNav arena_nav_{};
+    umbra::vfx::EffekseerVfxBridge effekseer_vfx_{};
+    std::uint32_t last_debris_room_ = 0u;
+    std::uint32_t last_debris_stage_ = 0u;
+    std::uint32_t last_kills_seen_ = 0u;
     umbra::art::FlipbookAtlas alaric_locomotion_atlas_{};
     umbra::art::FlipbookAtlas alaric_combat_atlas_{};
     std::unordered_map<std::string, umbra::art::FlipbookClip> alaric_clips_{};
