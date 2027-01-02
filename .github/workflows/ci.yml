@@ -170,7 +170,7 @@ jobs:
 
       - name: Upload Vulkan Showcase PNGs, GLB & Chrome Trace
         if: matrix.compiler == 'gcc'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: umbra25d-vulkan-showcase-artifacts
           path: build/artifacts/
